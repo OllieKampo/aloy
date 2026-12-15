@@ -35,7 +35,7 @@ tasks that later types reuse.
 ## Commit points
 
 - [x] `feat(structures): add the priority queue core`
-- [ ] `feat(structures): bind the priority queue privately`
+- [x] `feat(structures): bind the priority queue privately`
 - [ ] `test(structures): benchmark the priority queue against its rivals`
 - [ ] `feat(structures): add PriorityQueue`
 - [ ] `test(structures): add the first-use tasks`
@@ -44,6 +44,6 @@ If the third misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Bind the queue privately in `packages/structures/src/`: the second commit
-point. Intern items to dense ids, lock inside Rust, and raise
-`RuntimeError` when a call re-enters from an item's `__hash__` or `__eq__`.
+Benchmark `_core.PriorityQueue` against its rivals: the third commit
+point. Before the fourth, export the design doc once it covers `bool` and
+NumPy priorities, and says only an item's `__eq__` re-entering raises.

@@ -1,0 +1,617 @@
+"""PriorityQueue through the binding: behaviour, errors, protocols, threads."""
+
+import copy
+import functools
+import math
+import numbers
+import pickle
+import threading
+from collections.abc import Collection, Mapping
+from decimal import Decimal
+from fractions import Fraction
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from aloy.structures._core import PriorityQueue
+
+# The design's examples.
+
+
+def test_the_job_queue_example_behaves_as_designed() -> None:
+    jobs = PriorityQueue()
+    jobs.push_many({"report": 5, "backup": 9, "email": 2})
+    jobs.push("backup", 1)
+    jobs.remove("report")
+    assert jobs["email"] == 2
+    assert "report" not in jobs
+    assert jobs.pop_through(2) == [("backup", 1), ("email", 2)]
+    assert len(jobs) == 0
+
+
+def a_star(start, goal, neighbours, heuristic):
+    cost = {start: 0.0}
+    frontier = PriorityQueue()
+    frontier.push(start, (heuristic(start), 0.0))
+    while frontier:
+        node, _ = frontier.pop()
+        if node == goal:
+            return cost[node]
+        for nxt, step in neighbours(node):
+            new_cost = cost[node] + step
+            if new_cost < cost.get(nxt, math.inf):
+                cost[nxt] = new_cost
+                h = heuristic(nxt)
+                frontier.push(nxt, (new_cost + h, h))
+    return None
+
+
+def test_the_a_star_example_finds_the_shortest_path_round_a_wall() -> None:
+    wall = {(2, y) for y in range(0, 4)}
+
+    def neighbours(cell):
+        x, y = cell
+        for nxt in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if nxt not in wall and 0 <= nxt[0] < 5 and 0 <= nxt[1] < 5:
+                yield nxt, 1.0
+
+    def heuristic(cell):
+        return abs(cell[0] - 4) + abs(cell[1])
+
+    assert a_star((0, 0), (4, 0), neighbours, heuristic) == 12.0
+
+
+# Order.
+
+
+def test_smallest_first_and_largest_first_when_reversed() -> None:
+    pairs = [("a", 3), ("b", 1), ("c", 2)]
+    assert list(PriorityQueue(pairs)) == ["b", "c", "a"]
+    assert list(PriorityQueue(pairs, reverse=True)) == ["a", "c", "b"]
+
+
+def test_ties_are_first_in_first_out_unless_lifo() -> None:
+    pairs = [("a", 1), ("b", 1), ("c", 1)]
+    assert list(PriorityQueue(pairs)) == ["a", "b", "c"]
+    assert list(PriorityQueue(pairs, ties="lifo")) == ["c", "b", "a"]
+
+
+def test_repushing_an_equal_priority_changes_nothing() -> None:
+    queue = PriorityQueue([("a", 1), ("b", 1)])
+    queue.push("a", 1.0)
+    assert type(queue["a"]) is int
+    assert list(queue) == ["a", "b"]
+
+
+def test_a_changed_priority_counts_as_newly_pushed() -> None:
+    queue = PriorityQueue([("a", 2), ("b", 1)])
+    queue.push("a", 1)
+    assert list(queue) == ["b", "a"]
+
+
+def test_equal_items_share_one_entry_as_dict_keys_do() -> None:
+    queue = PriorityQueue([(1, 5), (1.0, 3), (True, 4)])
+    assert len(queue) == 1
+    assert queue[1] == 4
+
+
+def test_pop_many_and_pop_through() -> None:
+    queue = PriorityQueue({"a": 1, "b": 2, "c": 3})
+    assert queue.pop_many(2) == [("a", 1), ("b", 2)]
+    assert queue.pop_many(5) == [("c", 3)]
+    assert queue.pop_many(0) == []
+    assert queue.pop_through(10) == []
+    reversed_queue = PriorityQueue({"a": 1, "b": 5, "c": 3}, reverse=True)
+    assert reversed_queue.pop_through(3) == [("b", 5), ("c", 3)]
+
+
+def test_peek_leaves_the_item_queued() -> None:
+    queue = PriorityQueue({"a": 2, "b": 1})
+    assert queue.peek() == ("b", 1)
+    assert len(queue) == 2
+
+
+def test_push_many_applies_pairs_in_order() -> None:
+    queue = PriorityQueue()
+    queue.push_many([("a", 5), ("b", 2), ("a", 1)])
+    assert queue.items() == [("a", 1), ("b", 2)]
+
+
+def test_iteration_works_from_a_snapshot() -> None:
+    queue = PriorityQueue({"a": 1, "b": 2})
+    seen = []
+    for item in queue:
+        seen.append(item)
+        queue.push("c", 0)
+    assert seen == ["a", "b"]
+    assert len(queue) == 3
+
+
+def test_clear_empties_the_queue_and_frees_either_kind() -> None:
+    queue = PriorityQueue({"a": 1})
+    queue.clear()
+    assert len(queue) == 0
+    queue.push("a", (1, 2))
+    assert queue["a"] == (1, 2)
+
+
+# Numbers.
+
+
+def test_ints_and_floats_compare_exactly() -> None:
+    queue = PriorityQueue([("float", 2.0**53), ("int", 2**53 + 1)])
+    assert queue.pop() == ("float", 2.0**53)
+    queue = PriorityQueue([("big", 2**63 - 1), ("bigger", 2.0**63)])
+    assert list(queue) == ["big", "bigger"]
+
+
+def test_priorities_come_back_as_ints_or_floats_as_they_went_in() -> None:
+    queue = PriorityQueue({"a": 1, "b": 1.5, "c": -0.0})
+    assert [type(p) for _, p in queue.items()] == [float, int, float]
+    tuples = PriorityQueue({"t": (1, 2.5)})
+    value = tuples["t"]
+    assert value == (1, 2.5)
+    assert [type(v) for v in value] == [int, float]
+
+
+def test_tuples_compare_element_by_element_and_may_differ_in_length() -> None:
+    queue = PriorityQueue({"long": (1, 0), "short": (1,), "empty": ()})
+    assert list(queue) == ["empty", "short", "long"]
+
+
+def test_the_64_bit_limits_are_accepted() -> None:
+    queue = PriorityQueue({"min": -(2**63), "max": 2**63 - 1})
+    assert queue.items() == [("min", -(2**63)), ("max", 2**63 - 1)]
+    assert math.inf in PriorityQueue({math.inf: math.inf})
+
+
+class IndexLike:
+    """Stands in for a NumPy integer: not an int, but has __index__."""
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __index__(self) -> int:
+        return self.value
+
+
+class FloatSubclass(float):
+    """Stands in for numpy.float64, which subclasses float."""
+
+
+class RealLike:
+    """Stands in for numpy.float32: a registered Real with __float__."""
+
+    def __init__(self, value: float) -> None:
+        self.value = value
+
+    def __float__(self) -> float:
+        return self.value
+
+
+numbers.Real.register(RealLike)
+
+
+def test_bool_and_numpy_like_numbers_count_as_ints_and_floats() -> None:
+    queue = PriorityQueue()
+    queue.push_many(
+        [("bool", True), ("index", IndexLike(3)), ("sub", FloatSubclass(2.5))]
+    )
+    queue.push("real", RealLike(0.5))
+    assert queue.items() == [("real", 0.5), ("bool", 1), ("sub", 2.5), ("index", 3)]
+    assert type(queue["bool"]) is int
+    assert type(queue["sub"]) is float
+    tuples = PriorityQueue({"t": (IndexLike(4), True, FloatSubclass(0.5))})
+    assert tuples["t"] == (4, 1, 0.5)
+
+
+def test_numpy_numbers_when_numpy_is_installed() -> None:
+    np = pytest.importorskip("numpy")
+    queue = PriorityQueue({"a": np.int64(3), "b": np.float32(1.5), "c": np.float64(2)})
+    assert queue.items() == [("b", 1.5), ("c", 2.0), ("a", 3)]
+
+
+# Errors, with the text a caller sees.
+
+
+@pytest.mark.parametrize(
+    "priority", ["high", None, Decimal("1.5"), Fraction(1, 2), [1, 2]]
+)
+def test_other_types_are_refused_with_a_fix(priority: object) -> None:
+    with pytest.raises(
+        TypeError, match="a priority must be an int, a float or a tuple"
+    ):
+        PriorityQueue().push("a", priority)
+    with pytest.raises(TypeError, match="map it to a number first"):
+        PriorityQueue().push("a", priority)
+
+
+def test_a_nested_tuple_is_refused() -> None:
+    with pytest.raises(TypeError, match=r"element 1 is \(2, 3\) \(tuple\); flatten it"):
+        PriorityQueue().push("a", (1, (2, 3)))
+
+
+def test_nan_is_refused() -> None:
+    with pytest.raises(ValueError, match=r"a priority cannot be nan.*math.inf"):
+        PriorityQueue().push("a", math.nan)
+    with pytest.raises(ValueError, match="cannot be nan"):
+        PriorityQueue().push("a", (1, math.nan))
+
+
+@pytest.mark.parametrize("priority", [2**63, -(2**63) - 1, IndexLike(2**70)])
+def test_ints_beyond_64_bits_are_refused(priority: object) -> None:
+    with pytest.raises(OverflowError, match=r"outside the 64-bit range.*use a float"):
+        PriorityQueue().push("a", priority)
+
+
+def test_one_kind_of_priority_at_a_time() -> None:
+    queue = PriorityQueue({"a": 1})
+    expected = (
+        r"this queue holds numbers as priorities, so it cannot compare them with "
+        r"\(1, 2\) \(tuple\), which is a tuple; use numbers here too, or clear "
+        r"the queue first"
+    )
+    with pytest.raises(TypeError, match=expected):
+        queue.push("b", (1, 2))
+    with pytest.raises(TypeError, match="holds numbers as priorities"):
+        queue.pop_through((1,))
+    tuples = PriorityQueue({"a": (1,)})
+    with pytest.raises(
+        TypeError, match=r"holds tuples as priorities.*which is a number"
+    ):
+        tuples.push("a", 1)
+    assert PriorityQueue().pop_through((1,)) == []
+
+
+def test_empty_queues_raise_index_error() -> None:
+    with pytest.raises(IndexError, match=r"pop from an empty PriorityQueue; check `if"):
+        PriorityQueue().pop()
+    with pytest.raises(IndexError, match="peek from an empty PriorityQueue"):
+        PriorityQueue().peek()
+
+
+def test_missing_items_raise_key_error() -> None:
+    queue = PriorityQueue({"a": 1})
+    with pytest.raises(KeyError, match=r"'b' \(str\) is not in the queue; check"):
+        queue.remove("b")
+    with pytest.raises(KeyError, match="is not in the queue"):
+        queue["b"]
+
+
+def test_unhashable_items_are_refused_with_a_fix() -> None:
+    with pytest.raises(
+        TypeError, match=r"\[1\] \(list\) is not; use a hashable"
+    ) as info:
+        PriorityQueue().push([1], 1)
+    assert isinstance(info.value.__cause__, TypeError)
+    with pytest.raises(TypeError, match="must be hashable"):
+        [1] in PriorityQueue()  # noqa: B015
+
+
+def test_bad_arguments_are_refused() -> None:
+    with pytest.raises(
+        ValueError, match="pop_many takes a count of 0 or more, but got -1"
+    ):
+        PriorityQueue().pop_many(-1)
+    with pytest.raises(
+        ValueError, match="ties must be 'fifo' or 'lifo', but got \"random\""
+    ):
+        PriorityQueue(ties="random")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"pairs, but element 1 is 5 \(int\)"):
+        PriorityQueue([("a", 1), 5])  # type: ignore[list-item]
+    with pytest.raises(TypeError, match=r"pairs, but got 5 \(int\)"):
+        PriorityQueue(5)  # type: ignore[arg-type]
+
+
+def test_push_many_is_all_or_nothing() -> None:
+    queue = PriorityQueue({"a": 1})
+    with pytest.raises(ValueError):
+        queue.push_many([("b", 2), ("c", math.nan)])
+    with pytest.raises(TypeError):
+        queue.push_many([("b", 2), ("c", (3,))])
+    with pytest.raises(TypeError):
+        queue.push_many([("b", 2), ([3], 3)])
+    assert queue.items() == [("a", 1)]
+
+
+class SameHash:
+    """Items that all share a hash, so the queue must call __eq__."""
+
+    def __init__(self, name: str, on_eq=None) -> None:
+        self.name = name
+        self.on_eq = on_eq
+
+    def __hash__(self) -> int:
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        if self.on_eq is not None:
+            self.on_eq()
+        return isinstance(other, SameHash) and other.name == self.name
+
+    def __repr__(self) -> str:
+        return f"SameHash({self.name!r})"
+
+
+def test_a_failing_eq_leaves_push_many_with_no_effect() -> None:
+    def fail() -> None:
+        raise ArithmeticError("boom")
+
+    queue = PriorityQueue({SameHash("a", on_eq=fail): 1})
+    with pytest.raises(ArithmeticError):
+        queue.push_many([(SameHash("b"), 2), (SameHash("c"), 3)])
+    assert len(queue) == 1
+    queue.clear()
+    queue.push_many([(SameHash("b"), 2), (SameHash("c"), 3)])
+    assert [item.name for item in queue] == ["b", "c"]
+
+
+def test_an_item_whose_eq_uses_the_queue_gets_runtime_error() -> None:
+    queue = PriorityQueue()
+    queue.push(SameHash("a", on_eq=lambda: len(queue)), 1)
+    with pytest.raises(RuntimeError, match=r"from inside one of its own calls.*__eq__"):
+        queue.push(SameHash("b"), 2)
+    assert len(queue) == 1
+
+
+def test_an_item_whose_hash_uses_the_queue_is_fine() -> None:
+    queue = PriorityQueue()
+
+    class Watcher:
+        def __hash__(self) -> int:
+            return len(queue)
+
+    item = Watcher()
+    queue.push(item, 1)
+    assert queue.pop() == (item, 1)
+
+
+def test_an_item_whose_finaliser_uses_the_queue_does_not_deadlock() -> None:
+    queue = PriorityQueue()
+    seen: list[int] = []
+
+    class Key:
+        def __init__(self, value: int) -> None:
+            self.value = value
+
+        def __hash__(self) -> int:
+            return self.value
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Key) and other.value == self.value
+
+        def __del__(self) -> None:
+            seen.append(len(queue))
+
+    queue.push(Key(1), 1)
+    queue.remove(Key(1))
+    assert 0 in seen
+
+
+# Protocols.
+
+
+def test_it_is_a_collection_but_not_a_mapping() -> None:
+    queue = PriorityQueue({"a": 1})
+    assert isinstance(queue, Collection)
+    assert not isinstance(queue, Mapping)
+    assert bool(queue)
+    assert not PriorityQueue()
+
+
+def test_equality_needs_the_same_settings_and_the_same_pops() -> None:
+    assert PriorityQueue({"a": 1, "b": 1}) == PriorityQueue([("a", 1.0), ("b", 1)])
+    assert PriorityQueue({"a": 1, "b": 1}) != PriorityQueue([("b", 1), ("a", 1)])
+    assert PriorityQueue({"a": 1}) != PriorityQueue({"a": 1}, reverse=True)
+    assert PriorityQueue({"a": 1}) != PriorityQueue({"a": 1}, ties="lifo")
+    assert PriorityQueue({"a": 1}) != {"a": 1}
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(PriorityQueue())
+
+
+def rebuild(queue: PriorityQueue) -> PriorityQueue:
+    return eval(repr(queue), {"PriorityQueue": PriorityQueue})
+
+
+def test_the_repr_rebuilds_the_queue_under_either_tie_rule() -> None:
+    for options in [{}, {"ties": "lifo"}, {"reverse": True}]:
+        queue = PriorityQueue([("a", 1), ("b", 1), ("c", 0)], **options)
+        queue.push("c", 1)
+        queue.push("a", 1)
+        assert rebuild(queue) == queue
+    assert repr(PriorityQueue()) == "PriorityQueue()"
+    assert repr(PriorityQueue(ties="lifo")) == "PriorityQueue(ties='lifo')"
+    assert repr(PriorityQueue({"a": (1, 2.5)}, reverse=True)) == (
+        "PriorityQueue([('a', (1, 2.5))], reverse=True)"
+    )
+
+
+def test_a_subclass_prints_its_own_name() -> None:
+    class Jobs(PriorityQueue):
+        pass
+
+    assert repr(Jobs({"a": 1})) == "Jobs([('a', 1)])"
+
+
+@pytest.mark.parametrize("ties", ["fifo", "lifo"])
+def test_pickle_and_copy_keep_the_order(ties: str) -> None:
+    queue = PriorityQueue([("a", 1), ("b", 1), ("c", 0.5)], ties=ties, reverse=True)
+    for clone in [
+        pickle.loads(pickle.dumps(queue)),
+        copy.copy(queue),
+        copy.deepcopy(queue),
+    ]:
+        assert clone == queue
+        assert clone is not queue
+
+
+def test_deepcopy_copies_the_items_and_copy_shares_them() -> None:
+    item = ("frame", [1, 2])
+    queue = PriorityQueue([(("key", 1), 1)])
+    queue.push(item[0], 2)
+    assert next(iter(copy.copy(queue))) is next(iter(queue))
+    assert copy.deepcopy(queue) == queue
+
+
+def test_it_can_be_parametrised_for_type_checkers() -> None:
+    alias = PriorityQueue[str]
+    assert alias.__origin__ is PriorityQueue
+    assert alias().__class__ is PriorityQueue
+
+
+# Threads: on free-threaded builds these run truly in parallel.
+
+
+def test_threads_sharing_a_queue_lose_and_duplicate_nothing() -> None:
+    queue = PriorityQueue()
+    threads, per_thread = 8, 2_000
+    start = threading.Barrier(threads)
+    popped: list[list[str]] = [[] for _ in range(threads)]
+
+    def work(index: int) -> None:
+        start.wait()
+        for n in range(per_thread):
+            queue.push(f"{index}-{n}", n % 17)
+            if n % 3 == 0:
+                popped[index].append(queue.pop()[0])
+
+    workers = [threading.Thread(target=work, args=(i,)) for i in range(threads)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    everything = [item for chunk in popped for item in chunk]
+    everything += [item for item, _ in queue.pop_many(len(queue))]
+    assert len(everything) == threads * per_thread
+    assert len(set(everything)) == threads * per_thread
+
+
+def test_threads_repushing_the_same_items_keep_one_entry_each() -> None:
+    queue = PriorityQueue()
+    threads = 8
+    start = threading.Barrier(threads)
+
+    def work(index: int) -> None:
+        start.wait()
+        for n in range(2_000):
+            queue.push(n % 50, (n * (index + 1)) % 101)
+
+    workers = [threading.Thread(target=work, args=(i,)) for i in range(threads)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert sorted(queue) == list(range(50))
+
+
+# Against a plain model.
+
+
+class Model:
+    """A dict of item to (priority, sequence), scanned in full to pop."""
+
+    def __init__(self, reverse: bool, ties: str) -> None:
+        self.entries: dict[object, tuple[object, int]] = {}
+        self.seq = 0
+        self.reverse = reverse
+        self.ties = ties
+
+    def _compare(self, a, b) -> int:
+        (pa, sa), (pb, sb) = a[1], b[1]
+        if pa != pb:
+            smaller = pa < pb
+            return -1 if smaller != self.reverse else 1
+        earlier = sa < sb
+        return -1 if earlier == (self.ties == "fifo") else 1
+
+    def sorted(self):
+        ordered = sorted(self.entries.items(), key=functools.cmp_to_key(self._compare))
+        return [(item, priority) for item, (priority, _) in ordered]
+
+    def kind(self):
+        for priority, _ in self.entries.values():
+            return tuple if isinstance(priority, tuple) else int
+        return None
+
+    def push(self, item, priority) -> None:
+        kind = tuple if isinstance(priority, tuple) else int
+        if self.kind() not in (None, kind):
+            raise TypeError
+        if item in self.entries and self.entries[item][0] == priority:
+            return
+        self.entries[item] = (priority, self.seq)
+        self.seq += 1
+
+    def pop(self):
+        if not self.entries:
+            raise IndexError
+        item, priority = self.sorted()[0]
+        del self.entries[item]
+        return item, priority
+
+
+numbers_strategy = st.one_of(
+    st.integers(-3, 3), st.sampled_from([-1.5, 0.0, 0.5, 1.0, 2.0])
+)
+
+
+def priorities(kind: type) -> st.SearchStrategy:
+    if kind is tuple:
+        return st.lists(numbers_strategy, max_size=2).map(tuple)
+    return numbers_strategy
+
+
+operations = st.lists(
+    st.one_of(
+        st.tuples(st.just("push"), st.integers(0, 6), st.booleans(), st.data()),
+        st.tuples(st.just("pop")),
+        st.tuples(st.just("remove"), st.integers(0, 6)),
+        st.tuples(st.just("clear")),
+    ),
+    max_size=60,
+)
+
+
+@settings(derandomize=True, max_examples=300, deadline=None)
+@given(
+    reverse=st.booleans(),
+    ties=st.sampled_from(["fifo", "lifo"]),
+    kind=st.sampled_from([int, tuple]),
+    steps=operations,
+)
+def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> None:
+    queue = PriorityQueue(reverse=reverse, ties=ties)
+    model = Model(reverse, ties)
+    for step in steps:
+        if step[0] == "push":
+            _, item, wrong_kind, data = step
+            offered = (int if kind is tuple else tuple) if wrong_kind else kind
+            priority = data.draw(priorities(offered))
+            try:
+                model.push(item, priority)
+            except TypeError:
+                with pytest.raises(TypeError):
+                    queue.push(item, priority)
+            else:
+                queue.push(item, priority)
+        elif step[0] == "pop":
+            try:
+                expected = model.pop()
+            except IndexError:
+                with pytest.raises(IndexError):
+                    queue.pop()
+            else:
+                assert queue.pop() == expected
+        elif step[0] == "remove":
+            item = step[1]
+            if item in model.entries:
+                assert queue.remove(item) == model.entries.pop(item)[0]
+            else:
+                with pytest.raises(KeyError):
+                    queue.remove(item)
+        else:
+            queue.clear()
+            model.entries.clear()
+        assert queue.items() == model.sorted()
+        assert len(queue) == len(model.entries)
