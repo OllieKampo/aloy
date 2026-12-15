@@ -42,6 +42,11 @@ version = "0"
 source = { virtual = "." }
 
 [package.dev-dependencies]
+bench = [
+    { name = "heapdict" },
+    { name = "pqdict" },
+    { name = "rheaps", marker = "python_full_version < '3.15'" },
+]
 lint = [
     { name = "mypy" },
     { name = "ruff" },
@@ -55,6 +60,11 @@ test = [
 [package.metadata]
 
 [package.metadata.requires-dev]
+bench = [
+    { name = "heapdict", specifier = ">=1.0" },
+    { name = "pqdict", specifier = ">=1.5" },
+    { name = "rheaps", marker = "python_full_version < '3.15'", specifier = ">=0.16" },
+]
 lint = [
     { name = "mypy", specifier = ">=1.13" },
     { name = "ruff", specifier = ">=0.8" },
@@ -136,6 +146,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/53/6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4/colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44", size = 27697, upload-time = "2022-10-25T02:36:22.414Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", size = 25335, upload-time = "2022-10-25T02:36:20.889Z" },
+]
+
+[[package]]
+name = "heapdict"
+version = "1.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5a/9b/d8963ae7e388270b695f3b556b6dc9adb70ae9618fba09aa1e7b1886652d/HeapDict-1.0.1.tar.gz", hash = "sha256:8495f57b3e03d8e46d5f1b2cc62ca881aca392fd5cc048dc0aa2e1a6d23ecdb6", size = 4274, upload-time = "2019-09-09T18:57:02.154Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b6/9d/cd4777dbcf3bef9d9627e0fe4bc43d2e294b1baeb01d0422399d5e9de319/HeapDict-1.0.1-py3-none-any.whl", hash = "sha256:6065f90933ab1bb7e50db403b90cab653c853690c5992e69294c2de2b253fc92", size = 3917, upload-time = "2019-09-09T18:57:00.821Z" },
 ]
 
 [[package]]
@@ -423,6 +442,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pqdict"
+version = "1.5.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/51/ff/70c004af336f2418a6c176b8d6c60ff276a88361ca1e940412a173dda529/pqdict-1.5.2.tar.gz", hash = "sha256:389dcb07aa8a558dfac71a8f51d5846fcf8e23efa807deb0c5f4792160d9b042", size = 170868, upload-time = "2026-11-23T20:38:50.353Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d7/0c/80ef24bd8d563a381b2b842528b8308f2b0c1e1a66a3ae7017e754dc8f87/pqdict-1.5.2-py3-none-any.whl", hash = "sha256:ad469a954fc7832afda5632b304bdf100163af4327cf8333cbbe6178527a5de9", size = 9147, upload-time = "2026-11-23T20:38:49.117Z" },
+]
+
+[[package]]
 name = "py-cpuinfo2"
 version = "10.1.1"
 source = { registry = "https://pypi.org/simple" }
@@ -467,6 +495,23 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/13/d1/1bc61155de46f25473a06476ad1b3a94f96d40d49cfa98f82c1184117808/pytest_benchmark-5.3.1.tar.gz", hash = "sha256:c1ee70a58f9bfb1ac955cc634247a340b0df7bcb949071cfca396f16c6fc3516", size = 385467, upload-time = "2026-11-01T03:32:10.048Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/78/75/919ac85ad3f762e45aa369d2f68d40390e316474b6bb8434aeb6e3c8bf8b/pytest_benchmark-5.3.1-py3-none-any.whl", hash = "sha256:d7732a9952b1c4a4a32277adc693739126eab37afc3a711847f53805ccadc020", size = 49142, upload-time = "2026-11-01T03:32:08.359Z" },
+]
+
+[[package]]
+name = "rheaps"
+version = "0.16.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/55/b9/c13befafa5cc9733e866c9ba5a447ff63921e88cd5d1fbe9b0762f9afad8/rheaps-0.16.0.tar.gz", hash = "sha256:bfc306b5cf8cc734393e5736d31f18c378f22bc7dd7d70baa5874f79f887e472", size = 44772, upload-time = "2026-09-06T10:21:35.469Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e7/d3/c8341547921d727c41cb57c3be80a7ca566618682dbf849c74fffdd90952/rheaps-0.16.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:260e7a2bfd76c34df05db2a7f90c2f4c7e35781ce9a9be7888ffafdd943519bd", size = 571699, upload-time = "2026-09-06T10:21:25.956Z" },
+    { url = "https://files.pythonhosted.org/packages/38/06/7aaebd1a125381ab48f573828cceaeefc9a46b4e5da9b7316fa5e30a007d/rheaps-0.16.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ec27701d01f7780a4c1b331e3b65aaa6af0bf2566f1156bf4cc2ea441084e2c1", size = 625828, upload-time = "2026-09-06T10:21:26.928Z" },
+    { url = "https://files.pythonhosted.org/packages/99/04/69a7be01800f7655e33be85dbbbf89d10c4cf30be89a326b242db72c48d7/rheaps-0.16.0-cp312-cp312-win_amd64.whl", hash = "sha256:a759ca94a9dd85aef207df60298201e072d80d50d5c0be92f22e8bcaeffcddc6", size = 523886, upload-time = "2026-09-06T10:21:28.122Z" },
+    { url = "https://files.pythonhosted.org/packages/73/6e/cf802ed1b0fe8e0b490372dd891c21280e3843f08738fdfb154c025be844/rheaps-0.16.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:5088a0e7179d073a6feb6d67a3e2d27f3ac33808949cfc6ef6f5b5ec64e4835b", size = 568487, upload-time = "2026-09-06T10:21:29.317Z" },
+    { url = "https://files.pythonhosted.org/packages/91/9c/9e385046aa49aeabfd78ee38c63106ceb87d7b5b5c9f700576b3a8cb6634/rheaps-0.16.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e76bd99ba742334ff26e32c6fc3efe8a724ab203b0d62585bf7700da77c1f5b6", size = 624632, upload-time = "2026-09-06T10:21:30.452Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/f6/026323f45c7a8d18633fefe3b11d8861692063ee3ee7406aaaa803145b27/rheaps-0.16.0-cp313-cp313-win_amd64.whl", hash = "sha256:4034ce27c75add7d18c96aae9e1b04fbf392669d80ed1009f45ee5bf137972ba", size = 522337, upload-time = "2026-09-06T10:21:31.46Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/ca/352391c5f0d8be125d3f63dfd99a2023cf7c0a43b57760a68b13217c2eab/rheaps-0.16.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:b16a108942e5e7cda4d70e5cddf0737af8d6ce83427990073c78d4579cdb3316", size = 569282, upload-time = "2026-09-06T10:21:32.477Z" },
+    { url = "https://files.pythonhosted.org/packages/02/cf/9e26d9f3f786b1d14312d5c4fe2459a4d9e268b32a65b065f0ac42bba900/rheaps-0.16.0-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:666a2e8a1b91c210aca18af93f33ba82b69bdf6635fe68b6ef3e511f5d12ff58", size = 626275, upload-time = "2026-09-06T10:21:33.466Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/a1/e8ac5f61bff925fea6b0b3108b797c238e8d6c6a989a932f2bb236ee821e/rheaps-0.16.0-cp314-cp314-win_amd64.whl", hash = "sha256:d492e48aaa06ee9468695bff0f3dc5b6a17b64559f02736e054e1f472ce5eee8", size = 524550, upload-time = "2026-09-06T10:21:34.503Z" },
 ]
 
 [[package]]

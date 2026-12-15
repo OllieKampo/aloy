@@ -32,6 +32,8 @@ and the reasons for each choice. Read it before changing that package.
 - `packages/<area>/python/aloy/<area>/`: the public Python API, its
   docstrings, and `_core.pyi`, the stubs for the compiled module.
 - `packages/<area>/tests/`: pytest and hypothesis.
+- `packages/<area>/benches/` and `core/benches/`: races against rivals,
+  run only by `just bench <area>`.
 - `packages/<area>/API.txt`: a snapshot of the public API.
 - `planning/`: milestones, roadmaps, branch plans and decisions.
 - `tools/`: the scripts behind the `just` recipes.
