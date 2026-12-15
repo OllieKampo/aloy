@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rules:
+    name: Rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+      - name: Check the repository's rules
+        if: github.event_name != 'pull_request'
+        run: uv run --no-project python tools/rules.py --ci
+      - name: Check the repository's rules and the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          # Passed through the environment, never pasted into the script.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: >
+          uv run --no-project python tools/rules.py --ci
+          --base "$BASE" --pr-title "$PR_TITLE"
+
+  lint:
+    name: Lint, types and API
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: uvx --from rust-just just fmt-check lint types api
+
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
+        include:
+          - { os: macos-latest, python: "3.12" }
+          - { os: macos-latest, python: "3.15t" }
+          - { os: windows-latest, python: "3.12" }
+          - { os: windows-latest, python: "3.15t" }
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+      # A free-threaded interpreter needs only pytest and hypothesis.
+      UV_NO_GROUP: lint
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: uvx --from rust-just just test
+
+  wheels:
+    name: Wheels (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Build every wheel kind and install them side by side
+        run: uvx --from rust-just just wheels

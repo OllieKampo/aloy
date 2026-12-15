@@ -1,0 +1,1 @@
+aloy.polling.__version__: str

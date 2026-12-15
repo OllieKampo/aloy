@@ -1,0 +1,22 @@
+# Build output
+target/
+dist/
+*.so
+*.pyd
+*.dylib
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.benchmarks/
+
+# Editors and local settings
+.idea/
+.vscode/
+.claude/settings.local.json
+.DS_Store

@@ -1,0 +1,42 @@
+name: Proposal
+description: Propose a data structure, algorithm or tool for an aloy package.
+labels: [proposal]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Aloy stays small on purpose. Every addition passes the four tests in
+        [docs/design.md](https://github.com/OllieKampo/aloy/blob/main/docs/design.md#what-gets-in).
+        Answer each below.
+  - type: textarea
+    id: what
+    attributes:
+      label: What is it, and which package would hold it?
+    validations:
+      required: true
+  - type: textarea
+    id: broad-use
+    attributes:
+      label: Broad use
+      description: When would someone reach for it? Name three unrelated kinds of project that would.
+    validations:
+      required: true
+  - type: textarea
+    id: not-solved
+    attributes:
+      label: Not already solved
+      description: What do the standard library and the dominant packages offer today, and where do they fall short?
+    validations:
+      required: true
+  - type: textarea
+    id: rust
+    attributes:
+      label: Why Rust
+      description: Which loop stays in Rust? Aloy needs a benchmark at least 2x faster than the best pure-Python alternative.
+    validations:
+      required: true
+  - type: textarea
+    id: sketch
+    attributes:
+      label: Sketch of the Python API
+      render: python

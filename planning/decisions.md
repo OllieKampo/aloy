@@ -1,0 +1,116 @@
+# Decisions
+
+Choices that constrain later work, newest first. Each is a date, the
+choice and the reason. To change one, add a new entry that says what it
+replaces and why; do not edit or argue an old one.
+
+2026-12-13 · A rival blocks admission only if it is dominant, maintained and installs on the Python versions aloy supports, free-threaded builds included. A small or little-used library is named and benchmarked.
+  Why: an abandoned or obscure package does not solve the problem for someone on a current Python.
+
+2026-12-13 · A method that someone holding a public aloy type would reasonably expect is accepted even where it exists elsewhere, as long as the work is small.
+  Why: converting to another library's type should never be the required route to something easy.
+
+2026-12-13 · `aloy-optimize` is deferred. This replaces the two entries on `minimize` and on batch objectives.
+  Why: SciPy's differential evolution is dominant and thorough, and an optimiser's time is spent in the caller's objective, so Rust adds little.
+
+2026-12-13 · `aloy-concurrency` centres on channels with `select`, for threads and asyncio, and keeps `AtomicInt`, `AtomicRef`, `RWLock`, `ConcurrentMap` and `synchronized`. This replaces the entry of 2026-12-12.
+  Why: nothing maintained offers channels with `select` for threads, and ft_utils and cereggii are too small to block the rest.
+
+2026-12-13 · `aloy-graphs` makes `GridGraph` its centrepiece and keeps the structure calls: paths and structure are in, analytics are out. Implicit search is plain Python unless Rust doubles its speed. This replaces the entry on narrowing to search.
+  Why: a grid search runs wholly in Rust, an implicit search spends its time in the caller's functions, and nobody should have to convert a graph to ask whether it has a cycle.
+
+2026-12-13 · `aloy-polling` is a package: `Source`, `Reading`, `Poller`, `derive`, `snapshot`, `SourceGroup`, `Collector` and `ManualClock`. It is pure Python unless a scheduler benchmark says otherwise.
+  Why: polling a robot, a sensor or a service is hand-rolled again and again, and no library makes the age and status part of the value.
+
+2026-12-13 · A polling reading's status describes its value: fresh, stale or empty. A failed fetch is reported as `reading.error` beside the last good value.
+  Why: a failure and an old value are different facts, and callers need both.
+
+2026-12-13 · Geometry has `Rotation` and no public quaternion type, with `RotationArray` and `Vec2Array` for batches.
+  Why: a rotation is always unit length and treats q and -q as equal, which a general quaternion cannot promise.
+
+2026-12-13 · A transform named `a_to_b` is the step from parent frame A to child frame B. Points and directions move with `to_parent` and `to_child`.
+  Why: chains then read left to right, and no call leaves its direction to be guessed.
+
+2026-12-13 · The interval structure is `IntervalTree`, and it allows overlapping entries. This replaces the name `IntervalMap`.
+  Why: "map" suggests one value per point, and "interval tree" is the name people search for.
+
+2026-12-13 · Each structure is designed from worked examples, and its section names its rivals with the date they were checked.
+  Why: writing real programs first is what exposed the missing calls.
+
+2026-12-13 · Bulk forms end in `_many`, and there is one verb per meaning: `add` for collections, `push` for ordered streams, `send` for channels, `merge` for combining.
+  Why: an agent that has seen one name can guess the rest.
+
+2026-12-13 · Every value and container pickles, copies, compares and prints a `repr` that rebuilds it. Objects that own threads, locks or connections are exempt. This replaces the entry of 2026-12-12.
+  Why: a poller, a channel or a lock cannot be copied or pickled meaningfully.
+
+2026-12-13 · Read-only views of lists, sets and dicts are left out, and so is a deque.
+  Why: the standard library covers both, Rust would add nothing, and a live view is unsafe to read while another thread changes its owner.
+
+2026-12-12 · Every public type pickles, copies, compares and prints a `repr` that rebuilds it.
+  Why: a compiled class gets none of this for free, and without pickling a type cannot cross a process boundary.
+
+2026-12-12 · `aloy-optimize` has one entry point, `minimize(objective, bounds)`, with differential evolution as the default. Decay schedules are options on it, not public classes.
+  Why: differential evolution is robust with three parameters, and one call is easier to use correctly than several optimiser classes.
+
+2026-12-12 · `aloy-concurrency` holds primitives only: atomics, `RWLock`, `ConcurrentMap`, channels with `select`. The pub/sub hub and fixed-rate clock are deferred.
+  Why: ft_utils and cereggii already offer atomics and concurrent dictionaries, so the package must add what they lack and stay sharp.
+
+2026-12-12 · `aloy-graphs` adds strongly connected components, cycle finding, `GridGraph` and conversion to and from NetworkX.
+  Why: a directed graph without them has an obvious hole, and a grid search runs wholly in Rust.
+
+2026-12-12 · `aloy-structures` adds `IntervalMap` and `Trie` and drops `BiMap`.
+  Why: interval and string keys stay in Rust, while a two-way map of arbitrary objects would not beat `bidict`.
+
+2026-12-12 · Geometry conventions: Hamilton quaternions, right-handed axes, active rotations, radians, counter-clockwise outer rings, and `a * b` applies `b` first.
+  Why: one documented convention, matching SciPy's composition order, is what stops silent mistakes.
+
+2026-12-12 · In geometry the two-point type is `Segment`, rigid transforms are `Transform2` and `Transform3`, and Lie-group tools stay out. Circles, spheres, planes, triangles and rays are candidates for a later stage.
+  Why: plain names cannot be misread, and a type joins only when others build on it or people routinely hand-write its queries.
+
+2026-12-12 · `aloy-geometry` is a fifth package: immutable values and flat-buffer shapes that are measured and queried, never combined. Shapely, trimesh, SciPy and NumPy are one-line hand-offs.
+  Why: Python lacks these types, and combining shapes robustly is Shapely's strength, not something to rebuild.
+
+2026-12-10 · The data-structures package is `aloy-structures`, imported as `aloy.structures`. No area shares its name with a standard-library module.
+  Why: `from aloy import collections` would hide the standard library's `collections` in that file.
+
+2026-12-10 · Types are checked with mypy and stubtest alone.
+  Why: stubtest is the only tool that compares stubs with a compiled module, and one type checker is enough.
+
+2026-12-10 · PyO3 0.30 with the `abi3-py312` and `abi3t-py315` features, giving three wheel kinds a platform.
+  Why: `abi3` cannot load on free-threaded Python, and `abi3t` starts at 3.15.
+
+2026-12-10 · A reviewer sub-agent runs on every branch with a plan. Without one, the agent asks the developer and recommends.
+  Why: review is worth its cost on planned work, not on a typo fix.
+
+2026-12-10 · Bugs and proposals are GitHub issues. The repository holds no issue records, iterations or estimates.
+  Why: an open-source project's contributors already use GitHub issues.
+
+2026-12-10 · One changelog a package, holding only what its users need to know.
+  Why: packages are versioned and installed separately.
+
+2026-12-10 · Control is deferred past the first releases. Motion planning and anything specific to robotics stay out.
+  Why: both are too domain-specific for a general-purpose toolkit.
+
+2026-12-10 · Optimiser objectives receive a whole batch of candidates, with NumPy as an optional extra.
+  Why: a Python objective called once per candidate hides most of the Rust gain.
+
+2026-12-10 · `aloy-graphs` must clearly beat NetworkX on speed and offer what rustworkx does not, or it narrows to search only.
+  Why: both already serve Python well.
+
+2026-12-10 · An item is written in Rust only when a benchmark shows it at least 2x faster than the best pure-Python alternative.
+  Why: Rust loses on containers of arbitrary Python objects, where every hash and comparison calls back into the interpreter.
+
+2026-12-10 · Each package has its own version, starting at 0.1.0. The `aloy` bundle has a version of its own, starting at 0.3.0.
+  Why: no package depends on another, and PyPI will not take the old 0.1.0 and 0.2.0 file names again.
+
+2026-12-10 · Python 3.12 and later, with free-threaded builds a first-class target.
+  Why: 3.12 brings the generic class syntax, and free-threading is where compiled concurrency pays.
+
+2026-12-10 · Distributions are `aloy-<area>`, imported as `aloy.<area>` through an implicit namespace package.
+  Why: users install only the parts they need, under one name.
+
+2026-12-10 · Licensed MIT OR Apache-2.0.
+  Why: it is the Rust ecosystem's norm and allows use in closed-source code.
+
+2026-12-10 · A new repository, written fresh. The old aloy is a reference only, and no code is ported.
+  Why: the old design put every dependency on every user.

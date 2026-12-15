@@ -1,0 +1,13 @@
+"""Channels with select, atomics and locks, for threads and asyncio.
+
+Every public name is listed in ``__all__`` and documented with a runnable
+example. The compiled module ``_core`` is private.
+
+>>> import aloy.concurrency
+>>> isinstance(aloy.concurrency.__version__, str)
+True
+"""
+
+from aloy.concurrency._core import __version__
+
+__all__ = ["__version__"]

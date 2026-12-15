@@ -1,0 +1,4 @@
+# One line ending everywhere, so the word budgets and snapshots agree on
+# every platform.
+* text=auto eol=lf
+*.png binary

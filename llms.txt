@@ -1,0 +1,24 @@
+# aloy
+
+> Small Python packages with Rust cores: data structures, algorithms and
+> tools. Each package installs alone (`pip install aloy-graphs`) and is
+> imported as `aloy.<area>` (`import aloy.graphs`). Python 3.12 or later,
+> including free-threaded builds.
+
+Every public name is in the package's `__all__`, has a docstring with a
+runnable example, and is typed. `API.txt` in each package lists the whole
+public API with signatures.
+
+## Packages
+
+- [aloy-structures](packages/structures/README.md): data structures the standard library lacks ([API](packages/structures/API.txt), [changelog](packages/structures/CHANGELOG.md), [design](docs/structures.md))
+- [aloy-geometry](packages/geometry/README.md): vectors, rotations and shapes to measure and query ([API](packages/geometry/API.txt), [changelog](packages/geometry/CHANGELOG.md), [design](docs/geometry.md))
+- [aloy-polling](packages/polling/README.md): a fresh local copy of remote state, with its age and status ([API](packages/polling/API.txt), [changelog](packages/polling/CHANGELOG.md), [design](docs/polling.md))
+- [aloy-graphs](packages/graphs/README.md): shortest paths and structure, on grids, implicit graphs and stored graphs ([API](packages/graphs/API.txt), [changelog](packages/graphs/CHANGELOG.md), [design](docs/graphs.md))
+- [aloy-concurrency](packages/concurrency/README.md): channels with select, atomics and locks, for threads and asyncio ([API](packages/concurrency/API.txt), [changelog](packages/concurrency/CHANGELOG.md), [design](docs/concurrency.md))
+
+## Project
+
+- [Design](docs/design.md): what belongs in aloy and how a package is built
+- [Roadmap](planning/README.md): what is being built, in order
+- [Working in the repository](AGENTS.md): rules for contributors and agents

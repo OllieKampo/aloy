@@ -1,0 +1,23 @@
+[package]
+name = "aloy-polling"
+version = "0.1.0"
+description = "Python bindings for aloy-polling-core."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# Tested through Python (tests/), not through cargo.
+test = false
+doctest = false
+
+[dependencies]
+aloy-polling-core = { path = "core", version = "0.1.0" }
+pyo3 = { workspace = true }
+
+[lints]
+workspace = true

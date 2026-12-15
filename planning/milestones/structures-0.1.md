@@ -1,0 +1,38 @@
+# Milestone: aloy-structures 0.1
+
+**Status:** Planned
+
+The first package to be released: data structures the standard library
+lacks. It also takes the whole workflow through a real release for the
+first time, bundle included. [`docs/structures.md`](../../docs/structures.md)
+has each type's calls, rules and rivals.
+
+## Goals
+
+| Id | Goal | Done when | Status |
+| --- | --- | --- | --- |
+| G1 | `PriorityQueue` with updatable priorities | It passes the four admission tests and runs at least 2x faster than pqdict and heapdict. The comparisons with the `heapq` idiom and rheaps are reported | To do |
+| G2 | `DisjointSet` | As G1, at least 2x faster than SciPy's on single calls. The comparison with fastdisjointset is reported | To do |
+| G3 | `IntervalTree`: what overlaps this range | As G1, at least 2x faster than intervaltree | To do |
+| G4 | `Trie`: a dictionary that answers prefix questions | As G1, at least 2x faster than pygtrie. The comparisons with datrie and the `bisect` idiom are reported | To do |
+| G5 | `RunningStats`: a stream summarised whole, by count, by time or by half-life | As G1, at least 2x faster than rolling on windows and than runstats' pure-Python version on whole streams. Skewness and kurtosis slow `push` by under 5% | To do |
+| G6 | An agent can use the package unaided | The `first-use-tester` agent passes every task in `tests/agent_tasks.md` on its first attempt | To do |
+| G7 | Released | A release workflow builds every wheel kind on Linux, macOS and Windows, and `aloy-structures` 0.1.0 and the `aloy` bundle 0.3.0 are on PyPI | To do |
+
+An item that fails its benchmark ships as plain Python or is dropped, with
+the reason recorded here. `DisjointSet` is the first to be cut and `Trie`
+the second. The time window is the first `RunningStats` mode to be cut.
+
+## Not in this milestone
+
+- Sorted containers, which `sortedcontainers` already does well.
+- Caches, which cachebox covers with a Rust core.
+- A two-way map: it holds arbitrary Python objects, so Rust would not
+  beat `bidict`.
+- `frozendict`, which Python 3.15 has built in.
+- A deque or ring buffer: `RunningStats.values()` gives the stored window.
+- Read-only views of lists, sets and dicts.
+
+## Outcome
+
+_Not released yet._

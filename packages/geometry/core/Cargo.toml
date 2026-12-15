@@ -1,0 +1,14 @@
+[package]
+name = "aloy-geometry-core"
+version = "0.1.0"
+description = "Vectors, rotations and shapes to measure and query, with Rust cores. Pure Rust, no Python dependency."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+# One Rust version for local builds and CI, so clippy and rustfmt agree
+# everywhere. Move to a newer one on purpose, in a change of its own.
+[toolchain]
+channel = "1.97.0"
+components = ["clippy", "rustfmt"]

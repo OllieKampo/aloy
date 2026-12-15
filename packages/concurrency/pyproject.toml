@@ -1,0 +1,45 @@
+[build-system]
+requires = ["maturin>=1.14,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "aloy-concurrency"
+description = "Channels with select, atomics and locks, for threads and asyncio."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT OR Apache-2.0"
+authors = [{ name = "Ollie Kampo" }]
+keywords = ["aloy", "concurrency", "rust"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Free Threading :: 3 - Stable",
+    "Programming Language :: Rust",
+    "Typing :: Typed",
+]
+# The version is the binding crate's, in Cargo.toml.
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/OllieKampo/aloy"
+Changelog = "https://github.com/OllieKampo/aloy/blob/main/packages/concurrency/CHANGELOG.md"
+
+[tool.maturin]
+python-source = "python"
+# The compiled module is private. Users import from aloy.concurrency only.
+module-name = "aloy.concurrency._core"
+
+[tool.uv]
+# Rebuild the extension when the Rust source changes.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "core/Cargo.toml" },
+    { file = "core/src/**/*.rs" },
+]

@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+# Each package is two crates: the pure-Rust core and the PyO3 binding.
+members = ["packages/*", "packages/*/core"]
+# `cargo test` runs the core crates only. A binding crate is a Python
+# extension module: it is built by maturin and tested through Python.
+default-members = ["packages/*/core"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/OllieKampo/aloy"
+authors = ["Ollie Kampo"]
+
+[workspace.dependencies]
+# abi3-py312: one wheel for every GIL build from Python 3.12.
+# abi3t-py315: one wheel for GIL and free-threaded builds from Python 3.15.
+# Free-threaded 3.14 gets a version-specific wheel (see tools/wheels.py).
+pyo3 = { version = "0.30", features = ["abi3-py312", "abi3t-py315"] }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

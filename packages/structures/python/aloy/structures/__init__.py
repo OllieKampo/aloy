@@ -1,0 +1,13 @@
+"""Data structures the Python standard library lacks, with Rust cores.
+
+Every public name is listed in ``__all__`` and documented with a runnable
+example. The compiled module ``_core`` is private.
+
+>>> import aloy.structures
+>>> isinstance(aloy.structures.__version__, str)
+True
+"""
+
+from aloy.structures._core import __version__
+
+__all__ = ["__version__"]

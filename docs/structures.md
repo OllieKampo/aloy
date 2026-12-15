@@ -1,0 +1,317 @@
+# aloy-structures: design
+
+The agreed design of `aloy-structures`, with the reasoning behind it. It is the reference for building the package. [`design.md`](design.md) holds the rules every package shares.
+
+`aloy-structures` holds five data structures that the standard library lacks and that are slow or awkward to write by hand. Each is designed from worked examples: programs are written against it first, and its calls and rules come from what those programs needed. Each section also names the type's rivals and says how its benchmark treats them.
+
+| Type | What it is |
+| --- | --- |
+| `PriorityQueue` | A queue that pops the smallest priority first and lets the priority of any queued item change |
+| `DisjointSet` | Groups that merge, with a fast answer to whether two items share a group |
+| `IntervalTree` | Values attached to ranges, with a fast answer to what overlaps a range |
+| `Trie` | Strings stored by prefix, for prefix search |
+| `RunningStats` | Windowed mean, moving average and variance over a stream of numbers |
+
+## PriorityQueue
+
+`PriorityQueue` holds each item once, with a priority that can change while the item is queued. A search keeps its frontier in one, and so does a job queue whose jobs are re-prioritised or cancelled.
+
+```python
+import math
+from aloy.structures import PriorityQueue
+
+
+def a_star(start, goal, neighbours, heuristic):
+    cost = {start: 0.0}
+    frontier = PriorityQueue()
+    frontier.push(start, (heuristic(start), 0.0))
+    while frontier:
+        node, _ = frontier.pop()
+        if node == goal:
+            return cost[node]
+        for nxt, step in neighbours(node):
+            new_cost = cost[node] + step
+            if new_cost < cost.get(nxt, math.inf):
+                cost[nxt] = new_cost
+                h = heuristic(nxt)
+                frontier.push(nxt, (new_cost + h, h))   # insert, or re-prioritise if queued
+    return None
+```
+
+With `heapq` the same loop pushes a duplicate entry each time a node improves, then has to recognise and skip stale entries as they come out. Here a node is queued at most once, so the queue never holds more entries than there are distinct nodes.
+
+```python
+jobs = PriorityQueue()
+jobs.push_many({"report": 5, "backup": 9, "email": 2})
+
+jobs.push("backup", 1)        # re-prioritise
+jobs.remove("report")         # cancel
+jobs["email"]                 # 2
+"report" in jobs              # False
+
+due = jobs.pop_through(2)     # [("backup", 1), ("email", 2)]
+```
+
+| Call | What it does | Cost |
+| --- | --- | --- |
+| `push(item, priority)` | Inserts the item, or changes its priority if it is already queued | O(log n) |
+| `pop()` | Removes and returns the first item with its priority | O(log n) |
+| `peek()` | Returns the first item with its priority, leaving it queued | O(1) |
+| `remove(item)` | Removes any item | O(log n) |
+| `queue[item]`, `item in queue`, `len(queue)` | Looks up a priority, tests membership, counts the items | O(1) |
+| `push_many(items)`, `pop_many(n)`, `pop_through(limit)` | Does the same work on many items in one call | O(log n) per item |
+
+- **Verbs write, lookups read.** `push`, `pop`, `peek` and `remove` change the queue. Indexing, `in`, `len` and iteration read it. There is no `queue[item] = priority`, so there is one way to write.
+- **Priorities are numbers, or tuples of numbers.** Rust compares these directly, which is where the speed comes from. Any other type raises an error that says to map it to a number. Arbitrary comparable objects would call back into Python for every comparison, and `heapq` already serves that case.
+- **Smallest first.** The order matches `heapq`, and `reverse=True` pops the largest first.
+- **Ties are first in, first out.** Equal priorities pop in the order they were pushed, so a search gives the same result on every run. `ties="lifo"` suits a search that prefers the most recently found node.
+- **Batch calls cut the crossings.** Each call from Python into Rust has a cost, so loading many items or taking everything that is due is one call.
+- **Every call is atomic.** That holds on free-threaded builds too. It is not a blocking queue: waiting for an item belongs to the channels in `aloy-concurrency`.
+
+An updatable queue is not a new idea, so the benchmark names its rivals. [pqdict](https://pypi.org/project/pqdict) and [heapdict](https://pypi.python.org/pypi/heapdict) offer it in Python, and the gate is twice their speed. Two further comparisons are reported whatever they show: the `heapq` idiom of duplicate entries, which is hard to beat because `heapq` is written in C, and [rheaps](https://pypi.org/project/rheaps/), a set of Rust heaps for Python built around handles. If the queue does not beat the `heapq` idiom, its README makes the case on bounded memory and a simpler loop, not on speed.
+
+## DisjointSet
+
+`DisjointSet` tracks which items belong together as groups merge, and answers whether two items share a group in near-constant time. It finds a spanning tree, tells which devices can reach each other, and clusters records that belong to the same person.
+
+```python
+from aloy.structures import DisjointSet
+
+
+def minimum_spanning_tree(edges):            # edges: (weight, u, v)
+    groups = DisjointSet()
+    tree = []
+    for weight, u, v in sorted(edges):
+        if groups.merge(u, v):               # True when u and v were in different groups
+            tree.append((u, v, weight))
+    return tree
+```
+
+```python
+network = DisjointSet()
+network.merge_many([("a", "b"), ("b", "c"), ("d", "e")])
+
+network.connected("a", "c")      # True
+network.connected("a", "d")      # False
+network.merge("c", "d")          # True: two groups became one
+network.size("a")                # 5
+network.group("a")               # {"a", "b", "c", "d", "e"}
+network.group_count              # 1
+```
+
+```python
+people = DisjointSet()
+first_seen = {}                              # an email or phone -> the first record with it
+for record in records:
+    people.add(record.id)                    # a record with no match is still a group of one
+    for key in (record.email, record.phone):
+        if key in first_seen:
+            people.merge(record.id, first_seen[key])
+        else:
+            first_seen[key] = record.id
+
+clusters = people.groups()                   # one set of record ids per person
+```
+
+| Call | What it does | Cost |
+| --- | --- | --- |
+| `merge(a, b)` | Joins the groups of two items and returns whether two groups became one | Near constant |
+| `add(item)` | Adds an item as a group of one | O(1) |
+| `connected(a, b)` | Tells whether two items share a group | Near constant |
+| `find(item)` | Returns the current representative of the item's group | Near constant |
+| `size(item)`, `group_count`, `len(ds)` | Give the size of an item's group, the number of groups and the number of items | Near constant |
+| `group(item)` | Returns the members of the item's group | The size of the group |
+| `groups()` | Returns every group | O(n) |
+| `merge_many(pairs)` | Merges many pairs in one call and returns how many joined two groups | Near constant per pair |
+
+Near constant means amortised inverse-Ackermann time, which stays below 5 for any input that fits in memory.
+
+- **The names are `merge` and `connected`.** `union` on something called a set suggests the set operation that returns a new set. SciPy uses `merge` too.
+- **Writes add, reads do not.** `merge` and `add` accept an unknown item. `connected`, `find`, `group` and `size` raise `KeyError` for one, as a dict would, which catches typos. A read never changes the structure.
+- **`find` is for comparing, not storing.** A representative changes when groups merge. It is included because it is the name everyone knows, and it is a handy dictionary key for per-group totals.
+- **`group` costs the size of the group.** A little bookkeeping per item avoids a scan of the whole structure.
+- **Groups only merge.** There is no split and no removal, because the structure can do neither efficiently.
+- **Every call is atomic,** on free-threaded builds too.
+
+`DisjointSet` is the type most likely to be cut. [SciPy ships one](https://docs.scipy.org/doc/scipy-1.6.2/reference/generated/scipy.cluster.hierarchy.DisjointSet.html) that accepts any hashable item, [fastdisjointset](https://pypi.org/project/fastdisjointset) is a C extension, and the structure is about thirty lines of Python to write by hand. This one adds the batch call, group listing at the cost of the group, safety on free-threaded builds, and a place beside the other four types. Its gate is twice the speed of SciPy's on single calls, and it is the first type cut if it misses. The comparison with fastdisjointset is reported whatever it shows.
+
+## IntervalTree
+
+`IntervalTree` holds ranges, each with a value, and answers what overlaps a range or covers a point. It books rooms, picks the rule that applies to a number, and tracks annotations over text.
+
+```python
+from aloy.structures import IntervalTree
+
+bookings = IntervalTree()
+bookings.add(540, 630, "planning")            # minutes since midnight: 09:00 to 10:30
+bookings.add(780, 840, "review")              # 13:00 to 14:00
+
+bookings.overlapping(600, 660)                # [(540, 630, "planning")]
+bookings.overlaps(630, 780)                   # False: free between the two
+bookings.add_if_free(600, 700, "interview")   # False: it clashes, so nothing is added
+bookings.gaps(480, 1080)                      # [(480, 540), (630, 780), (840, 1080)]
+```
+
+```python
+bands = IntervalTree()
+bands.add_many([(0, 12_570, "0%"), (12_570, 50_270, "20%"), (50_270, 125_140, "40%")])
+
+bands.at(31_000)                              # [(12570, 50270, "20%")]
+```
+
+```python
+notes = IntervalTree()
+notes.add(0, 14, "heading")
+notes.add(5, 9, "misspelling")                # overlaps the heading, which is allowed
+notes.add(5, 9, "link")                       # one range can hold several values
+
+notes.at(7)                                   # all three, ordered by start
+notes.remove(5, 9, "misspelling")
+notes.overlapping_many([(0, 5), (9, 20)])     # one result list per query range
+```
+
+| Call | What it does | Cost |
+| --- | --- | --- |
+| `add(start, end, value)` | Adds an entry | O(log n) |
+| `add_if_free(start, end, value)` | Adds the entry only if nothing overlaps it, and returns whether it did | O(log n) |
+| `remove(start, end, value)` | Removes one matching entry | O(log n) |
+| `overlapping(start, end)`, `at(point)` | Return the entries that overlap a range or cover a point | O(log n + k) for k results |
+| `overlaps(start, end)` | Tells whether anything overlaps a range, without building a list | O(log n) |
+| `gaps(start, end)` | Returns the free ranges inside a window | O(log n + k) |
+| `add_many(entries)`, `overlapping_many(ranges)` | Load and query in bulk, in one call | The same per item |
+
+- **Overlaps are allowed.** It is a collection of entries, not one value per point. A caller that needs exclusive ranges, such as a booking system, uses `add_if_free`.
+- **It is named for what people search for.** "Map" would suggest one value per point. "Interval tree" is the familiar name for this behaviour, although it names a structure and not a promise about the implementation.
+- **Ranges are half-open.** `add(540, 630)` covers 540 up to but not including 630, as slices and `range` do, so a booking that ends at 10:30 does not clash with one that starts then. An empty or reversed range raises `ValueError`.
+- **Coordinates are integers or floats, one kind per tree.** Storing both as floats would silently lose precision on large integers such as nanosecond timestamps. Datetimes go in as timestamps, and native support is a later candidate.
+- **Results are ordered.** A query returns a list of `(start, end, value)` tuples ordered by start, so the same query always gives the same answer. Values need not be hashable.
+- **`add_if_free` is one atomic call.** Checking and then adding as two calls is a race on free-threaded builds.
+- **`gaps` answers the calendar's commonest question.** Finding a free slot is fiddly to derive from overlap queries by hand.
+
+The gap this fills is a fast, mutable, general-purpose structure with no NumPy requirement. [intervaltree](https://pypi.org/project/intervaltree/) is the general-purpose rival and the baseline for the twofold gate. The fast options are specialised: [ncls](https://pypi.org/project/ncls/) is a C implementation built for genomics and NumPy arrays.
+
+## Trie
+
+`Trie` is a dictionary with string keys that also answers questions about prefixes. It drives autocomplete, picks the most specific rule for a string, and splits text into known words.
+
+```python
+from aloy.structures import Trie
+
+commands = Trie({"plan": 1, "plot": 2, "poll": 3, "polygon": 4, "polyline": 5})
+
+commands.with_prefix("pol")              # [("poll", 3), ("polygon", 4), ("polyline", 5)]
+commands.with_prefix("pol", limit=2)     # [("poll", 3), ("polygon", 4)]
+commands.count_prefix("pl")              # 2
+commands.has_prefix("px")                # False
+```
+
+```python
+codes = Trie({"+1": "US/Canada", "+44": "UK", "+441481": "Guernsey", "+49": "Germany"})
+
+codes.longest_prefix("+441481720000")    # ("+441481", "Guernsey")
+codes.longest_prefix("+442079460000")    # ("+44", "UK")
+codes.longest_prefix("+999")             # None
+```
+
+```python
+words = Trie.fromkeys(["in", "inter", "interval", "tree"])
+
+words.prefixes_of("intervaltree")        # [("in", None), ("inter", None), ("interval", None)]
+
+words["trie"] = None                     # it is a mapping: set, get, delete, len, in
+del words["tree"]
+list(words)                              # ["in", "inter", "interval", "trie"], always sorted
+```
+
+| Call | What it does | Cost for a key of length m |
+| --- | --- | --- |
+| `trie[key]`, `trie[key] = value`, `del trie[key]`, `key in trie` | Behave as a dict does | O(m) |
+| `with_prefix(prefix, limit=None)` | Returns the keys under a prefix with their values, in order | O(m + k) for k results |
+| `count_prefix(prefix)`, `has_prefix(prefix)` | Count the keys under a prefix, or tell whether there are any, without building a list | O(m) |
+| `longest_prefix(text)` | Returns the longest stored key that starts the text, with its value | O(m) |
+| `prefixes_of(text)` | Returns every stored key that starts the text | O(m) |
+| `update(mapping)`, `longest_prefix_many(texts)` | Load and classify in bulk, in one call | The same per item |
+
+- **It is a mapping.** Each key has exactly one value, so the dict interface is the right one, and the prefix calls are additions to a dict, not a new vocabulary.
+- **It is always sorted.** Iteration and every result come in key order, by code point, so it also serves as a sorted map for string keys.
+- **Any string is a key, with no set-up.** There is no alphabet to declare, and no case folding or normalisation happens behind the caller's back. A caller who wants case-insensitive matching folds the keys first.
+- **`limit` stops early.** Autocomplete takes the first few results without paying for all of them.
+- **Every call is atomic,** on free-threaded builds too.
+
+Three candidates are left for later: keys split on a separator, so that `/api/users` does not match `/api/users-old`; the top results by weight instead of by alphabet; and fuzzy matching for "did you mean".
+
+`Trie` is the second most likely type to be cut, because compiled tries exist. [pygtrie](https://github.com/efiop/pygtrie) is pure Python and is the baseline for the twofold gate. [marisa-trie](https://github.com/BoboTiG/marisa-trie) is static and suits a fixed word list held in very little memory. [datrie](https://pypi.python.org/pypi/datrie/0.2) can be updated but needs its alphabet stated up front. A sorted list with `bisect` also finds everything under a prefix quickly. This one adds a mutable structure with all five queries, any Unicode key, any value, ordered results and safety on free-threaded builds. The comparisons with datrie and the `bisect` idiom are reported whatever they show, and the type is cut if it misses its gate.
+
+## RunningStats
+
+`RunningStats` summarises a stream of numbers as they arrive, without keeping more of the stream than the summary needs. It spots outliers, smooths a noisy signal, and reports the trend of a sensor.
+
+```python
+from aloy.structures import RunningStats
+
+latency = RunningStats(window=200)             # the last 200 samples
+for sample in samples:
+    if latency.count >= 30 and abs(latency.zscore(sample)) > 3:
+        report_outlier(sample)
+    latency.push(sample)
+
+latency.quantile(0.95)                         # p95 over the window
+latency.min, latency.max                       # of the window
+latency.all_time_max                           # of everything ever pushed
+```
+
+```python
+battery = RunningStats(duration=60.0)          # the last 60 seconds, however many samples
+battery.push(81.4)                             # timed by the monotonic clock
+battery.push(81.1, time=reading_time)          # or by a time the caller supplies
+
+battery.mean
+battery.slope                                  # change per second: negative while draining
+```
+
+```python
+load = RunningStats(halflife=10)               # recent samples count for more
+load.push_many(cpu_samples)
+load.mean
+
+total = RunningStats()                         # no window: the whole stream
+for worker in workers:
+    total.merge(worker.stats)                  # combine without revisiting the data
+total.mean, total.stdev, total.skewness
+```
+
+| Made with | What it summarises |
+| --- | --- |
+| `RunningStats()` | Every value pushed |
+| `RunningStats(window=n)` | The last n values |
+| `RunningStats(duration=s)` | The values of the last s seconds |
+| `RunningStats(halflife=n)` | Every value, weighted so that one pushed n values ago counts half as much |
+
+| Call | What it gives | Where it works |
+| --- | --- | --- |
+| `push(value, time=None)`, `push_many(values)` | Adds one value, or many in one call | Every mode |
+| `count`, `sum`, `mean`, `variance`, `stdev`, `min`, `max` | The basic summary | Every mode |
+| `coefficient_of_variation` | The standard deviation as a fraction of the mean's size | Every mode |
+| `zscore(value)` | How many standard deviations a value lies from the mean | Every mode |
+| `all_time_min`, `all_time_max` | The extremes of everything ever pushed | Every mode |
+| `skewness`, `kurtosis` | The shape of the distribution | Whole stream and both windows |
+| `slope` | The least-squares trend, per sample or per second | Both windows |
+| `quantile(q)` | An exact percentile | Both windows |
+| `values()` | The stored window, oldest first, as a block of floats that NumPy can wrap without converting each element | Both windows |
+| `merge(other)` | Combines two summaries | Whole stream |
+| `clear()` | Empties the summary and keeps its settings | Every mode |
+
+- **One type, four modes.** The mode is chosen when the object is made, and the reads are the same in each. A read that a mode cannot support raises an error that names a mode that can.
+- **A push pays only for the basic summary.** In the window modes, `skewness`, `kurtosis`, `slope` and `quantile` are computed from the stored window when they are read, and the answer is kept until the next push. On a whole stream, skewness and kurtosis need two extra running moments. If carrying them slows `push` by more than 5%, they move behind a setting that is off by default.
+- **An empty summary reads as `nan`.** Monitoring code reads statistics before data arrives, so an exception would be hostile. This departs from the `statistics` module, which raises.
+- **Definitions follow the libraries people check against.** Variance divides by n − 1, as `statistics.variance` does, and `stdev` takes its name from the same module. Skewness and kurtosis follow SciPy's defaults, so a normal distribution has a kurtosis of 0.
+- **Pushing `nan` or infinity raises `ValueError`.** One bad value would otherwise poison every later result.
+- **The minimum and maximum belong to the window.** They agree with the mean and variance beside them. The extremes of everything ever pushed have their own names.
+- **`zscore` is safe to compare.** It is `nan` until there are two values. When the values so far are all equal it is 0 for that same value and infinite for any other, so a test such as `abs(z) > 3` still catches a departure from a constant stream.
+- **The half-life mode starts unbiased.** Early values are averaged plainly until enough have arrived, so the result does not lean towards wherever it started.
+- **`slope` is a fitted trend.** It is the least-squares line through the window: per sample in a count window and per second in a time window.
+- **`merge` works on whole-stream summaries only.** Two windows cannot be combined meaningfully.
+- **`push_many` reads buffers without copying.** A NumPy array or an `array.array` is consumed in place.
+- **Every call is atomic, reads included,** on free-threaded builds too.
+
+Both rivals have stopped, as checked on 13 December 2026. [runstats](https://pypi.org/project/runstats) covers whole-stream and exponential statistics and has a Cython build, but its latest release is 2.0.0 of 11 June 2021 and the wheels listed stop at CPython 3.9, below aloy's floor of 3.12. [rolling](https://pypi.org/project/rolling) covers windows by count in pure Python, and its latest release is 0.5.0 of 16 September 2023. Neither offers time windows. A third library is active: NumCircBuf, released as 1.4.0 on 28 October 2026 with a free-threaded wheel, offers numeric ring buffers with a running mean and mean square. It lists no variance, percentiles or time windows, and it is reported in the benchmark. The gate is twice the speed of rolling on windows and of runstats' pure-Python version on whole streams. Most of the margin is expected from `push_many` and the window bookkeeping, because a single `push` from Python is mostly the cost of the call. The time window is the first mode cut if the work runs long.

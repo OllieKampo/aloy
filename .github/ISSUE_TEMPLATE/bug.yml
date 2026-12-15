@@ -1,0 +1,32 @@
+name: Bug
+description: Something in an aloy package does not behave as documented.
+labels: [bug]
+body:
+  - type: input
+    id: package
+    attributes:
+      label: Package and version
+      placeholder: aloy-structures 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version, build and platform
+      placeholder: 3.14.1 free-threaded, Linux x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Smallest example that shows it
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+      description: Include the full error message if there is one.
+    validations:
+      required: true

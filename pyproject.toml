@@ -1,0 +1,49 @@
+[project]
+name = "aloy-workspace"
+version = "0"
+description = "Development workspace for aloy. Never published."
+requires-python = ">=3.12"
+
+[tool.uv]
+package = false
+# Both groups are installed by default. CI's test jobs set UV_NO_GROUP=lint,
+# so that a free-threaded interpreter needs only pytest and hypothesis.
+default-groups = ["test", "lint"]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[dependency-groups]
+test = ["pytest>=8.1", "hypothesis>=6", "pytest-benchmark>=5"]
+lint = ["ruff>=0.8", "mypy>=1.13"]
+
+[tool.pytest.ini_options]
+testpaths = ["packages"]
+# importlib mode lets every package keep a tests/test_package.py of its own.
+addopts = ["--import-mode=importlib", "--doctest-modules", "--strict-markers"]
+xfail_strict = true
+# Without this, pytest names aloy/graphs/__init__.py "graphs", not
+# "aloy.graphs", and can collect another module of that name in its place.
+consider_namespace_packages = true
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+# docs/ holds design sketches of APIs that are not built yet, so the
+# formatter leaves their examples alone.
+extend-exclude = ["tools/template", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "D", "RUF", "SIM"]
+ignore = ["D203", "D213"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["aloy"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["D"]
+"tools/**" = ["D103"]
+
+[tool.mypy]
+# Run through tools/typecheck.py, which finds the packages.
+strict = true
