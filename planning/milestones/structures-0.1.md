@@ -11,7 +11,7 @@ has each type's calls, rules and rivals.
 
 | Id | Goal | Done when | Status |
 | --- | --- | --- | --- |
-| G1 | `PriorityQueue` with updatable priorities | It passes the four admission tests and runs at least 2x faster than pqdict and heapdict. The comparisons with the `heapq` idiom and rheaps are reported | To do |
+| G1 | `PriorityQueue` with updatable priorities | It passes the four admission tests and runs at least 2x faster than pqdict and heapdict. The comparisons with the `heapq` idiom and rheaps are reported | Done |
 | G2 | `DisjointSet` | As G1, at least 2x faster than SciPy's on single calls. The comparison with fastdisjointset is reported | To do |
 | G3 | `IntervalTree`: what overlaps this range | As G1, at least 2x faster than intervaltree | To do |
 | G4 | `Trie`: a dictionary that answers prefix questions | As G1, at least 2x faster than pygtrie. The comparisons with datrie and the `bisect` idiom are reported | To do |
