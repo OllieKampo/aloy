@@ -33,9 +33,13 @@ SMOKE = """
 import importlib, sys, sysconfig
 from importlib.metadata import distribution
 import aloy
+version, *areas = sys.argv[1:]
+free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+running = "{}.{}".format(*sys.version_info) + "t" * free_threaded
+assert running == version, f"asked for Python {version}, got {running}"
 assert getattr(aloy, "__file__", None) is None, "aloy must be a namespace"
 tags = set()
-for area in sys.argv[1:]:
+for area in areas:
     module = importlib.import_module(f"aloy.{area}")
     dist = distribution(f"aloy-{area}")
     assert module.__version__ == dist.version, area
@@ -45,14 +49,15 @@ for area in sys.argv[1:]:
         for line in wheel.splitlines()
         if line.startswith("Tag: ")
     )
-if sysconfig.get_config_var("Py_GIL_DISABLED"):
+if free_threaded:
     assert not sys._is_gil_enabled(), "an import re-enabled the GIL"
 print(",".join(sorted(tags)))
 """
 
 
 def run(arguments: list[str], cwd: Path = ROOT) -> str:
-    result = subprocess.run(arguments, cwd=cwd, capture_output=True, text=True)
+    # uv and maturin write UTF-8 everywhere; Windows would decode it as cp1252.
+    result = subprocess.run(arguments, cwd=cwd, capture_output=True, encoding="utf-8")
     if result.returncode != 0:
         print("$", " ".join(arguments))
         print(result.stdout + result.stderr)
@@ -61,12 +66,14 @@ def run(arguments: list[str], cwd: Path = ROOT) -> str:
 
 
 def interpreter(version: str) -> str:
-    found = subprocess.run(
-        ["uv", "python", "find", version], capture_output=True, text=True
-    )
+    # A bare "3.14" also finds a free-threaded 3.14, so ask for the GIL.
+    # uv accepts "+gil" when finding a Python, but not when installing one.
+    request = version if version.endswith("t") else f"{version}+gil"
+    find = ["uv", "python", "find", request]
+    found = subprocess.run(find, capture_output=True, encoding="utf-8")
     if found.returncode != 0:
         run(["uv", "python", "install", version])
-        return run(["uv", "python", "find", version]).strip()
+        return run(find).strip()
     return found.stdout.strip()
 
 
@@ -88,14 +95,16 @@ def test(areas: list[str], dist: Path, versions: list[str]) -> list[tuple[str, s
         with tempfile.TemporaryDirectory() as scratch:
             venv = Path(scratch) / "venv"
             run(["uv", "venv", "--python", interpreter(version), str(venv)])
-            python = venv / ("Scripts" if sys.platform == "win32" else "bin") / "python"
+            windows = sys.platform == "win32"
+            python = venv / ("Scripts/python.exe" if windows else "bin/python")
             install = ["uv", "pip", "install", "--python", str(python)]
             # Wheels only: an interpreter with no matching wheel must fail
             # here, not fall back to building the sdist.
             source = ["--no-index", "--only-binary", ":all:", "--find-links", str(dist)]
             run([*install, *source, *names])
             # From the scratch directory, so the repo is not on sys.path.
-            tags = run([str(python), "-c", SMOKE, *areas], cwd=Path(scratch)).strip()
+            smoke = [str(python), "-c", SMOKE, version, *areas]
+            tags = run(smoke, cwd=Path(scratch)).strip()
         rows.append((version, tags))
         print(f"Python {version:<6} imported {', '.join(names)} from {tags} wheels")
     return rows
