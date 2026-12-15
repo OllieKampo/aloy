@@ -47,7 +47,9 @@ class PriorityQueue(_core.PriorityQueue[_T]):
     exactly, as Python compares them. ``bool`` and NumPy integers and floats
     count as ints and floats; other types, such as ``Decimal`` or NumPy's
     ``bool_``, are refused. A priority comes back as an int or a float,
-    whichever it went in as, and a tuple as a plain tuple. Tuples compare
+    whichever it went in as, and a tuple as a plain tuple. Type checkers see
+    it as ``int | float | tuple``, so narrow it before doing arithmetic, as
+    with ``cast(float, cost)``. Tuples compare
     element by element, as Python compares them, but a queue holds numbers or
     tuples, not both at once.
 
