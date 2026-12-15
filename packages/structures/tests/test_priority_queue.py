@@ -465,6 +465,16 @@ def rebuild(queue: PriorityQueue) -> PriorityQueue:
     return eval(repr(queue), {"PriorityQueue": PriorityQueue})
 
 
+def test_the_repr_rebuilds_infinite_priorities() -> None:
+    numbers = PriorityQueue([("a", math.inf), ("b", -math.inf), ("c", 0.1)])
+    assert repr(numbers) == (
+        "PriorityQueue([('a', float('inf')), ('b', float('-inf')), ('c', 0.1)])"
+    )
+    tuples = PriorityQueue([("a", (1, -math.inf)), ("b", (2,)), ("c", ())])
+    for queue in [numbers, tuples]:
+        assert rebuild(queue) == queue
+
+
 def test_the_repr_rebuilds_the_queue_under_either_tie_rule() -> None:
     for options in [{}, {"ties": "lifo"}, {"reverse": True}]:
         queue = PriorityQueue([("a", 1), ("b", 1), ("c", 0)], **options)
@@ -499,14 +509,30 @@ def test_pickle_and_copy_keep_the_order(ties: str) -> None:
 
 
 def test_a_pickle_names_the_public_class_not_the_compiled_one() -> None:
-    data = pickle.dumps(PriorityQueue({"a": 1}))
-    assert b"aloy.structures" in data
-    assert b"_core" not in data
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        data = pickle.dumps(PriorityQueue({"a": 1}), protocol)
+        assert b"aloy.structures" in data
+        assert b"_core" not in data
+
+
+def test_deepcopy_keeps_an_items_link_to_its_queue() -> None:
+    queue = PriorityQueue()
+    job = Job()
+    job.queue = queue
+    queue.push(job, 1)
+    for clone in [copy.deepcopy(queue), pickle.loads(pickle.dumps(queue))]:
+        assert next(iter(clone)).queue is clone
 
 
 @dataclass(frozen=True)
 class Key:
     name: str
+
+
+class Job:
+    """Refers back to the queue that holds it. At module level, so it pickles."""
+
+    queue: PriorityQueue
 
 
 def test_deepcopy_copies_the_items_and_copy_shares_them() -> None:
@@ -527,9 +553,6 @@ def test_it_pickles_under_every_protocol() -> None:
 
 
 def test_a_cycle_through_a_queue_is_collected() -> None:
-    class Job:
-        queue: PriorityQueue
-
     queue = PriorityQueue()
     job = Job()
     job.queue = queue
@@ -695,18 +718,35 @@ def priorities(kind: type) -> st.SearchStrategy:
     return numbers_strategy
 
 
+class Clash(int):
+    """An int that shares its hash with every other int, so equal hashes
+    chain in the queue's table."""
+
+    def __hash__(self) -> int:
+        return int(self) % 2
+
+
+queued_items = st.integers(0, 6).map(Clash)
+
+push = st.tuples(st.just("push"), queued_items, st.booleans(), st.data())
+
+# Pushes are weighted, and runs are at least 10 steps long, so that queues
+# grow long enough for several items to share a hash.
 operations = st.lists(
     st.one_of(
-        st.tuples(st.just("push"), st.integers(0, 6), st.booleans(), st.data()),
+        push,
+        push,
+        push,
         st.tuples(st.just("push_many"), st.booleans(), st.data()),
         st.tuples(st.just("pop")),
         st.tuples(st.just("pop_many"), st.integers(0, 4)),
         st.tuples(st.just("pop_through"), st.booleans(), st.data()),
         st.tuples(st.just("peek")),
-        st.tuples(st.just("lookup"), st.integers(0, 6)),
-        st.tuples(st.just("remove"), st.integers(0, 6)),
+        st.tuples(st.just("lookup"), queued_items),
+        st.tuples(st.just("remove"), queued_items),
         st.tuples(st.just("clear")),
     ),
+    min_size=10,
     max_size=60,
 )
 
@@ -739,9 +779,7 @@ def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> N
             offered = priorities(kind)
             if mixed:
                 offered = st.one_of(offered, priorities(other))
-            pairs = data.draw(
-                st.lists(st.tuples(st.integers(0, 6), offered), max_size=4)
-            )
+            pairs = data.draw(st.lists(st.tuples(queued_items, offered), max_size=4))
             try:
                 model.push_many(pairs)
             except TypeError:
@@ -800,6 +838,9 @@ def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> N
         assert repr(queue.items()) == repr(model.sorted())
         assert list(queue) == [item for item, _ in model.sorted()]
         assert len(queue) == len(model.entries)
+        # Finding each item walks the chains of items that share a hash.
+        for item, (priority, _) in model.entries.items():
+            assert repr(queue[item]) == repr(priority)
     rebuilt = PriorityQueue(model.in_push_order(), reverse=reverse, ties=ties)
     assert rebuilt == queue
     assert rebuild(queue) == queue

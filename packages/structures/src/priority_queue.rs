@@ -624,6 +624,35 @@ fn ties_name(ties: Ties) -> &'static str {
     }
 }
 
+/// A number as Python source. `repr(math.inf)` is `inf`, which does not
+/// evaluate, so non-finite floats print as `float('inf')`.
+fn number_source(py: Python<'_>, number: Number) -> PyResult<String> {
+    Ok(match number {
+        Number::Int(int) => int.to_string(),
+        Number::Float(float) => match float.get() {
+            f64::INFINITY => String::from("float('inf')"),
+            f64::NEG_INFINITY => String::from("float('-inf')"),
+            value => PyFloat::new(py, value).repr()?.to_string(),
+        },
+    })
+}
+
+fn priority_source(py: Python<'_>, priority: &Priority) -> PyResult<String> {
+    match priority {
+        Priority::Number(number) => number_source(py, *number),
+        Priority::Tuple(numbers) => {
+            let parts = numbers
+                .iter()
+                .map(|&n| number_source(py, n))
+                .collect::<PyResult<Vec<_>>>()?;
+            Ok(match parts.as_slice() {
+                [only] => format!("({only},)"),
+                _ => format!("({})", parts.join(", ")),
+            })
+        }
+    }
+}
+
 fn pairs_to_list<'py>(
     py: Python<'py>,
     pairs: &[(Py<PyAny>, Priority)],
@@ -869,7 +898,12 @@ impl PriorityQueue {
         let snapshot = slf.get().snapshot(py, false)?;
         let mut arguments = Vec::new();
         if !snapshot.pairs.is_empty() {
-            arguments.push(pairs_to_list(py, &snapshot.pairs)?.repr()?.to_string());
+            let mut pairs = Vec::with_capacity(snapshot.pairs.len());
+            for (item, priority) in &snapshot.pairs {
+                let item = item.bind(py).repr()?;
+                pairs.push(format!("({item}, {})", priority_source(py, priority)?));
+            }
+            arguments.push(format!("[{}]", pairs.join(", ")));
         }
         if snapshot.reverse {
             arguments.push(String::from("reverse=True"));
@@ -881,21 +915,29 @@ impl PriorityQueue {
         Ok(format!("{name}({})", arguments.join(", ")))
     }
 
-    /// How pickle and copy rebuild this queue: its pairs in push order, and
-    /// its settings.
+    /// How pickle and copy rebuild this queue: an empty queue with its
+    /// settings, then its pairs in push order as state.
     fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
-        // copyreg.__newobj_ex__ passes keyword arguments under every pickle
-        // protocol; protocols 0 and 1 ignore __getnewargs_ex__.
-        static NEWOBJ_EX: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+        // Pickle and deepcopy record the empty queue before they copy the
+        // state, so an item that refers back to its queue gets the new one.
+        // A partial of the class names it by its public path under every
+        // protocol, where copyreg.__newobj_ex__ names its compiled base under
+        // protocols 2 and 3.
+        static PARTIAL: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
         let py = slf.py();
-        let rebuild = NEWOBJ_EX.import(py, "copyreg", "__newobj_ex__")?;
+        let partial = PARTIAL.import(py, "functools", "partial")?;
         let snapshot = slf.get().snapshot(py, false)?;
-        let arguments = PyTuple::new(py, [pairs_to_list(py, &snapshot.pairs)?])?;
         let keywords = PyDict::new(py);
         keywords.set_item("reverse", snapshot.reverse)?;
         keywords.set_item("ties", ties_name(snapshot.ties))?;
-        let call = (slf.get_type(), arguments, keywords).into_pyobject(py)?;
-        PyTuple::new(py, [rebuild.clone(), call.into_any()])
+        let make = partial.call((slf.get_type(),), Some(&keywords))?;
+        let pairs = pairs_to_list(py, &snapshot.pairs)?;
+        (make, PyTuple::empty(py), pairs).into_pyobject(py)
+    }
+
+    /// Loads the pairs that `__reduce__` saved into the queue it made.
+    fn __setstate__(&self, py: Python<'_>, state: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.push_pairs(py, state)
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {

@@ -30,6 +30,8 @@ testpaths = ["packages/*/tests", "packages/*/python"]
 # importlib mode lets every package keep a tests/test_package.py of its own.
 addopts = ["--import-mode=importlib", "--doctest-modules", "--strict-markers"]
 xfail_strict = true
+# An exception in a test's own thread fails the test; pytest only warns.
+filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]
 # Without this, pytest names aloy/graphs/__init__.py "graphs", not
 # "aloy.graphs", and can collect another module of that name in its place.
 consider_namespace_packages = true
