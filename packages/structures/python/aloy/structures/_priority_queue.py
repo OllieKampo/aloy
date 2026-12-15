@@ -44,11 +44,12 @@ class PriorityQueue(_core.PriorityQueue[_T]):
 
     Priorities are ints, floats, or tuples of them, and the smallest pops
     first; ``reverse=True`` pops the largest first. Ints and floats compare
-    exactly, as Python compares them. ``bool`` and NumPy numbers count as ints
-    and floats; other number types, such as ``Decimal``, are refused. A
-    priority comes back as it went in. Tuples compare element by element, as
-    Python compares them, but a queue holds numbers or tuples, not both at
-    once.
+    exactly, as Python compares them. ``bool`` and NumPy integers and floats
+    count as ints and floats; other types, such as ``Decimal`` or NumPy's
+    ``bool_``, are refused. A priority comes back as an int or a float,
+    whichever it went in as, and a tuple as a plain tuple. Tuples compare
+    element by element, as Python compares them, but a queue holds numbers or
+    tuples, not both at once.
 
     Equal priorities pop first in, first out; ``ties="lifo"`` pops the most
     recent first. Pushing a queued item with the priority it already has
@@ -65,8 +66,9 @@ class PriorityQueue(_core.PriorityQueue[_T]):
     - ``remove(item)``: remove any item and return its priority. O(log n).
     - ``queue[item]``, ``item in queue``, ``len(queue)``: O(1).
     - ``push_many(items)``, ``pop_many(n)``, ``pop_through(limit)``: many
-      items in one call, which is faster than a loop. ``items`` is a mapping
-      or an iterable of pairs. ``pop_many`` stops early if the queue runs out.
+      items in one call, which is faster than a loop. ``items`` is a mapping,
+      or an iterable of pairs that are tuples or lists of two.
+      ``pop_many`` stops early if the queue runs out.
       ``pop_through`` takes every item at or below ``limit``, or at or above
       it with ``reverse=True``. O(log n) per item.
     - ``for item in queue``, ``items()``: the items, or the pairs, in pop
@@ -88,8 +90,10 @@ class PriorityQueue(_core.PriorityQueue[_T]):
     ``__eq__`` must not use the queue that holds it; doing so raises
     ``RuntimeError``.
 
-    It pickles and copies, cannot be hashed because it changes, and its
-    ``repr`` rebuilds it, listing the items in the order they were pushed.
+    ``copy.copy(queue)`` copies it; ``PriorityQueue(queue)`` does not, because
+    iterating a queue gives items, not pairs. It pickles, cannot be hashed
+    because it changes, and its ``repr`` rebuilds it, listing the items in the
+    order they were pushed.
     """
 
     # Pickles name the public path, as collections.abc does for its classes.

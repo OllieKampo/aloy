@@ -45,10 +45,8 @@ jobs.pop_through(2)  # [('backup', 1), ('email', 2)]
 
 ## Speed
 
-Every queue replays the same recorded calls: a Dijkstra search, and a job
-queue that adds, re-prioritises, cancels and takes due jobs. A rival's time
-is shown as a multiple of aloy's. Python 3.12, fastest of several runs;
-the code is in [benches](https://github.com/OllieKampo/aloy/tree/main/packages/structures/benches).
+Every library replays the same recorded calls ([`benches/`](benches)). A
+rival's time is a multiple of aloy's, on Python 3.12.
 
 | Workload | aloy | `heapq` idiom | rheaps | pqdict | heapdict |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -56,3 +54,7 @@ the code is in [benches](https://github.com/OllieKampo/aloy/tree/main/packages/s
 | Search, 100,000 items | 95 ms | 4.2x | 2.3x | 11x | 15x |
 | Jobs, 1,000 items | 1.4 ms | 2.3x | 2.2x | 9.5x | 18x |
 | Jobs, 100,000 items | 318 ms | 7.4x | 2.4x | 9.9x | 19x |
+
+[Why it is designed this way](../../docs/structures.md), with worked
+examples for each type. Every public name is listed in [`API.txt`](API.txt).
+Changes are in the [changelog](CHANGELOG.md).
