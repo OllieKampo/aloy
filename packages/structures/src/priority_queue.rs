@@ -9,22 +9,29 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use aloy_structures_core::priority::{Kind, NotNan, Number, Priority};
 use aloy_structures_core::priority_queue::{self as core, Ties};
+use pyo3::PyTraverseError;
 use pyo3::exceptions::{
     PyIndexError, PyKeyError, PyOverflowError, PyRuntimeError, PyTypeError, PyValueError,
 };
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::sync::{MutexExt, PyOnceLock};
-use pyo3::types::{PyDict, PyFloat, PyGenericAlias, PyInt, PyList, PyTuple, PyType};
+use pyo3::types::{PyDict, PyFloat, PyGenericAlias, PyInt, PyList, PyString, PyTuple, PyType};
 
 /// Ends a hash chain.
 const NONE: usize = usize::MAX;
 
 /// Longest `repr` quoted in an error message.
 const REPR_LIMIT: usize = 80;
+
+/// Pure-Rust work on fewer items than this keeps the interpreter. Detaching
+/// and attaching again can cost more than the work, and as much as a switch
+/// interval when other threads are waiting for the interpreter.
+const DETACH_AT: usize = 10_000;
 
 /// Hashes a Python hash. The default SipHash guards against chosen keys,
 /// which Python's own dict does not, and costs more than the lookup.
@@ -148,7 +155,15 @@ enum Failure {
     Python(PyErr),
     Empty(&'static str),
     Missing(Py<PyAny>),
-    WrongKind { queued: Kind, offered: Py<PyAny> },
+    WrongKind {
+        queued: Kind,
+        offered: Py<PyAny>,
+    },
+    /// Pairs for an empty queue whose priorities are not all of one kind.
+    MixedKinds {
+        first: Kind,
+        offered: Py<PyAny>,
+    },
 }
 
 impl From<PyErr> for Failure {
@@ -184,6 +199,20 @@ fn kind_plural(kind: Kind) -> &'static str {
     }
 }
 
+fn kind_one(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Number => "a number",
+        Kind::Tuple => "a tuple",
+    }
+}
+
+fn kind_other(kind: Kind) -> Kind {
+    match kind {
+        Kind::Number => Kind::Tuple,
+        Kind::Tuple => Kind::Number,
+    }
+}
+
 impl Failure {
     fn into_error(self, py: Python<'_>) -> PyErr {
         match self {
@@ -195,19 +224,22 @@ impl Failure {
                 "{} is not in the queue; check `item in queue` first",
                 describe(item.bind(py))
             )),
-            Self::WrongKind { queued, offered } => {
-                let offered_kind = match queued {
-                    Kind::Number => "a tuple",
-                    Kind::Tuple => "a number",
-                };
-                PyTypeError::new_err(format!(
-                    "this queue holds {} as priorities, so it cannot compare them with {}, \
-                     which is {offered_kind}; use {} here too, or clear the queue first",
-                    kind_plural(queued),
-                    describe(offered.bind(py)),
-                    kind_plural(queued),
-                ))
-            }
+            Self::WrongKind { queued, offered } => PyTypeError::new_err(format!(
+                "this queue holds {} as priorities, so it cannot compare them with {}, \
+                 which is {}; use {} here too, or clear the queue first",
+                kind_plural(queued),
+                describe(offered.bind(py)),
+                kind_one(kind_other(queued)),
+                kind_plural(queued),
+            )),
+            Self::MixedKinds { first, offered } => PyTypeError::new_err(format!(
+                "items mix numbers and tuples as priorities, but a queue holds one kind \
+                 at a time: the first priority is {}, and {} is {}; use numbers for \
+                 every item, or tuples for every item",
+                kind_one(first),
+                describe(offered.bind(py)),
+                kind_one(kind_other(first)),
+            )),
         }
     }
 }
@@ -345,6 +377,21 @@ fn hash_item(item: &Bound<'_, PyAny>) -> PyResult<isize> {
     })
 }
 
+/// An `(item, priority)` pair: a tuple, or a list of two, which is what
+/// JSON gives.
+fn pair_of<'py>(element: &Bound<'py, PyAny>) -> Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    if let Ok(tuple) = element.cast::<PyTuple>() {
+        if tuple.len() == 2 {
+            return Some((tuple.get_item(0).ok()?, tuple.get_item(1).ok()?));
+        }
+    } else if let Ok(list) = element.cast::<PyList>()
+        && list.len() == 2
+    {
+        return Some((list.get_item(0).ok()?, list.get_item(1).ok()?));
+    }
+    None
+}
+
 /// Reads `items` as a mapping of items to priorities, or as pairs.
 fn pairs_from<'py>(
     items: &Bound<'py, PyAny>,
@@ -359,7 +406,8 @@ fn pairs_from<'py>(
     let not_pairs = |index: usize, element: &Bound<'py, PyAny>| {
         PyTypeError::new_err(format!(
             "items must be a mapping of items to priorities, or an iterable of \
-             (item, priority) pairs, but element {index} is {}",
+             (item, priority) pairs, but element {index} is {}; make each pair a \
+             tuple, or a list of two",
             describe(element)
         ))
     };
@@ -373,11 +421,65 @@ fn pairs_from<'py>(
     let mut pairs = Vec::new();
     for (index, element) in iterator.enumerate() {
         let element = element?;
-        let pair: (Bound<'py, PyAny>, Bound<'py, PyAny>) =
-            element.extract().map_err(|_| not_pairs(index, &element))?;
-        pairs.push(pair);
+        pairs.push(pair_of(&element).ok_or_else(|| not_pairs(index, &element))?);
     }
     Ok(pairs)
+}
+
+/// Reads `reverse`. Any int is accepted, as `sorted` accepts one.
+fn reverse_from(object: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if object.is_instance_of::<PyInt>() {
+        return object.is_truthy();
+    }
+    Err(PyTypeError::new_err(format!(
+        "reverse must be True or False, but got {}",
+        describe(object)
+    )))
+}
+
+fn ties_from(object: &Bound<'_, PyAny>) -> PyResult<Ties> {
+    let invalid = || {
+        format!(
+            "ties must be 'fifo' or 'lifo', but got {}",
+            describe(object)
+        )
+    };
+    let Ok(text) = object.cast::<PyString>() else {
+        return Err(PyTypeError::new_err(invalid()));
+    };
+    match &*text.to_cow()? {
+        "fifo" => Ok(Ties::Fifo),
+        "lifo" => Ok(Ties::Lifo),
+        _ => Err(PyValueError::new_err(invalid())),
+    }
+}
+
+/// Reads `pop_many`'s count. A count larger than any queue takes everything.
+fn count_from(n: &Bound<'_, PyAny>) -> PyResult<usize> {
+    let negative = || {
+        PyValueError::new_err(format!(
+            "pop_many takes a count of 0 or more, but got {}",
+            describe(n)
+        ))
+    };
+    let py = n.py();
+    match n.extract::<i64>() {
+        Ok(count) => usize::try_from(count).map_err(|_| negative()),
+        Err(error) if error.is_instance_of::<PyOverflowError>(py) => {
+            if n.gt(0)? {
+                Ok(usize::MAX)
+            } else {
+                Err(negative())
+            }
+        }
+        Err(error) if error.is_instance_of::<PyTypeError>(py) => {
+            Err(PyTypeError::new_err(format!(
+                "pop_many takes a count, an int of 0 or more, but got {}",
+                describe(n)
+            )))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// A queue that pops the smallest priority first and lets the priority of
@@ -437,9 +539,13 @@ impl PriorityQueue {
             if let Some((_, _, _, first)) = prepared.first() {
                 let kind = state.queue.kind().unwrap_or(first.kind());
                 if let Some((_, _, offered, _)) = prepared.iter().find(|p| p.3.kind() != kind) {
-                    return Err(Failure::WrongKind {
-                        queued: kind,
-                        offered: offered.clone().unbind(),
+                    let offered = offered.clone().unbind();
+                    return Err(match state.queue.kind() {
+                        Some(queued) => Failure::WrongKind { queued, offered },
+                        None => Failure::MixedKinds {
+                            first: kind,
+                            offered,
+                        },
                     });
                 }
             }
@@ -465,10 +571,13 @@ impl PriorityQueue {
                 };
                 pairs.push((id, value.clone()));
             }
-            state
-                .queue
-                .push_many(pairs)
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()).into())
+            let queue = &mut state.queue;
+            let pushed = if pairs.len() >= DETACH_AT {
+                py.detach(|| queue.push_many(pairs))
+            } else {
+                queue.push_many(pairs)
+            };
+            pushed.map_err(|e| PyRuntimeError::new_err(e.to_string()).into())
         })
     }
 
@@ -476,10 +585,18 @@ impl PriorityQueue {
     /// they can be compared or printed without the lock.
     fn snapshot(&self, py: Python<'_>, pop_order: bool) -> PyResult<Snapshot> {
         self.with_state(py, |state| {
-            let entries = if pop_order {
-                state.queue.sorted()
+            let queue = &state.queue;
+            let order = || {
+                if pop_order {
+                    queue.sorted()
+                } else {
+                    queue.in_push_order()
+                }
+            };
+            let entries = if queue.len() >= DETACH_AT {
+                py.detach(order)
             } else {
-                state.queue.in_push_order()
+                order()
             };
             let pairs = entries
                 .into_iter()
@@ -522,22 +639,16 @@ fn pairs_to_list<'py>(
 #[pymethods]
 impl PriorityQueue {
     #[new]
-    #[pyo3(signature = (items=None, *, reverse=false, ties="fifo"))]
+    #[pyo3(
+        signature = (items=None, *, reverse=false, ties=Ties::Fifo),
+        text_signature = "(items=None, *, reverse=False, ties='fifo')"
+    )]
     fn new(
         py: Python<'_>,
         items: Option<&Bound<'_, PyAny>>,
-        reverse: bool,
-        ties: &str,
+        #[pyo3(from_py_with = reverse_from)] reverse: bool,
+        #[pyo3(from_py_with = ties_from)] ties: Ties,
     ) -> PyResult<Self> {
-        let ties = match ties {
-            "fifo" => Ties::Fifo,
-            "lifo" => Ties::Lifo,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "ties must be 'fifo' or 'lifo', but got {other:?}"
-                )));
-            }
-        };
         let queue = Self {
             state: Mutex::new(State {
                 queue: core::PriorityQueue::new(reverse, ties),
@@ -614,12 +725,18 @@ impl PriorityQueue {
     /// Remove and return up to n items with their priorities, in pop order.
     ///
     /// Cost: O(log n) per item.
-    fn pop_many<'py>(&self, py: Python<'py>, n: i64) -> PyResult<Bound<'py, PyList>> {
-        let count = usize::try_from(n).map_err(|_| {
-            PyValueError::new_err(format!("pop_many takes a count of 0 or more, but got {n}"))
-        })?;
+    fn pop_many<'py>(
+        &self,
+        py: Python<'py>,
+        #[pyo3(from_py_with = count_from)] n: usize,
+    ) -> PyResult<Bound<'py, PyList>> {
         let pairs = self.with_state(py, |state| {
-            let popped = state.queue.pop_many(count);
+            let queue = &mut state.queue;
+            let popped = if n.min(queue.len()) >= DETACH_AT {
+                py.detach(|| queue.pop_many(n))
+            } else {
+                queue.pop_many(n)
+            };
             Ok(popped
                 .into_iter()
                 .map(|(id, p)| (state.interner.release(id), p))
@@ -764,17 +881,55 @@ impl PriorityQueue {
         Ok(format!("{name}({})", arguments.join(", ")))
     }
 
-    /// The arguments that rebuild this queue, for pickle and copy.
-    fn __getnewargs_ex__<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<(Bound<'py, PyTuple>, Bound<'py, PyDict>)> {
-        let snapshot = self.snapshot(py, false)?;
+    /// How pickle and copy rebuild this queue: its pairs in push order, and
+    /// its settings.
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        // copyreg.__newobj_ex__ passes keyword arguments under every pickle
+        // protocol; protocols 0 and 1 ignore __getnewargs_ex__.
+        static NEWOBJ_EX: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+        let py = slf.py();
+        let rebuild = NEWOBJ_EX.import(py, "copyreg", "__newobj_ex__")?;
+        let snapshot = slf.get().snapshot(py, false)?;
         let arguments = PyTuple::new(py, [pairs_to_list(py, &snapshot.pairs)?])?;
         let keywords = PyDict::new(py);
         keywords.set_item("reverse", snapshot.reverse)?;
         keywords.set_item("ties", ties_name(snapshot.ties))?;
-        Ok((arguments, keywords))
+        let call = (slf.get_type(), arguments, keywords).into_pyobject(py)?;
+        PyTuple::new(py, [rebuild.clone(), call.into_any()])
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        // A call in progress holds the lock, and waiting for it here could
+        // deadlock. Skipping its items only keeps them alive until a later
+        // collection.
+        let state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(()),
+        };
+        for item in state.interner.items.iter().flatten() {
+            visit.call(item)?;
+        }
+        for item in &state.garbage {
+            visit.call(item)?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&self) {
+        let items = {
+            let mut state = match self.state.try_lock() {
+                Ok(state) => state,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            state.queue.clear();
+            let mut items = state.interner.clear();
+            items.append(&mut state.garbage);
+            items
+        };
+        // Dropped after unlocking, since dropping runs the items' own code.
+        drop(items);
     }
 
     #[classmethod]

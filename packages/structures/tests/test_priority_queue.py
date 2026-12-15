@@ -2,11 +2,15 @@
 
 import copy
 import functools
+import gc
+import json
 import math
 import numbers
 import pickle
 import threading
+import weakref
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 
@@ -294,14 +298,61 @@ def test_bad_arguments_are_refused() -> None:
         ValueError, match="pop_many takes a count of 0 or more, but got -1"
     ):
         PriorityQueue().pop_many(-1)
+    with pytest.raises(ValueError, match=r"but got -1180591620717411303424 \(int\)"):
+        PriorityQueue().pop_many(-(2**70))
     with pytest.raises(
-        ValueError, match="ties must be 'fifo' or 'lifo', but got \"random\""
+        TypeError, match=r"takes a count, an int of 0 or more, but got 1\.5 \(float\)"
+    ):
+        PriorityQueue().pop_many(1.5)  # type: ignore[arg-type]
+    with pytest.raises(
+        ValueError, match=r"ties must be 'fifo' or 'lifo', but got 'random' \(str\)"
     ):
         PriorityQueue(ties="random")  # type: ignore[arg-type]
+    with pytest.raises(
+        TypeError, match=r"ties must be 'fifo' or 'lifo', but got None \(NoneType\)"
+    ):
+        PriorityQueue(ties=None)  # type: ignore[arg-type]
+    with pytest.raises(
+        TypeError, match=r"reverse must be True or False, but got 'yes' \(str\)"
+    ):
+        PriorityQueue(reverse="yes")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"pairs, but element 1 is 5 \(int\)"):
         PriorityQueue([("a", 1), 5])  # type: ignore[list-item]
     with pytest.raises(TypeError, match=r"pairs, but got 5 \(int\)"):
         PriorityQueue(5)  # type: ignore[arg-type]
+
+
+def test_arguments_take_what_the_standard_library_takes() -> None:
+    assert repr(PriorityQueue(reverse=1)) == "PriorityQueue(reverse=True)"
+    queue = PriorityQueue({"a": 1, "b": 2})
+    assert queue.pop_many(2**64) == [("a", 1), ("b", 2)]
+
+
+def test_pairs_may_be_lists_as_json_gives_them() -> None:
+    queue = PriorityQueue(json.loads('[["email", 2], ["backup", 9]]'))
+    assert queue.items() == [("email", 2), ("backup", 9)]
+    with pytest.raises(
+        TypeError, match=r"element 0 is \['a', 1, 2\] \(list\); make each pair a tuple"
+    ):
+        queue.push_many([["a", 1, 2]])
+    assert len(queue) == 2
+
+
+def test_items_that_mix_kinds_are_refused_whole() -> None:
+    with pytest.raises(
+        TypeError,
+        match=r"items mix numbers and tuples.*first priority is a tuple, "
+        r"and 1 \(int\) is a number",
+    ):
+        PriorityQueue([("a", (1,)), ("b", 1)])
+    queue = PriorityQueue()
+    with pytest.raises(
+        TypeError,
+        match=r"first priority is a number, and \(1,\) \(tuple\) is a tuple; "
+        r"use numbers for every item, or tuples for every item",
+    ):
+        queue.push_many([("a", 1), ("b", (1,))])
+    assert len(queue) == 0
 
 
 def test_push_many_is_all_or_nothing() -> None:
@@ -453,12 +504,40 @@ def test_a_pickle_names_the_public_class_not_the_compiled_one() -> None:
     assert b"_core" not in data
 
 
+@dataclass(frozen=True)
+class Key:
+    name: str
+
+
 def test_deepcopy_copies_the_items_and_copy_shares_them() -> None:
-    item = ("frame", [1, 2])
-    queue = PriorityQueue([(("key", 1), 1)])
-    queue.push(item[0], 2)
-    assert next(iter(copy.copy(queue))) is next(iter(queue))
-    assert copy.deepcopy(queue) == queue
+    key = Key("frame")
+    queue = PriorityQueue({key: 1})
+    assert next(iter(copy.copy(queue))) is key
+    copied = next(iter(copy.deepcopy(queue)))
+    assert copied == key
+    assert copied is not key
+
+
+def test_it_pickles_under_every_protocol() -> None:
+    queue = PriorityQueue([("a", 1), ("b", 1.5)], ties="lifo", reverse=True)
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        clone = pickle.loads(pickle.dumps(queue, protocol))
+        assert clone == queue
+        assert type(clone) is PriorityQueue
+
+
+def test_a_cycle_through_a_queue_is_collected() -> None:
+    class Job:
+        queue: PriorityQueue
+
+    queue = PriorityQueue()
+    job = Job()
+    job.queue = queue
+    queue.push(job, 1)
+    alive = weakref.ref(job)
+    del queue, job
+    gc.collect()
+    assert alive() is None
 
 
 def test_it_can_be_parametrised_for_type_checkers() -> None:
@@ -492,6 +571,30 @@ def test_threads_sharing_a_queue_lose_and_duplicate_nothing() -> None:
     everything += [item for item, _ in queue.pop_many(len(queue))]
     assert len(everything) == threads * per_thread
     assert len(set(everything)) == threads * per_thread
+
+
+def test_threads_loading_and_taking_large_batches_lose_nothing() -> None:
+    # Batches this large do their Rust work with the interpreter released.
+    queue = PriorityQueue()
+    threads, batch = 4, 12_000
+    start = threading.Barrier(threads)
+    taken: list[list[str]] = [[] for _ in range(threads)]
+
+    def work(index: int) -> None:
+        start.wait()
+        queue.push_many((f"{index}-{n}", n) for n in range(batch))
+        assert len(queue.items()) >= batch
+        taken[index].extend(item for item, _ in queue.pop_many(batch))
+
+    workers = [threading.Thread(target=work, args=(i,)) for i in range(threads)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    everything = [item for chunk in taken for item in chunk]
+    everything += [item for item, _ in queue.pop_many(len(queue))]
+    assert len(everything) == threads * batch
+    assert len(set(everything)) == threads * batch
 
 
 def test_threads_repushing_the_same_items_keep_one_entry_each() -> None:
@@ -550,12 +653,35 @@ class Model:
         self.entries[item] = (priority, self.seq)
         self.seq += 1
 
+    def push_many(self, pairs) -> None:
+        kinds = {tuple if isinstance(p, tuple) else int for _, p in pairs}
+        if len(kinds | {self.kind()} - {None}) > 1:
+            raise TypeError
+        for item, priority in pairs:
+            self.push(item, priority)
+
     def pop(self):
         if not self.entries:
             raise IndexError
         item, priority = self.sorted()[0]
         del self.entries[item]
         return item, priority
+
+    def pop_through(self, limit):
+        kind = tuple if isinstance(limit, tuple) else int
+        if self.kind() not in (None, kind):
+            raise TypeError
+        due = []
+        for item, priority in self.sorted():
+            if priority < limit if self.reverse else priority > limit:
+                break
+            due.append((item, priority))
+            del self.entries[item]
+        return due
+
+    def in_push_order(self):
+        ordered = sorted(self.entries.items(), key=lambda entry: entry[1][1])
+        return [(item, priority) for item, (priority, _) in ordered]
 
 
 numbers_strategy = st.one_of(
@@ -572,7 +698,12 @@ def priorities(kind: type) -> st.SearchStrategy:
 operations = st.lists(
     st.one_of(
         st.tuples(st.just("push"), st.integers(0, 6), st.booleans(), st.data()),
+        st.tuples(st.just("push_many"), st.booleans(), st.data()),
         st.tuples(st.just("pop")),
+        st.tuples(st.just("pop_many"), st.integers(0, 4)),
+        st.tuples(st.just("pop_through"), st.booleans(), st.data()),
+        st.tuples(st.just("peek")),
+        st.tuples(st.just("lookup"), st.integers(0, 6)),
         st.tuples(st.just("remove"), st.integers(0, 6)),
         st.tuples(st.just("clear")),
     ),
@@ -590,6 +721,7 @@ operations = st.lists(
 def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> None:
     queue = PriorityQueue(reverse=reverse, ties=ties)
     model = Model(reverse, ties)
+    other = int if kind is tuple else tuple
     for step in steps:
         if step[0] == "push":
             _, item, wrong_kind, data = step
@@ -602,6 +734,21 @@ def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> N
                     queue.push(item, priority)
             else:
                 queue.push(item, priority)
+        elif step[0] == "push_many":
+            _, mixed, data = step
+            offered = priorities(kind)
+            if mixed:
+                offered = st.one_of(offered, priorities(other))
+            pairs = data.draw(
+                st.lists(st.tuples(st.integers(0, 6), offered), max_size=4)
+            )
+            try:
+                model.push_many(pairs)
+            except TypeError:
+                with pytest.raises(TypeError):
+                    queue.push_many(pairs)
+            else:
+                queue.push_many(pairs)
         elif step[0] == "pop":
             try:
                 expected = model.pop()
@@ -610,6 +757,35 @@ def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> N
                     queue.pop()
             else:
                 assert queue.pop() == expected
+        elif step[0] == "pop_many":
+            count, expected = step[1], []
+            while model.entries and len(expected) < count:
+                expected.append(model.pop())
+            assert repr(queue.pop_many(count)) == repr(expected)
+        elif step[0] == "pop_through":
+            _, wrong_kind, data = step
+            limit = data.draw(priorities(other if wrong_kind else kind))
+            try:
+                expected = model.pop_through(limit)
+            except TypeError:
+                with pytest.raises(TypeError):
+                    queue.pop_through(limit)
+            else:
+                assert repr(queue.pop_through(limit)) == repr(expected)
+        elif step[0] == "peek":
+            if model.entries:
+                assert repr(queue.peek()) == repr(model.sorted()[0])
+            else:
+                with pytest.raises(IndexError):
+                    queue.peek()
+        elif step[0] == "lookup":
+            item = step[1]
+            assert (item in queue) == (item in model.entries)
+            if item in model.entries:
+                assert repr(queue[item]) == repr(model.entries[item][0])
+            else:
+                with pytest.raises(KeyError):
+                    queue[item]
         elif step[0] == "remove":
             item = step[1]
             if item in model.entries:
@@ -620,5 +796,14 @@ def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> N
         else:
             queue.clear()
             model.entries.clear()
-        assert queue.items() == model.sorted()
+        # repr tells 1 from 1.0, so priorities come back as they went in.
+        assert repr(queue.items()) == repr(model.sorted())
+        assert list(queue) == [item for item, _ in model.sorted()]
         assert len(queue) == len(model.entries)
+    rebuilt = PriorityQueue(model.in_push_order(), reverse=reverse, ties=ties)
+    assert rebuilt == queue
+    assert rebuild(queue) == queue
+    assert pickle.loads(pickle.dumps(queue)) == queue
+    if model.entries:
+        rebuilt.pop()
+        assert rebuilt != queue
