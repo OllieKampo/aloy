@@ -34,7 +34,7 @@ from typing import Any
 
 import pytest
 
-from aloy.structures._core import PriorityQueue
+from aloy.structures import PriorityQueue
 
 SIZES = [1_000, 100_000]
 TICKS = 100

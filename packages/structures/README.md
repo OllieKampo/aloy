@@ -2,12 +2,13 @@
 
 Data structures the Python standard library lacks, with Rust cores.
 
-> **Status: skeleton.** No public API yet. `PriorityQueue`, `DisjointSet`,
+> **Status: in development.** `PriorityQueue` is ready. `DisjointSet`,
 > `IntervalTree`, `Trie` and `RunningStats` are planned for 0.1.
 
 ## Use it when
 
-- A queued item's priority has to change, or the item has to be removed.
+- A queued item's priority has to change, or the item has to be removed:
+  `PriorityQueue`.
 - You need to know what overlaps a range, or covers a point.
 - You need every key under a prefix, or the longest key that starts a
   string.
@@ -34,11 +35,24 @@ Python 3.12 or later, including free-threaded builds. No dependencies.
 ## Example
 
 ```python
-import aloy.structures
+from aloy.structures import PriorityQueue
 
-print(aloy.structures.__version__)
+jobs = PriorityQueue({"report": 5, "backup": 9, "email": 2})
+jobs.push("backup", 1)  # re-prioritise
+jobs.remove("report")  # cancel
+jobs.pop_through(2)  # [('backup', 1), ('email', 2)]
 ```
 
-[Why it is designed this way](../../docs/structures.md), with worked
-examples for each type. Every public name is listed in [`API.txt`](API.txt).
-Changes are in the [changelog](CHANGELOG.md).
+## Speed
+
+Every queue replays the same recorded calls: a Dijkstra search, and a job
+queue that adds, re-prioritises, cancels and takes due jobs. A rival's time
+is shown as a multiple of aloy's. Python 3.12, fastest of several runs;
+the code is in [benches](https://github.com/OllieKampo/aloy/tree/main/packages/structures/benches).
+
+| Workload | aloy | `heapq` idiom | rheaps | pqdict | heapdict |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Search, 1,000 items | 0.47 ms | 1.8x | 2.2x | 9.2x | 11x |
+| Search, 100,000 items | 95 ms | 4.2x | 2.3x | 11x | 15x |
+| Jobs, 1,000 items | 1.4 ms | 2.3x | 2.2x | 9.5x | 18x |
+| Jobs, 100,000 items | 318 ms | 7.4x | 2.4x | 9.9x | 19x |

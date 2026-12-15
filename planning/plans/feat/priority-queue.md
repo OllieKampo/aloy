@@ -37,13 +37,13 @@ tasks that later types reuse.
 - [x] `feat(structures): add the priority queue core`
 - [x] `feat(structures): bind the priority queue privately`
 - [x] `test(structures): benchmark the priority queue against its rivals`
-- [ ] `feat(structures): add PriorityQueue`
+- [x] `feat(structures): add PriorityQueue`
 - [ ] `test(structures): add the first-use tasks`
 
 If the third misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Add the public `PriorityQueue` over `_core`, with its docstring, the README
-entry and figures (in the third commit's message), `API.txt` and the
-changelog: the fourth commit point.
+Write `packages/structures/tests/agent_tasks.md`: a first-use task that needs
+the queue without naming it, and how to check an answer. Then run the
+`finish-branch` skill.

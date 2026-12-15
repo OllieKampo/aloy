@@ -14,7 +14,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aloy.structures._core import PriorityQueue
+from aloy.structures import PriorityQueue
 
 # The design's examples.
 
@@ -444,6 +444,13 @@ def test_pickle_and_copy_keep_the_order(ties: str) -> None:
     ]:
         assert clone == queue
         assert clone is not queue
+        assert type(clone) is PriorityQueue
+
+
+def test_a_pickle_names_the_public_class_not_the_compiled_one() -> None:
+    data = pickle.dumps(PriorityQueue({"a": 1}))
+    assert b"aloy.structures" in data
+    assert b"_core" not in data
 
 
 def test_deepcopy_copies_the_items_and_copy_shares_them() -> None:
