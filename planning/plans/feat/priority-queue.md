@@ -1,6 +1,6 @@
 # Plan: `feat/priority-queue`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-15
 
 **Goal:** aloy-structures 0.1, G1
 
@@ -44,7 +44,6 @@ If the third misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-No code yet. The developer agrees this plan and settles what the design
-leaves open: re-push ties, number types, mixed priorities, iteration order,
-constructor, equality, errors, bulk calls, `items()` and `clear()`. They
-update the design doc, then the core starts.
+The developer adds the ten details agreed on 2026-12-15 to the design
+doc and exports it. Once `docs/structures.md` has them, write the core:
+the first commit point.
