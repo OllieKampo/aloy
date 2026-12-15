@@ -5,6 +5,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod priority;
+pub mod priority_queue;
+
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

@@ -34,7 +34,7 @@ tasks that later types reuse.
 
 ## Commit points
 
-- [ ] `feat(structures): add the priority queue core`
+- [x] `feat(structures): add the priority queue core`
 - [ ] `feat(structures): bind the priority queue privately`
 - [ ] `test(structures): benchmark the priority queue against its rivals`
 - [ ] `feat(structures): add PriorityQueue`
@@ -44,4 +44,6 @@ If the third misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Write the core in `packages/structures/core/`: the first commit point.
+Bind the queue privately in `packages/structures/src/`: the second commit
+point. Intern items to dense ids, lock inside Rust, and raise
+`RuntimeError` when a call re-enters from an item's `__hash__` or `__eq__`.
