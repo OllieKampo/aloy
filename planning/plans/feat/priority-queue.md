@@ -44,6 +44,4 @@ If the third misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-The developer adds the ten details agreed on 2026-12-15 to the design
-doc and exports it. Once `docs/structures.md` has them, write the core:
-the first commit point.
+Write the core in `packages/structures/core/`: the first commit point.

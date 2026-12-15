@@ -60,11 +60,24 @@ due = jobs.pop_through(2)     # [("backup", 1), ("email", 2)]
 | `remove(item)` | Removes any item | O(log n) |
 | `queue[item]`, `item in queue`, `len(queue)` | Looks up a priority, tests membership, counts the items | O(1) |
 | `push_many(items)`, `pop_many(n)`, `pop_through(limit)` | Does the same work on many items in one call | O(log n) per item |
+| `PriorityQueue(items=None, *, reverse=False, ties="fifo")` | Makes a queue, loading `items` as `push_many` does | As `push_many` |
+| `for item in queue`, `items()` | Give the items, or the item and priority pairs, in the order they would pop, without removing them | O(n log n) |
+| `clear()` | Removes every item | O(n) |
+| `queue == other` | Tells whether two queues would pop the same | O(n log n) |
 
 - **Verbs write, lookups read.** `push`, `pop`, `peek` and `remove` change the queue. Indexing, `in`, `len` and iteration read it. There is no `queue[item] = priority`, so there is one way to write.
 - **Priorities are numbers, or tuples of numbers.** Rust compares these directly, which is where the speed comes from. Any other type raises an error that says to map it to a number. Arbitrary comparable objects would call back into Python for every comparison, and `heapq` already serves that case.
 - **Smallest first.** The order matches `heapq`, and `reverse=True` pops the largest first.
 - **Ties are first in, first out.** Equal priorities pop in the order they were pushed, so a search gives the same result on every run. `ties="lifo"` suits a search that prefers the most recently found node.
+- **Re-pushing is a change, not a refresh.** Pushing a queued item with the priority it already has changes nothing, so it keeps its place among equal priorities. Pushing it with a new priority places it as though it had just been pushed.
+- **Numbers compare exactly.** Ints and floats mix in one queue as they do in Python: `1 == 1.0`, and `2**53 + 1` sorts after `2.0**53`. A priority comes back as the type it went in as. `nan` raises `ValueError`, because it has no place in an order. An int outside the 64-bit range raises `OverflowError`.
+- **One kind of priority at a time.** A queue holds numbers or tuples of numbers, not both at once. Pushing the other kind raises `TypeError`, as `heapq` would when it compared them. Tuples compare as Python compares them, element by element, so their lengths may differ.
+- **Iteration does not pop.** Looping over a queue, or calling `items()`, gives the items in the order they would pop. The order comes from a snapshot taken when the loop starts, so the queue can change during the loop. It is a `Collection`, not a `Mapping`, because its order is part of its value.
+- **Equal means the same pops.** Two queues are equal when their settings match and they would pop the same items, with equal priorities, in the same order. A queue can change, so it cannot be hashed.
+- **The `repr` rebuilds it.** `PriorityQueue([("email", 2), ("backup", 9)], ties="lifo")` lists the items in the order they were pushed, which rebuilds the same pop order under either tie rule. Settings at their defaults are left out.
+- **Errors match the containers they resemble.** `pop` and `peek` on an empty queue raise `IndexError`, as `heapq.heappop` does. Looking up or removing an item that is not queued raises `KeyError`, as a dict does. An item that cannot be hashed raises `TypeError`.
+- **Bulk calls are all or nothing.** `push_many` checks every priority before it changes anything, then applies the pairs in order, as repeated `push` calls would. `pop_many(n)` returns fewer than n items if the queue runs out. `pop_through(limit)` takes every item up to and including `limit`, or at and above it with `reverse=True`, and returns an empty list when nothing is due.
+- **A queue cannot be used from inside its own items.** If an item's `__hash__` or `__eq__` calls the same queue, that call raises `RuntimeError`. Otherwise it would wait forever for a lock the outer call already holds.
 - **Batch calls cut the crossings.** Each call from Python into Rust has a cost, so loading many items or taking everything that is due is one call.
 - **Every call is atomic.** That holds on free-threaded builds too. It is not a blocking queue: waiting for an item belongs to the channels in `aloy-concurrency`.
 
