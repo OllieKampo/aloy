@@ -1,6 +1,6 @@
 # Milestone: aloy-structures 0.1
 
-**Status:** Planned
+**Status:** Open
 
 The first package to be released: data structures the standard library
 lacks. It also takes the whole workflow through a real release for the
