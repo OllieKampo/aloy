@@ -1,54 +1,84 @@
 //! `PriorityQueue` against a model that finds the next item by scanning a
-//! list. Random operations from fixed seeds, so every run is the same.
+//! list. proptest generates the operations from a fixed seed, so every run
+//! is the same, and shrinks any failure to the shortest sequence that fails.
 
 use std::cmp::Ordering;
 
 use aloy_structures_core::priority::{Kind, Number, Priority};
 use aloy_structures_core::priority_queue::{KindError, PriorityQueue, Ties};
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngSeed};
 
-/// xorshift64: enough randomness for test cases, with no dependency.
-struct Rng(u64);
+const IDS: usize = 12;
 
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, bound: usize) -> usize {
-        (self.next() % bound as u64) as usize
-    }
-
-    fn chance(&mut self, percent: usize) -> bool {
-        self.below(100) < percent
-    }
+#[derive(Clone, Debug)]
+enum Op {
+    Push(usize, Priority),
+    PushMany(Vec<(usize, Priority)>),
+    Pop,
+    Remove(usize),
+    PopMany(usize),
+    PopThrough(Priority),
+    Clear,
+    /// Rebuild the queue from its push order and compare.
+    Rebuild,
 }
 
 /// Few distinct values, mixing ints and floats, so ties and int-float
 /// equalities are common.
-fn number(rng: &mut Rng) -> Number {
-    match rng.below(8) {
-        0 => Number::from(-1),
-        1 => Number::from(0),
-        2 => Number::from(1),
-        3 => Number::from(2),
-        4 => Number::try_from(0.0).unwrap(),
-        5 => Number::try_from(0.5).unwrap(),
-        6 => Number::try_from(1.0).unwrap(),
-        _ => Number::try_from(-1.5).unwrap(),
+fn number() -> impl Strategy<Value = Number> {
+    prop_oneof![
+        (-1_i64..=2).prop_map(Number::from),
+        prop::sample::select(vec![0.0, 0.5, 1.0, -1.5])
+            .prop_map(|f| Number::try_from(f).expect("not NaN")),
+    ]
+}
+
+fn priority_of(kind: Kind) -> BoxedStrategy<Priority> {
+    match kind {
+        Kind::Number => number().prop_map(Priority::Number).boxed(),
+        Kind::Tuple => prop::collection::vec(number(), 0..3)
+            .prop_map(|numbers| Priority::Tuple(numbers.into()))
+            .boxed(),
     }
 }
 
-fn priority(rng: &mut Rng, kind: Kind) -> Priority {
+fn other(kind: Kind) -> Kind {
     match kind {
-        Kind::Number => Priority::Number(number(rng)),
-        Kind::Tuple => {
-            let len = rng.below(3);
-            Priority::Tuple((0..len).map(|_| number(rng)).collect())
-        }
+        Kind::Number => Kind::Tuple,
+        Kind::Tuple => Kind::Number,
     }
+}
+
+/// Mostly the run's kind. Sometimes the other, which the queue must refuse
+/// unless it is empty.
+fn priority(kind: Kind) -> impl Strategy<Value = Priority> {
+    prop_oneof![19 => priority_of(kind), 1 => priority_of(other(kind))]
+}
+
+fn op(kind: Kind) -> impl Strategy<Value = Op> {
+    prop_oneof![
+        40 => (0..IDS, priority(kind)).prop_map(|(id, p)| Op::Push(id, p)),
+        10 => prop::collection::vec((0..IDS, priority(kind)), 0..4).prop_map(Op::PushMany),
+        15 => Just(Op::Pop),
+        10 => (0..IDS).prop_map(Op::Remove),
+        8 => (0_usize..4).prop_map(Op::PopMany),
+        8 => priority(kind).prop_map(Op::PopThrough),
+        2 => Just(Op::Clear),
+        7 => Just(Op::Rebuild),
+    ]
+}
+
+fn case() -> impl Strategy<Value = (bool, Ties, Vec<Op>)> {
+    let ties = prop_oneof![Just(Ties::Fifo), Just(Ties::Lifo)];
+    let kind = prop_oneof![Just(Kind::Number), Just(Kind::Tuple)];
+    (any::<bool>(), ties, kind).prop_flat_map(|(reverse, ties, kind)| {
+        (
+            Just(reverse),
+            Just(ties),
+            prop::collection::vec(op(kind), 0..400),
+        )
+    })
 }
 
 /// The reference: a list scanned in full for every pop.
@@ -173,21 +203,7 @@ impl Model {
     }
 }
 
-const IDS: usize = 12;
-
-fn run(seed: u64) {
-    let mut rng = Rng(seed);
-    let reverse = rng.chance(50);
-    let ties = if rng.chance(50) {
-        Ties::Fifo
-    } else {
-        Ties::Lifo
-    };
-    let mut kind = if rng.chance(50) {
-        Kind::Number
-    } else {
-        Kind::Tuple
-    };
+fn run(reverse: bool, ties: Ties, ops: &[Op]) {
     let mut queue = PriorityQueue::new(reverse, ties);
     let mut model = Model {
         entries: Vec::new(),
@@ -195,114 +211,82 @@ fn run(seed: u64) {
         reverse,
         ties,
     };
-
-    for step in 0..400 {
-        let context = format!("seed {seed}, step {step}");
-        // Now and then offer the other kind, which must fail unless empty.
-        let offered = if rng.chance(5) {
-            match kind {
-                Kind::Number => Kind::Tuple,
-                Kind::Tuple => Kind::Number,
+    for (step, op) in ops.iter().enumerate() {
+        match op.clone() {
+            Op::Push(id, p) => {
+                assert_eq!(queue.push(id, p.clone()), model.push(id, p), "step {step}");
             }
-        } else {
-            kind
-        };
-        match rng.below(100) {
-            0..=39 => {
-                let id = rng.below(IDS);
-                let p = priority(&mut rng, offered);
-                assert_eq!(queue.push(id, p.clone()), model.push(id, p), "{context}");
-            }
-            40..=54 => assert_eq!(queue.pop(), model.pop(), "{context}"),
-            55..=64 => {
-                let id = rng.below(IDS);
-                assert_eq!(queue.remove(id), model.remove(id), "{context}");
-            }
-            65..=74 => {
-                let count = rng.below(4);
-                let pairs: Vec<_> = (0..count)
-                    .map(|_| {
-                        let offered = if rng.chance(10) { offered } else { kind };
-                        (rng.below(IDS), priority(&mut rng, offered))
-                    })
-                    .collect();
+            Op::PushMany(pairs) => {
                 assert_eq!(
                     queue.push_many(pairs.clone()),
                     model.push_many(pairs),
-                    "{context}"
+                    "step {step}"
                 );
             }
-            75..=82 => {
-                let limit = priority(&mut rng, offered);
+            Op::Pop => assert_eq!(queue.pop(), model.pop(), "step {step}"),
+            Op::Remove(id) => assert_eq!(queue.remove(id), model.remove(id), "step {step}"),
+            Op::PopMany(count) => {
+                let expected: Vec<_> = (0..count).map_while(|_| model.pop()).collect();
+                assert_eq!(queue.pop_many(count), expected, "step {step}");
+            }
+            Op::PopThrough(limit) => {
                 assert_eq!(
                     queue.pop_through(&limit),
                     model.pop_through(&limit),
-                    "{context}"
+                    "step {step}"
                 );
             }
-            83..=90 => {
-                let count = rng.below(4);
-                let expected: Vec<_> = (0..count).map_while(|_| model.pop()).collect();
-                assert_eq!(queue.pop_many(count), expected, "{context}");
-            }
-            91..=92 => {
+            Op::Clear => {
                 queue.clear();
                 model.entries.clear();
-                // An empty queue takes either kind, so switch sometimes.
-                if rng.chance(50) {
-                    kind = match kind {
-                        Kind::Number => Kind::Tuple,
-                        Kind::Tuple => Kind::Number,
-                    };
-                }
             }
-            _ => {
-                let rebuilt_pairs = queue
+            Op::Rebuild => {
+                let pairs = queue
                     .in_push_order()
                     .into_iter()
                     .map(|(id, p)| (id, p.clone()))
                     .collect();
                 let mut rebuilt = PriorityQueue::new(reverse, ties);
-                rebuilt.push_many(rebuilt_pairs).unwrap();
+                rebuilt.push_many(pairs).expect("one kind, as queued");
                 assert!(
                     rebuilt == queue,
-                    "{context}: the push order did not rebuild the queue"
+                    "step {step}: the push order did not rebuild the queue"
                 );
             }
         }
-
-        assert_eq!(queue.len(), model.entries.len(), "{context}");
-        assert_eq!(queue.kind(), model.kind(), "{context}");
+        assert_eq!(queue.len(), model.entries.len(), "step {step}");
+        assert_eq!(queue.kind(), model.kind(), "step {step}");
         let expected_peek = model
             .first()
             .map(|i| (model.entries[i].0, &model.entries[i].1));
-        assert_eq!(queue.peek(), expected_peek, "{context}");
+        assert_eq!(queue.peek(), expected_peek, "step {step}");
         for id in 0..IDS {
-            assert_eq!(queue.get(id), model.get(id), "{context}, id {id}");
+            assert_eq!(queue.get(id), model.get(id), "step {step}, id {id}");
         }
     }
-
     // What is left pops in the model's order.
-    let mut expected = Vec::new();
-    while let Some(pair) = model.pop() {
-        expected.push(pair);
-    }
+    let expected: Vec<_> = std::iter::from_fn(|| model.pop()).collect();
     let sorted: Vec<_> = queue
         .sorted()
         .into_iter()
         .map(|(id, p)| (id, p.clone()))
         .collect();
-    assert_eq!(sorted, expected, "seed {seed}: sorted");
-    assert_eq!(
-        queue.pop_many(usize::MAX),
-        expected,
-        "seed {seed}: final pops"
-    );
+    assert_eq!(sorted, expected, "sorted");
+    assert_eq!(queue.pop_many(usize::MAX), expected, "final pops");
 }
 
-#[test]
-fn matches_the_model() {
-    for seed in 1_u64..=300 {
-        run(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+proptest! {
+    #![proptest_config(Config {
+        cases: 300,
+        rng_seed: RngSeed::Fixed(0x5EED_A10F),
+        // A fixed seed finds the same failures every run, so there is
+        // nothing to persist between runs.
+        failure_persistence: None,
+        ..Config::default()
+    })]
+
+    #[test]
+    fn matches_the_model((reverse, ties, ops) in case()) {
+        run(reverse, ties, &ops);
     }
 }

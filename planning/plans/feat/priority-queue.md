@@ -44,5 +44,4 @@ If the third misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Switch the core's model test to proptest with a fixed seed, then
-benchmark `_core.PriorityQueue` against its rivals: the third commit point.
+Benchmark `_core.PriorityQueue` against its rivals: the third commit point.
