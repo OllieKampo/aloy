@@ -42,9 +42,8 @@ own Python functions.
 Each package's design, with worked examples and the reasoning behind it,
 has its own page.
 
-The pages are copies. A package's design is agreed in the maintainer's
-design doc first, and `just export-design <saved-read>` rewrites the pages
-from a saved read of that doc, so change the design there, not here.
+Each page is the agreed design. Change it in the same pull request as the
+code it describes.
 
 | Package | For | Design |
 | --- | --- | --- |
@@ -57,6 +56,25 @@ from a saved read of that doc, so change the design there, not here.
 No package depends on another, and none has a required third-party
 dependency. Optimisation, control and a publish and subscribe hub are
 deferred.
+Left out altogether: motion planning and anything specific to robotics,
+games, PySide6 GUIs, reinforcement learning, terminal plotting and
+miscellaneous helpers.
+
+Each package says what it leaves to others, so its own job stays clear.
+
+| Package | Leaves out | Use instead |
+| --- | --- | --- |
+| `aloy-structures` | Sorted containers, caches, two-way maps, ordered sets | `sortedcontainers`, [cachebox](https://github.com/awolverp/cachebox), `bidict`, and `dict` keys |
+| `aloy-geometry` | Combining shapes, mesh files and repair | Shapely, trimesh |
+| `aloy-polling` | Keyed caches of function results, jobs run by calendar, retries as a general tool | [advanced-caching](https://pypi.org/project/advanced-caching/) or cachebox, a job scheduler, a retry library |
+| `aloy-graphs` | Flows, matching, centrality, community detection | NetworkX, one conversion call away |
+| `aloy-concurrency` | Rate limiters and pub/sub. Timed loops are `aloy-polling`'s job | None named yet |
+
+Some items were cut or moved to keep each package sharp. `BiMap` holds
+arbitrary Python objects, so Rust would not beat `bidict`; the pub/sub hub
+is an application pattern, not a primitive; the fixed-rate clock became
+the scheduler inside `aloy-polling`; and `aloy-optimize`, once planned as a
+sixth package, is deferred.
 
 ## The three layers of a package
 
@@ -103,7 +121,16 @@ stubs are the only documentation it sees.
 | Small surface | Explicit `__all__`; about 25 public names a package at most | `just api` |
 | Errors say what to do | Each message gives the value received, what is valid and the fix | Tests assert on message text |
 | Names stay put | Semantic versioning; a renamed name keeps an alias for two minor releases | `just api` |
+| Docs are machine-readable | `llms.txt` at the repository root indexes the docs, and every page is Markdown | Review |
 | Agents succeed first try | A fresh agent gets small tasks with only the installed wheel; its first-attempt pass rate is tracked | The `first-use-tester` agent, before each release |
+
+An error written to that rule:
+
+```text
+KeyError: node 'depot' is not in the graph.
+shortest_path needs both ends to exist. Add it with graph.add_node('depot'),
+or add an edge that uses it.
+```
 
 ## Packaging
 
@@ -117,3 +144,67 @@ stubs are the only documentation it sees.
   `just wheels` builds them and tests them together.
 - Each package has its own version. The `aloy` bundle, which installs them
   all, has a version of its own.
+
+## Repository layout
+
+Each package lives whole in one folder, so anyone working on graphs opens
+`packages/graphs/` and nothing else.
+
+```text
+aloy/
+├── AGENTS.md            how to build, test and add to this repo
+├── README.md            what aloy is; one line and install command per package
+├── llms.txt             index of the docs for agents using the library
+├── justfile             one entry point: just check, just test graphs, just wheels
+├── Cargo.toml           Cargo workspace: shared dependency versions, lints, release profile
+├── pyproject.toml       uv workspace root: dev tools only, never published
+├── uv.lock
+├── packages/
+│   ├── structures/
+│   │   ├── README.md        one screen: purpose, use it when, not when, example
+│   │   ├── API.txt          snapshot of every public name and signature
+│   │   ├── CHANGELOG.md     what changed for users of this package
+│   │   ├── pyproject.toml   distribution aloy-structures, maturin backend
+│   │   ├── Cargo.toml       binding crate (PyO3)
+│   │   ├── src/             bindings only: type conversion and errors
+│   │   ├── core/            crate aloy-structures-core: pure Rust, no PyO3
+│   │   ├── python/aloy/structures/
+│   │   │                    __init__.py, _core.pyi, py.typed
+│   │   ├── tests/           pytest and hypothesis
+│   │   └── benches/         benchmarks against the named baseline
+│   ├── geometry/
+│   ├── polling/
+│   ├── graphs/
+│   └── concurrency/
+├── planning/            milestones, roadmaps, branch plans, decisions
+├── docs/                design.md, one design page per package, and sources.md
+├── tools/               the scripts behind the just recipes, and the package template
+├── .claude/             skills, sub-agents and hooks
+└── .github/             CI workflow, issue forms, pull request template
+```
+
+- **One lockfile.** The root is a [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces)
+  with `packages/*` as members, and `just test graphs` runs one member's
+  tests.
+- **Shared `aloy.` prefix.** Each package's Python code sits in
+  `python/aloy/<area>/`, and no `python/aloy/__init__.py` exists, as
+  Packaging requires.
+- **Private compiled module.** maturin's `module-name` setting puts each
+  extension at `aloy.<area>._core`. Users import only from `aloy.<area>`.
+
+## Tooling, testing and release
+
+| Concern | Choice |
+| --- | --- |
+| Free-threaded testing | The full suite runs on free-threaded 3.14 and 3.15, plus a multi-threaded stress test for each type. A failure there blocks a merge |
+| Lint and types | `ruff`, `cargo fmt`, `clippy` with warnings denied, mypy in strict mode, and stubtest against the compiled modules |
+| Rust tests | Unit tests and `proptest` in each core crate |
+| Python tests | `pytest` and `hypothesis`; each structure is checked against a simple pure-Python model of itself |
+| Benchmarks | `criterion` in the core crate; a Python benchmark against the named baseline, with results in the package README |
+| CI | Path-filtered, so a change in `packages/graphs/` runs only the graphs jobs, on Linux, macOS and Windows |
+| Versions | Each package versioned on its own, 0.x until its API settles, tagged like `structures-v0.1.0` |
+| Bundle version | The `aloy` bundle is versioned on its own, from 0.3.0, and depends on a compatible range of each package. It takes a minor bump when a package makes a minor release or a new package joins, and needs no release for package patches. The root README carries a table of which package versions each bundle version installs |
+| Publishing | PyPI trusted publishing from CI. The core crates go to crates.io once they are stable |
+
+The links behind this page and the package pages are in
+[sources.md](sources.md).

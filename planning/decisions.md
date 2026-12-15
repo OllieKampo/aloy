@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-15 · The repository's `docs/` is the design's only source, and the claude.ai design doc is retired. A design change is agreed with the maintainer, then written into `docs/` in the same branch as the code it affects.
+  Why: two copies drift, and agents read the repository directly.
+
 2026-12-13 · A rival blocks admission only if it is dominant, maintained and installs on the Python versions aloy supports, free-threaded builds included. A small or little-used library is named and benchmarked.
   Why: an abandoned or obscure package does not solve the problem for someone on a current Python.
 
