@@ -18,6 +18,22 @@ ask-and-tell optimiser is the form worth revisiting), control (PID and
 fuzzy controllers) and a pub/sub hub. Each package's design is in
 [`docs/`](../docs/design.md).
 
+## Why the workflow looks like this
+
+- **Write down only what an agent cannot find in the repository.**
+  `AGENTS.md` holds the commands, the layer rules and the definition of
+  done.
+- **One home per rule.** A rule lives in one file, and other files link
+  to it.
+- **Enforce, do not remind.** Anything that must hold every time is a CI
+  check or a hook. Prose is kept for judgement.
+- **Procedures load on demand.** A step done only sometimes is a skill,
+  read when it is used.
+- **Records are editable by hand.** No record needs a custom tool to stay
+  consistent, so any editor or agent can follow the workflow.
+- **Budgets are checked.** `just rules` counts the words in `AGENTS.md`,
+  the skills, the agents and each plan, and fails over the limit.
+
 ## The records
 
 | Record | Where | Written |
