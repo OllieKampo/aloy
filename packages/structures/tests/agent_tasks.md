@@ -167,3 +167,96 @@ assert winners(events, 0) == []
 assert winners([], 3) == []
 print("pass")
 ```
+
+## 4. Linked accounts
+
+Write a class `Linker` that works out which accounts belong to one person.
+Two accounts belong to the same person when they share an email address,
+directly or through a chain of other accounts.
+
+- `add(account, emails)` records an account, which is any hashable id,
+  with a list of email addresses. Adding an account again adds the new
+  emails to it.
+- `same_person(a, b)` tells whether two accounts belong to the same person.
+  It raises `KeyError` for an account that was never added.
+- `people()` returns every person as a set of account ids, in a list
+  ordered by each person's earliest added account.
+
+A linker can hold 200,000 accounts and is asked `same_person` after every
+`add`, so neither call may take time in proportion to the number of
+accounts.
+
+```python
+import random
+from pathlib import Path
+
+from solution import Linker
+
+source = Path("solution.py").read_text()
+assert "aloy.structures" in source
+assert "scipy" not in source and "networkx" not in source
+
+
+def reference(adds):
+    order, first_owner, links = [], {}, {}
+    for account, emails in adds:
+        if account not in links:
+            links[account] = set()
+            order.append(account)
+        for email in emails:
+            owner = first_owner.setdefault(email, account)
+            links[account].add(owner)
+            links[owner].add(account)
+    seen, people = set(), []
+    for account in order:
+        if account not in seen:
+            person, stack = set(), [account]
+            while stack:
+                member = stack.pop()
+                if member not in person:
+                    person.add(member)
+                    stack.extend(links[member])
+            seen |= person
+            people.append(person)
+    return people
+
+
+linker = Linker()
+linker.add("a1", ["ann@example.com"])
+linker.add("a2", ["bob@example.com"])
+linker.add("a3", ["ann@work.example", "ann@example.com"])
+linker.add("a4", [])
+assert linker.same_person("a1", "a3")
+assert not linker.same_person("a1", "a2")
+assert linker.same_person("a4", "a4")
+linker.add("a2", ["ann@work.example"])
+assert linker.same_person("a2", "a1")
+try:
+    linker.same_person("a1", "missing")
+except KeyError:
+    pass
+else:
+    raise AssertionError("an account never added must raise KeyError")
+assert linker.people() == [{"a1", "a2", "a3"}, {"a4"}]
+assert Linker().people() == []
+
+rng = random.Random(4)
+adds = [
+    (
+        rng.randrange(2_500),
+        [f"user{rng.randrange(4_000)}@example.com" for _ in range(rng.randrange(3))],
+    )
+    for _ in range(3_000)
+]
+linker = Linker()
+for account, emails in adds:
+    linker.add(account, emails)
+people = reference(adds)
+assert linker.people() == people
+person_of = {account: n for n, person in enumerate(people) for account in person}
+accounts = list(person_of)
+for _ in range(1_000):
+    a, b = rng.choice(accounts), rng.choice(accounts)
+    assert linker.same_person(a, b) == (person_of[a] == person_of[b])
+print("pass")
+```

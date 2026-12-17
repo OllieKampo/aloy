@@ -128,16 +128,27 @@ for record in records:
 clusters = people.groups()                   # one set of record ids per person
 ```
 
+```python
+links = DisjointSet([("a", "b"), ("c", "d")])   # a pair is a group of two
+links.add_many(["e", "f"])
+links.connected_many([("a", "b"), ("a", "c")])  # [True, False]
+links                                           # DisjointSet([['a', 'b'], ['c', 'd'], ['e'], ['f']])
+```
+
 | Call | What it does | Cost |
 | --- | --- | --- |
 | `merge(a, b)` | Joins the groups of two items and returns whether two groups became one | Near constant |
-| `add(item)` | Adds an item as a group of one | O(1) |
+| `add(item)` | Adds an item as a group of one, or does nothing if it is already there | O(1) |
 | `connected(a, b)` | Tells whether two items share a group | Near constant |
 | `find(item)` | Returns the current representative of the item's group | Near constant |
 | `size(item)`, `group_count`, `len(ds)` | Give the size of an item's group, the number of groups and the number of items | Near constant |
 | `group(item)` | Returns the members of the item's group | The size of the group |
 | `groups()` | Returns every group | O(n) |
 | `merge_many(pairs)` | Merges many pairs in one call and returns how many joined two groups | Near constant per pair |
+| `add_many(items)`, `connected_many(pairs)` | Do the same work as `add` and `connected` on many items in one call | As one call each |
+| `DisjointSet(groups=None)` | Makes a set from groups, each an iterable of items, or copies another set | Near constant per item |
+| `item in ds`, `for item in ds` | Test membership, or give the items in the order they were added | O(1), O(n) |
+| `ds == other` | Tells whether two sets hold the same items in the same groups | O(n) |
 
 Near constant means amortised inverse-Ackermann time, which stays below 5 for any input that fits in memory.
 
@@ -146,9 +157,16 @@ Near constant means amortised inverse-Ackermann time, which stays below 5 for an
 - **`find` is for comparing, not storing.** A representative changes when groups merge. It is included because it is the name everyone knows, and it is a handy dictionary key for per-group totals.
 - **`group` costs the size of the group.** A little bookkeeping per item avoids a scan of the whole structure.
 - **Groups only merge.** There is no split and no removal, because the structure can do neither efficiently.
+- **A set is made from groups.** The constructor takes an iterable of groups, each an iterable of items, so `DisjointSet(ds.groups())` rebuilds a set and a list of pairs loads as `merge_many` would load it. Overlapping groups join. A string or bytes is refused as a group, because its characters would silently become the items.
+- **A set is a source of groups.** `DisjointSet(ds)` copies a set, as `copy.copy(ds)` does, keeping the order its items were added and each group's representative. `ds.merge_many(other)` merges another set's groups in, and counts the joins as it would for pairs.
+- **Order is the order items were added.** Iterating gives the items in the order they were first added. `groups()` lists the groups in the order of their earliest items. A group is a `set`, because membership is what callers ask of one.
+- **Equal means the same groups.** Two sets are equal when they hold the same items in the same groups, whatever the order they were added in or the representatives. A set can change, so it cannot be hashed.
+- **The `repr` rebuilds it.** `DisjointSet([['a', 'b', 'c'], ['d']])` lists the groups, and the items in each, in the order they were added.
+- **Adding, merging and asking whether two items are connected have bulk forms,** since those are the calls made in long loops. `add_many`, `merge_many` and `connected_many` each cross into Rust once; `find`, `size` and `group` are single calls. `add_many` and `merge_many` check every item before changing anything, so a failure changes nothing. `connected_many` returns a list of booleans.
+- **Errors match the containers they resemble.** An unknown item raises `KeyError` from a read, and an item that cannot be hashed raises `TypeError`, as a dict does. An item whose `__eq__` uses the same set raises `RuntimeError` rather than waiting forever for a lock its own call holds.
 - **Every call is atomic,** on free-threaded builds too.
 
-`DisjointSet` is the type most likely to be cut. [SciPy ships one](https://docs.scipy.org/doc/scipy-1.6.2/reference/generated/scipy.cluster.hierarchy.DisjointSet.html) that accepts any hashable item, [fastdisjointset](https://pypi.org/project/fastdisjointset) is a C extension, and the structure is about thirty lines of Python to write by hand. This one adds the batch call, group listing at the cost of the group, safety on free-threaded builds, and a place beside the other four types. Its gate is twice the speed of SciPy's on single calls, and it is the first type cut if it misses. The comparison with fastdisjointset is reported whatever it shows.
+`DisjointSet` is the type most likely to be cut. [SciPy ships one](https://docs.scipy.org/doc/scipy-1.6.2/reference/generated/scipy.cluster.hierarchy.DisjointSet.html) that accepts any hashable item, [fastdisjointset](https://pypi.org/project/fastdisjointset) is a C extension, and the structure is about thirty lines of Python to write by hand. This one adds the batch calls, group listing at the cost of the group, safety on free-threaded builds, and a place beside the other four types. Its gate is twice the speed of SciPy's on single calls, and twice that of the thirty lines written by hand, since those may beat SciPy's. It is the first type cut if it misses. The comparison with fastdisjointset is reported whatever it shows; it had wheels up to CPython 3.13 when checked on 2026-12-17.
 
 ## IntervalTree
 
