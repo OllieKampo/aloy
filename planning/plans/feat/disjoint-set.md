@@ -9,25 +9,23 @@
 Add `DisjointSet`, groups that merge with a fast answer to whether two
 items share one, as [designed](../../../docs/structures.md#disjointset).
 Its binding interns and locks as the priority queue's does, so that code
-moves first to where both bindings share it.
+moves first to a shared module.
 
 ## Scope
 
-- **In:** the type through every layer. Settled 2026-12-17, for
-  `docs/structures.md`: the constructor takes groups or another set, and
-  the `repr` lists groups; `add_many` and `connected_many` join
-  `merge_many`. SciPy and fastdisjointset join the `bench` group.
+- **In:** the type through every layer, with the constructor, `repr` and
+  bulk forms settled on 2026-12-17. SciPy and fastdisjointset join the
+  `bench` group.
 - **Out:** splitting groups, removing items, and the other three types.
 
 ## Acceptance criteria
 
-1. Admission: spanning trees, network reachability and record linkage use
-   it; the standard library has none, and SciPy's is unsafe on
-   free-threaded builds; criterion 2 justifies Rust; it has no dependency.
-2. At 1,000 and 100,000 items, Kruskal, connectivity-query and
-   record-linkage workloads of single calls run at least 2x faster than
-   SciPy's `DisjointSet` and than a hand-written dict version.
-   fastdisjointset and the bulk forms are reported.
+1. Admission: spanning trees, reachability and record linkage use it;
+   the standard library has none, and SciPy's is unsafe on free-threaded
+   builds; criterion 2 justifies Rust; it has no dependency.
+2. At 1,000 and 100,000 items, Kruskal, connectivity and record-linkage
+   workloads of single calls run at least 2x faster than SciPy's and a
+   hand-written version. fastdisjointset and the bulk forms are reported.
 3. Every call behaves as designed and matches a pure-Python model under
    hypothesis and proptest.
 4. It pickles, copies, compares, and its `repr` rebuilds it.
@@ -37,7 +35,7 @@ moves first to where both bindings share it.
 
 ## Commit points
 
-- [ ] `docs(structures): settle the disjoint set details`
+- [x] `docs(structures): settle the disjoint set details`
 - [ ] `refactor(structures): share interning and locking between bindings`
 - [ ] `feat(structures): add the disjoint set core`
 - [ ] `feat(structures): bind the disjoint set privately`
@@ -49,5 +47,4 @@ If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Write the settled details into `docs/structures.md`: the first commit
-point.
+Move the priority queue binding's interner and lock into a shared module.
