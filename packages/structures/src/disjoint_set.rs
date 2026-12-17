@@ -128,16 +128,18 @@ impl<'py> Load<'py> {
 }
 
 /// Reads an iterable of pairs for `call`, whose one-pair form is `single`.
+/// `takes` names everything `call` accepts, for the message that refuses
+/// something else.
 fn pairs_into<'py>(
     load: &mut Load<'py>,
     pairs: &Bound<'py, PyAny>,
     call: &str,
     single: &str,
+    takes: &str,
 ) -> PyResult<()> {
     let iterator = pairs.try_iter().map_err(|_| {
         PyTypeError::new_err(format!(
-            "{call} takes an iterable of (a, b) pairs, but got {}; for one pair, \
-             call {single}(a, b)",
+            "{call} takes {takes}, but got {}; for one pair, call {single}(a, b)",
             describe(pairs)
         ))
     })?;
@@ -359,7 +361,13 @@ impl DisjointSet {
             return Ok(Load::from_snapshot(py, other.get().snapshot(py)?));
         }
         let mut load = Load::default();
-        pairs_into(&mut load, pairs, "merge_many", "merge")?;
+        pairs_into(
+            &mut load,
+            pairs,
+            "merge_many",
+            "merge",
+            "an iterable of (a, b) pairs, or another DisjointSet",
+        )?;
         Ok(load)
     }
 }
@@ -473,7 +481,13 @@ impl DisjointSet {
         pairs: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
         let mut load = Load::default();
-        pairs_into(&mut load, pairs, "connected_many", "connected")?;
+        pairs_into(
+            &mut load,
+            pairs,
+            "connected_many",
+            "connected",
+            "an iterable of (a, b) pairs",
+        )?;
         let large = load.items.len() >= DETACH_AT;
         let answers = self.state.with(py, |state| {
             let mut ids = Vec::with_capacity(load.items.len());

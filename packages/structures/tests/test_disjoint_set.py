@@ -304,11 +304,16 @@ def test_bad_arguments_are_refused_with_a_fix() -> None:
         ds.add_many(5)
     with pytest.raises(
         TypeError,
-        match=r"merge_many takes an iterable of \(a, b\) pairs, but got 5 \(int\); "
-        r"for one pair, call merge\(a, b\)",
+        match=r"merge_many takes an iterable of \(a, b\) pairs, or another "
+        r"DisjointSet, but got 5 \(int\); for one pair, call merge\(a, b\)",
     ):
         ds.merge_many(5)
-    with pytest.raises(TypeError, match=r"for one pair, call connected\(a, b\)"):
+    # connected_many asks about pairs, so another set is no use to it.
+    with pytest.raises(
+        TypeError,
+        match=r"connected_many takes an iterable of \(a, b\) pairs, but got "
+        r"5 \(int\); for one pair, call connected\(a, b\)",
+    ):
         ds.connected_many(5)
     with pytest.raises(
         TypeError,

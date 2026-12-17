@@ -43,10 +43,10 @@ implies.
 ## Commit points
 
 - [x] `fix(structures): say how to pass one pair to a bulk call`
-- [ ] `fix(structures): say that merge_many takes another disjoint set`
+- [x] `fix(structures): say that merge_many takes another disjoint set`
 - [ ] `fix(structures): accept an int queue as a source of float pairs`
 
 ## Next step
 
-Write the second commit point: `merge_many`'s message for something not
-iterable.
+Write the third commit point: the protocol in `_core.pyi` for a queue used
+as a source, with its typed tests.
