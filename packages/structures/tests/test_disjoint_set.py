@@ -488,6 +488,33 @@ def test_the_repr_rebuilds_the_set() -> None:
     assert eval(repr(ds), {"DisjointSet": DisjointSet}) == ds
 
 
+def test_an_item_that_prints_its_set_shows_it_as_an_ellipsis() -> None:
+    ds = DisjointSet()
+
+    class Node:
+        def __repr__(self) -> str:
+            return f"Node({ds!r})"
+
+    ds.merge(Node(), "a")
+    assert repr(ds) == "DisjointSet([[Node(...), 'a']])"
+
+
+def test_a_repr_that_fails_leaves_the_next_one_whole() -> None:
+    fail = True
+
+    class Moody:
+        def __repr__(self) -> str:
+            if fail:
+                raise ValueError("not now")
+            return "Moody()"
+
+    ds = DisjointSet([[Moody()]])
+    with pytest.raises(ValueError, match="not now"):
+        repr(ds)
+    fail = False
+    assert repr(ds) == "DisjointSet([[Moody()]])"
+
+
 def test_a_subclass_prints_its_own_name() -> None:
     assert repr(Clusters([["a"]])) == "Clusters([['a']])"
 

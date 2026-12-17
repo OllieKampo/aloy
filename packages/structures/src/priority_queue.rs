@@ -670,24 +670,26 @@ impl PriorityQueue {
 
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         let py = slf.py();
-        let snapshot = slf.get().snapshot(py, false)?;
-        let mut arguments = Vec::new();
-        if !snapshot.pairs.is_empty() {
-            let mut pairs = Vec::with_capacity(snapshot.pairs.len());
-            for (item, priority) in &snapshot.pairs {
-                let item = item.bind(py).repr()?;
-                pairs.push(format!("({item}, {})", priority_source(py, priority)?));
+        shared::repr_once(slf.as_any(), || {
+            let snapshot = slf.get().snapshot(py, false)?;
+            let mut arguments = Vec::new();
+            if !snapshot.pairs.is_empty() {
+                let mut pairs = Vec::with_capacity(snapshot.pairs.len());
+                for (item, priority) in &snapshot.pairs {
+                    let item = item.bind(py).repr()?;
+                    pairs.push(format!("({item}, {})", priority_source(py, priority)?));
+                }
+                arguments.push(format!("[{}]", pairs.join(", ")));
             }
-            arguments.push(format!("[{}]", pairs.join(", ")));
-        }
-        if snapshot.reverse {
-            arguments.push(String::from("reverse=True"));
-        }
-        if snapshot.ties != Ties::Fifo {
-            arguments.push(format!("ties='{}'", ties_name(snapshot.ties)));
-        }
-        let name = slf.get_type().name()?;
-        Ok(format!("{name}({})", arguments.join(", ")))
+            if snapshot.reverse {
+                arguments.push(String::from("reverse=True"));
+            }
+            if snapshot.ties != Ties::Fifo {
+                arguments.push(format!("ties='{}'", ties_name(snapshot.ties)));
+            }
+            let name = slf.get_type().name()?;
+            Ok(format!("{name}({})", arguments.join(", ")))
+        })
     }
 
     /// How pickle and copy rebuild this queue: an empty queue with its

@@ -592,20 +592,22 @@ impl DisjointSet {
 
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         let py = slf.py();
-        let groups = slf.get().grouped(py)?;
-        let name = slf.get_type().name()?;
-        if groups.is_empty() {
-            return Ok(format!("{name}()"));
-        }
-        let mut shown = Vec::with_capacity(groups.len());
-        for members in &groups {
-            let members = members
-                .iter()
-                .map(|item| Ok(item.bind(py).repr()?.to_string()))
-                .collect::<PyResult<Vec<_>>>()?;
-            shown.push(format!("[{}]", members.join(", ")));
-        }
-        Ok(format!("{name}([{}])", shown.join(", ")))
+        shared::repr_once(slf.as_any(), || {
+            let groups = slf.get().grouped(py)?;
+            let name = slf.get_type().name()?;
+            if groups.is_empty() {
+                return Ok(format!("{name}()"));
+            }
+            let mut shown = Vec::with_capacity(groups.len());
+            for members in &groups {
+                let members = members
+                    .iter()
+                    .map(|item| Ok(item.bind(py).repr()?.to_string()))
+                    .collect::<PyResult<Vec<_>>>()?;
+                shown.push(format!("[{}]", members.join(", ")));
+            }
+            Ok(format!("{name}([{}])", shown.join(", ")))
+        })
     }
 
     /// How pickle and copy rebuild this set: an empty set of the same class,

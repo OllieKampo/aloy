@@ -499,6 +499,17 @@ def test_the_repr_rebuilds_the_queue_under_either_tie_rule() -> None:
     )
 
 
+def test_an_item_that_prints_its_queue_shows_it_as_an_ellipsis() -> None:
+    queue = PriorityQueue()
+
+    class Node:
+        def __repr__(self) -> str:
+            return f"Node({queue!r})"
+
+    queue.push(Node(), 1)
+    assert repr(queue) == "PriorityQueue([(Node(...), 1)])"
+
+
 def test_a_subclass_prints_its_own_name() -> None:
     class Jobs(PriorityQueue):
         pass

@@ -2,6 +2,7 @@
 //! dense ids, one lock per object that refuses re-entry, and messages that
 //! quote the offending value.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::{Deref, DerefMut};
@@ -269,6 +270,47 @@ pub(crate) fn pair_of<'py>(
         return Some((list.get_item(0).ok()?, list.get_item(1).ok()?));
     }
     None
+}
+
+thread_local! {
+    /// The objects this thread is printing, by address.
+    static PRINTING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The `repr` that `print` makes of `object`, or `...` when an item asks
+/// for it while `object` is being printed on this thread, as a list shows
+/// itself inside itself, where printing it again would recurse until
+/// Python refused.
+pub(crate) fn repr_once(
+    object: &Bound<'_, PyAny>,
+    print: impl FnOnce() -> PyResult<String>,
+) -> PyResult<String> {
+    /// Takes the object off the list however printing ends.
+    struct Printed(usize);
+
+    impl Drop for Printed {
+        fn drop(&mut self) {
+            PRINTING.with_borrow_mut(|printing| {
+                if let Some(index) = printing.iter().rposition(|&a| a == self.0) {
+                    printing.swap_remove(index);
+                }
+            });
+        }
+    }
+
+    let address = object.as_ptr().addr();
+    let first = PRINTING.with_borrow_mut(|printing| {
+        let first = !printing.contains(&address);
+        if first {
+            printing.push(address);
+        }
+        first
+    });
+    if !first {
+        return Ok(String::from("..."));
+    }
+    let _printed = Printed(address);
+    print()
 }
 
 /// A mark unique to the calling thread while it lives.
