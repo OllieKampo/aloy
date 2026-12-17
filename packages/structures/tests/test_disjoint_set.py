@@ -290,25 +290,51 @@ def test_a_group_that_is_not_iterable_is_refused() -> None:
         DisjointSet([5])
 
 
-def test_bad_arguments_are_refused() -> None:
+def test_bad_arguments_are_refused_with_a_fix() -> None:
     ds = DisjointSet()
     with pytest.raises(
         TypeError, match=r"groups must be an iterable of groups.*got 5 \(int\)"
     ):
         DisjointSet(5)
-    with pytest.raises(TypeError, match=r"items must be an iterable of hashable items"):
-        ds.add_many(5)
-    with pytest.raises(TypeError, match=r"pairs must be an iterable of \(a, b\) pairs"):
-        ds.merge_many(5)
     with pytest.raises(
         TypeError,
-        match=r"pairs must be \(a, b\) pairs, but element 1 is \('c',\) \(tuple\); "
-        r"make each pair a tuple, or a list of two",
+        match=r"add_many takes an iterable of hashable items, but got 5 \(int\); "
+        r"for one item, call add\(5\)",
+    ):
+        ds.add_many(5)
+    with pytest.raises(
+        TypeError,
+        match=r"merge_many takes an iterable of \(a, b\) pairs, but got 5 \(int\); "
+        r"for one pair, call merge\(a, b\)",
+    ):
+        ds.merge_many(5)
+    with pytest.raises(TypeError, match=r"for one pair, call connected\(a, b\)"):
+        ds.connected_many(5)
+    with pytest.raises(
+        TypeError,
+        match=r"merge_many takes \(a, b\) pairs, but element 1 is \('c',\) "
+        r"\(tuple\); make each pair a tuple, or a list of two",
     ):
         ds.merge_many([("a", "b"), ("c",)])
     with pytest.raises(TypeError, match=r"element 0 is 'ab' \(str\)"):
         ds.connected_many(["ab"])
     assert len(ds) == 0
+
+
+def test_a_string_is_refused_as_the_groups() -> None:
+    with pytest.raises(
+        TypeError,
+        match=r"got 'abc' \(str\), whose characters would each become a group; "
+        r"pass \[\['abc'\]\] to make it one item, or add items on their own "
+        r"with add_many",
+    ):
+        DisjointSet("abc")
+
+
+def test_add_many_adds_a_strings_characters_as_set_update_does() -> None:
+    ds = DisjointSet()
+    ds.add_many("aba")
+    assert list(ds) == ["a", "b"]
 
 
 def test_bulk_writes_are_all_or_nothing() -> None:
@@ -409,10 +435,12 @@ def test_a_bad_state_is_refused() -> None:
         TypeError, match=r"state is a pair of lists.*DisjointSet\(ds.groups\(\)\)"
     ):
         ds.__setstate__(5)
-    with pytest.raises(ValueError, match=r"has 2 items and 1 representatives"):
+    fix = r"; rebuild a set from its groups instead, as DisjointSet\(ds.groups\(\)\)"
+    with pytest.raises(ValueError, match=r"has 2 items and 1 representatives" + fix):
         ds.__setstate__((["a", "b"], [0]))
     with pytest.raises(
-        ValueError, match=r"names representative 2, but its items are numbered 0 to 1"
+        ValueError,
+        match=r"names representative 2, but its items are numbered 0 to 1" + fix,
     ):
         ds.__setstate__((["a", "b"], [0, 2]))
     assert len(ds) == 0

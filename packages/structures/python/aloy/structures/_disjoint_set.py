@@ -71,10 +71,11 @@ class DisjointSet(_core.DisjointSet[_T]):
       earliest items. O(n).
     - ``group_count``, ``len(ds)``, ``item in ds``: O(1).
     - ``add_many(items)``, ``merge_many(pairs)``, ``connected_many(pairs)``:
-      many items in one call, which is faster than a loop. Pairs are tuples
-      or lists of two. ``merge_many`` returns how many pairs joined two
-      groups, and takes another set to merge its groups in. Near constant
-      per item.
+      many items in one call, which saves a call into Rust per item. Pairs
+      are tuples or lists of two, and a string given to ``add_many`` adds
+      its characters, as ``set.update`` does. ``merge_many`` returns how
+      many pairs joined two groups, and takes another set to merge its
+      groups in. Near constant per item.
     - ``for item in ds``: the items in the order they were added, from a
       snapshot, so the set may change during the loop. O(n).
     - ``ds == other``: true when both hold the same items in the same

@@ -127,11 +127,17 @@ impl<'py> Load<'py> {
     }
 }
 
-/// Reads an iterable of pairs, with `what` naming the argument in errors.
-fn pairs_into<'py>(load: &mut Load<'py>, pairs: &Bound<'py, PyAny>, what: &str) -> PyResult<()> {
+/// Reads an iterable of pairs for `call`, whose one-pair form is `single`.
+fn pairs_into<'py>(
+    load: &mut Load<'py>,
+    pairs: &Bound<'py, PyAny>,
+    call: &str,
+    single: &str,
+) -> PyResult<()> {
     let iterator = pairs.try_iter().map_err(|_| {
         PyTypeError::new_err(format!(
-            "{what} must be an iterable of (a, b) pairs, but got {}",
+            "{call} takes an iterable of (a, b) pairs, but got {}; for one pair, \
+             call {single}(a, b)",
             describe(pairs)
         ))
     })?;
@@ -139,7 +145,7 @@ fn pairs_into<'py>(load: &mut Load<'py>, pairs: &Bound<'py, PyAny>, what: &str) 
         let element = element?;
         let (a, b) = pair_of(&element).ok_or_else(|| {
             PyTypeError::new_err(format!(
-                "{what} must be (a, b) pairs, but element {index} is {}; make each pair \
+                "{call} takes (a, b) pairs, but element {index} is {}; make each pair \
                  a tuple, or a list of two",
                 describe(&element)
             ))
@@ -153,6 +159,15 @@ fn pairs_into<'py>(load: &mut Load<'py>, pairs: &Bound<'py, PyAny>, what: &str) 
 
 /// Reads the constructor's groups: an iterable of iterables of items.
 fn groups_into<'py>(load: &mut Load<'py>, groups: &Bound<'py, PyAny>) -> PyResult<()> {
+    if is_text(groups) {
+        let source = groups.repr().map(|r| r.to_string()).unwrap_or_default();
+        return Err(PyTypeError::new_err(format!(
+            "groups must be an iterable of groups, each an iterable of items, but got \
+             {}, whose characters would each become a group; pass [[{source}]] to \
+             make it one item, or add items on their own with add_many",
+            describe(groups)
+        )));
+    }
     let iterator = groups.try_iter().map_err(|_| {
         PyTypeError::new_err(format!(
             "groups must be an iterable of groups, each an iterable of items, such as \
@@ -163,12 +178,7 @@ fn groups_into<'py>(load: &mut Load<'py>, groups: &Bound<'py, PyAny>) -> PyResul
     for (index, group) in iterator.enumerate() {
         let group = group?;
         let source = || group.repr().map(|r| r.to_string()).unwrap_or_default();
-        // A string iterates its characters, which would quietly become the
-        // items; bytes and bytearray iterate ints.
-        if group.is_instance_of::<PyString>()
-            || group.is_instance_of::<PyBytes>()
-            || group.is_instance_of::<PyByteArray>()
-        {
+        if is_text(&group) {
             return Err(PyTypeError::new_err(format!(
                 "group {index} is {}, but a string or bytes is not taken as a group, \
                  because its characters would become the items; wrap it in a list, as \
@@ -197,6 +207,14 @@ fn groups_into<'py>(load: &mut Load<'py>, groups: &Bound<'py, PyAny>) -> PyResul
     Ok(())
 }
 
+/// Whether an object is a string or bytes, which iterate their characters
+/// or ints, where a caller handing one in meant it as a single item.
+fn is_text(object: &Bound<'_, PyAny>) -> bool {
+    object.is_instance_of::<PyString>()
+        || object.is_instance_of::<PyBytes>()
+        || object.is_instance_of::<PyByteArray>()
+}
+
 /// A set's items in the order they were added, with their hashes, and
 /// each one's representative as an index into them, copied out under its
 /// lock.
@@ -223,7 +241,8 @@ fn snapshot_from(state: &Bound<'_, PyAny>) -> PyResult<Snapshot> {
     if roots.len() != items.len() {
         return Err(PyValueError::new_err(format!(
             "a DisjointSet's state needs one representative for each item, but has {} \
-             items and {} representatives",
+             items and {} representatives; rebuild a set from its groups instead, as \
+             DisjointSet(ds.groups())",
             items.len(),
             roots.len()
         )));
@@ -231,7 +250,8 @@ fn snapshot_from(state: &Bound<'_, PyAny>) -> PyResult<Snapshot> {
     if let Some(&root) = roots.iter().find(|&&root| root >= items.len()) {
         return Err(PyValueError::new_err(format!(
             "a DisjointSet's state names representative {root}, but its items are \
-             numbered 0 to {}",
+             numbered 0 to {}; rebuild a set from its groups instead, as \
+             DisjointSet(ds.groups())",
             items.len().saturating_sub(1)
         )));
     }
@@ -330,17 +350,13 @@ impl DisjointSet {
         })
     }
 
-    /// A source of groups: another set, or pairs read as `what`.
-    fn pairs_load<'py>(
-        py: Python<'py>,
-        pairs: &Bound<'py, PyAny>,
-        what: &str,
-    ) -> PyResult<Load<'py>> {
+    /// A source of groups for `merge_many`: another set, or pairs.
+    fn pairs_load<'py>(py: Python<'py>, pairs: &Bound<'py, PyAny>) -> PyResult<Load<'py>> {
         if let Ok(other) = pairs.cast::<DisjointSet>() {
             return Ok(Load::from_snapshot(py, other.get().snapshot(py)?));
         }
         let mut load = Load::default();
-        pairs_into(&mut load, pairs, what)?;
+        pairs_into(&mut load, pairs, "merge_many", "merge")?;
         Ok(load)
     }
 }
@@ -378,13 +394,16 @@ impl DisjointSet {
     }
 
     /// Add many items, each as a group of one, in one call. All or nothing.
+    /// As with set.update, a string adds its characters.
     ///
     /// Cost: O(1) per item.
     fn add_many(&self, py: Python<'_>, items: &Bound<'_, PyAny>) -> PyResult<()> {
         let iterator = items.try_iter().map_err(|_| {
             PyTypeError::new_err(format!(
-                "items must be an iterable of hashable items, but got {}",
-                describe(items)
+                "add_many takes an iterable of hashable items, but got {}; for one \
+                 item, call add({})",
+                describe(items),
+                items.repr().map(|r| r.to_string()).unwrap_or_default()
             ))
         })?;
         let mut load = Load::default();
@@ -421,7 +440,7 @@ impl DisjointSet {
     ///
     /// Cost: near constant per pair, amortised.
     fn merge_many(&self, py: Python<'_>, pairs: &Bound<'_, PyAny>) -> PyResult<usize> {
-        let load = Self::pairs_load(py, pairs, "pairs")?;
+        let load = Self::pairs_load(py, pairs)?;
         self.load(py, load)
     }
 
@@ -451,7 +470,7 @@ impl DisjointSet {
         pairs: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
         let mut load = Load::default();
-        pairs_into(&mut load, pairs, "pairs")?;
+        pairs_into(&mut load, pairs, "connected_many", "connected")?;
         let large = load.items.len() >= DETACH_AT;
         let answers = self.state.with(py, |state| {
             let mut ids = Vec::with_capacity(load.items.len());
