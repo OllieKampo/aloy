@@ -52,7 +52,7 @@ network.connected("a", "d")  # True
 
 Each type races its rivals on realistic workloads, on Python 3.12
 ([figures](benches/README.md)). `PriorityQueue` is 1.8x to 19x faster than
-the `heapq` idiom, rheaps, pqdict and heapdict. `DisjointSet` is 1.8x to
+the `heapq` idiom, rheaps, pqdict and heapdict. `DisjointSet` is 1.6x to
 6.9x faster than SciPy's and the dict version people write by hand.
 
 [Why it is designed this way](../../docs/structures.md), with worked

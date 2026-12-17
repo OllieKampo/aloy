@@ -162,7 +162,7 @@ Near constant means amortised inverse-Ackermann time, which stays below 5 for an
 - **Order is the order items were added.** Iterating gives the items in the order they were first added. `groups()` lists the groups in the order of their earliest items. A group is a `set`, because membership is what callers ask of one.
 - **Equal means the same groups.** Two sets are equal when they hold the same items in the same groups, whatever the order they were added in or the representatives. A set can change, so it cannot be hashed.
 - **The `repr` rebuilds it.** `DisjointSet([['a', 'b', 'c'], ['d']])` lists the groups, and the items in each, in the order they were added.
-- **Every call that reads or loads in a loop has a bulk form.** `add_many`, `merge_many` and `connected_many` each cross into Rust once. `add_many` and `merge_many` check every item before changing anything, so a failure changes nothing. `connected_many` returns a list of booleans.
+- **Adding, merging and asking whether two items are connected have bulk forms,** since those are the calls made in long loops. `add_many`, `merge_many` and `connected_many` each cross into Rust once; `find`, `size` and `group` are single calls. `add_many` and `merge_many` check every item before changing anything, so a failure changes nothing. `connected_many` returns a list of booleans.
 - **Errors match the containers they resemble.** An unknown item raises `KeyError` from a read, and an item that cannot be hashed raises `TypeError`, as a dict does. An item whose `__eq__` uses the same set raises `RuntimeError` rather than waiting forever for a lock its own call holds.
 - **Every call is atomic,** on free-threaded builds too.
 
