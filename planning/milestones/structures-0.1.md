@@ -12,7 +12,7 @@ has each type's calls, rules and rivals.
 | Id | Goal | Done when | Status |
 | --- | --- | --- | --- |
 | G1 | `PriorityQueue` with updatable priorities | It passes the four admission tests and runs at least 2x faster than pqdict and heapdict. The comparisons with the `heapq` idiom and rheaps are reported | Done |
-| G2 | `DisjointSet` | As G1, at least 2x faster on single calls than SciPy's and than a hand-written version. The comparison with fastdisjointset is reported | To do |
+| G2 | `DisjointSet` | As G1, at least 2x faster on single calls than SciPy's and than a hand-written version. The comparison with fastdisjointset is reported | Done |
 | G3 | `IntervalTree`: what overlaps this range | As G1, at least 2x faster than intervaltree | To do |
 | G4 | `Trie`: a dictionary that answers prefix questions | As G1, at least 2x faster than pygtrie. The comparisons with datrie and the `bisect` idiom are reported | To do |
 | G5 | `RunningStats`: a stream summarised whole, by count, by time or by half-life | As G1, at least 2x faster than rolling on windows and than runstats' pure-Python version on whole streams. Skewness and kurtosis slow `push` by under 5% | To do |
