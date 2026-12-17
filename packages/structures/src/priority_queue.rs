@@ -1,15 +1,8 @@
 //! The binding for `PriorityQueue`: Python items in, dense ids to the core.
 //!
 //! Every call that touches the queue holds one lock, so each is atomic on
-//! free-threaded builds too. Code belonging to the caller's items runs
-//! under that lock only where it cannot be avoided: an item's `__eq__`,
-//! when two items share a hash. Hashes are taken before locking, objects
-//! are dropped and errors formatted after unlocking.
-
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+//! free-threaded builds too. Hashes are taken before locking, objects are
+//! dropped and errors formatted after unlocking.
 
 use aloy_structures_core::priority::{Kind, NotNan, Number, Priority};
 use aloy_structures_core::priority_queue::{self as core, Ties};
@@ -19,135 +12,26 @@ use pyo3::exceptions::{
 };
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::sync::{MutexExt, PyOnceLock};
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyFloat, PyGenericAlias, PyInt, PyList, PyString, PyTuple, PyType};
 
-/// Ends a hash chain.
-const NONE: usize = usize::MAX;
-
-/// Longest `repr` quoted in an error message.
-const REPR_LIMIT: usize = 80;
-
-/// Pure-Rust work on fewer items than this keeps the interpreter. Detaching
-/// and attaching again can cost more than the work, and as much as a switch
-/// interval when other threads are waiting for the interpreter.
-const DETACH_AT: usize = 10_000;
-
-/// Hashes a Python hash. The default SipHash guards against chosen keys,
-/// which Python's own dict does not, and costs more than the lookup.
-#[derive(Default)]
-struct PyHashHasher(u64);
-
-impl Hasher for PyHashHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.0 = (self.0.rotate_left(5) ^ u64::from(byte)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-    }
-
-    fn write_isize(&mut self, value: isize) {
-        // Python hashes small ints to themselves, so fold the high bits of
-        // the product down: the table indexes by the low bits.
-        let mixed = (value as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.0 = mixed ^ (mixed >> 32);
-    }
-}
-
-/// Gives each distinct item a small id, reusing the ids of items that
-/// leave. Equal items share an id, as equal keys share a dict entry.
-#[derive(Default)]
-struct Interner {
-    items: Vec<Option<Py<PyAny>>>,
-    hashes: Vec<isize>,
-    /// The next id with the same hash, or `NONE`.
-    next: Vec<usize>,
-    heads: HashMap<isize, usize, BuildHasherDefault<PyHashHasher>>,
-    free: Vec<usize>,
-}
-
-impl Interner {
-    fn item(&self, id: usize) -> &Py<PyAny> {
-        self.items[id].as_ref().expect("a queued id holds an item")
-    }
-
-    /// The id of an item equal to this one. Calls `__eq__` only on items
-    /// with the same hash that are not the same object.
-    fn find(&self, item: &Bound<'_, PyAny>, hash: isize) -> PyResult<Option<usize>> {
-        let mut id = match self.heads.get(&hash) {
-            Some(&id) => id,
-            None => return Ok(None),
-        };
-        while id != NONE {
-            let stored = self.item(id).bind(item.py());
-            if stored.is(item) || stored.eq(item)? {
-                return Ok(Some(id));
-            }
-            id = self.next[id];
-        }
-        Ok(None)
-    }
-
-    fn insert(&mut self, item: Py<PyAny>, hash: isize) -> usize {
-        let head = self.heads.get(&hash).copied().unwrap_or(NONE);
-        let id = match self.free.pop() {
-            Some(id) => {
-                self.items[id] = Some(item);
-                self.hashes[id] = hash;
-                self.next[id] = head;
-                id
-            }
-            None => {
-                self.items.push(Some(item));
-                self.hashes.push(hash);
-                self.next.push(head);
-                self.items.len() - 1
-            }
-        };
-        self.heads.insert(hash, id);
-        id
-    }
-
-    /// Forgets an id and hands back its item, to be dropped after unlocking.
-    fn release(&mut self, id: usize) -> Py<PyAny> {
-        let hash = self.hashes[id];
-        let after = self.next[id];
-        if self.heads.get(&hash) == Some(&id) {
-            if after == NONE {
-                self.heads.remove(&hash);
-            } else {
-                self.heads.insert(hash, after);
-            }
-        } else if let Some(&head) = self.heads.get(&hash) {
-            let mut previous = head;
-            while self.next[previous] != id {
-                previous = self.next[previous];
-            }
-            self.next[previous] = after;
-        }
-        self.free.push(id);
-        self.items[id].take().expect("a released id holds an item")
-    }
-
-    fn clear(&mut self) -> Vec<Py<PyAny>> {
-        let items = self.items.drain(..).flatten().collect();
-        self.hashes.clear();
-        self.next.clear();
-        self.heads.clear();
-        self.free.clear();
-        items
-    }
-}
+use crate::shared::{self, DETACH_AT, Guarded, Interner, describe, hash_item, pair_of};
 
 struct State {
     queue: core::PriorityQueue,
     interner: Interner,
-    /// Objects to drop once the lock is released, because dropping the
-    /// last reference runs the object's own code.
     garbage: Vec<Py<PyAny>>,
+}
+
+impl shared::State for State {
+    type Failure = Failure;
+
+    const REENTERED: &'static str = "a PriorityQueue was used from inside one of its own calls, \
+         most likely from an item's __eq__; an item's __eq__ must not use the queue that holds it";
+
+    fn garbage(&mut self) -> &mut Vec<Py<PyAny>> {
+        &mut self.garbage
+    }
 }
 
 /// What went wrong under the lock, turned into an exception after it.
@@ -172,26 +56,6 @@ impl From<PyErr> for Failure {
     }
 }
 
-/// The `repr` of an object for a message, shortened if long.
-fn describe(object: &Bound<'_, PyAny>) -> String {
-    let text = object
-        .repr()
-        .map(|r| r.to_string())
-        .unwrap_or_else(|_| String::from("<unprintable>"));
-    let shown = if text.chars().count() > REPR_LIMIT {
-        let cut: String = text.chars().take(REPR_LIMIT - 3).collect();
-        format!("{cut}...")
-    } else {
-        text
-    };
-    let kind = object
-        .get_type()
-        .qualname()
-        .map(|n| n.to_string())
-        .unwrap_or_default();
-    format!("{shown} ({kind})")
-}
-
 fn kind_plural(kind: Kind) -> &'static str {
     match kind {
         Kind::Number => "numbers",
@@ -213,7 +77,7 @@ fn kind_other(kind: Kind) -> Kind {
     }
 }
 
-impl Failure {
+impl shared::Failure for Failure {
     fn into_error(self, py: Python<'_>) -> PyErr {
         match self {
             Self::Python(error) => error,
@@ -241,26 +105,6 @@ impl Failure {
                 kind_one(kind_other(first)),
             )),
         }
-    }
-}
-
-/// A mark unique to the calling thread while it lives.
-fn thread_mark() -> usize {
-    thread_local! {
-        static MARK: u8 = const { 0 };
-    }
-    MARK.with(|mark| std::ptr::from_ref(mark).addr())
-}
-
-/// The lock, held, with the thread that holds it recorded.
-struct Held<'a> {
-    state: MutexGuard<'a, State>,
-    owner: &'a AtomicUsize,
-}
-
-impl Drop for Held<'_> {
-    fn drop(&mut self) {
-        self.owner.store(0, Ordering::Relaxed);
     }
 }
 
@@ -360,38 +204,6 @@ fn priority_to_python(py: Python<'_>, priority: &Priority) -> PyResult<Py<PyAny>
     }
 }
 
-/// Hashes an item before the lock is taken.
-fn hash_item(item: &Bound<'_, PyAny>) -> PyResult<isize> {
-    item.hash().map_err(|error| {
-        let py = item.py();
-        if !error.is_instance_of::<PyTypeError>(py) {
-            return error;
-        }
-        let ours = PyTypeError::new_err(format!(
-            "an item must be hashable, as a dict key must, but {} is not; \
-             use a hashable form of it, such as a tuple in place of a list",
-            describe(item)
-        ));
-        ours.set_cause(py, Some(error));
-        ours
-    })
-}
-
-/// An `(item, priority)` pair: a tuple, or a list of two, which is what
-/// JSON gives.
-fn pair_of<'py>(element: &Bound<'py, PyAny>) -> Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    if let Ok(tuple) = element.cast::<PyTuple>() {
-        if tuple.len() == 2 {
-            return Some((tuple.get_item(0).ok()?, tuple.get_item(1).ok()?));
-        }
-    } else if let Ok(list) = element.cast::<PyList>()
-        && list.len() == 2
-    {
-        return Some((list.get_item(0).ok()?, list.get_item(1).ok()?));
-    }
-    None
-}
-
 /// Reads `items` as a mapping of items to priorities, or as pairs.
 fn pairs_from<'py>(
     items: &Bound<'py, PyAny>,
@@ -487,47 +299,10 @@ fn count_from(n: &Bound<'_, PyAny>) -> PyResult<usize> {
 /// `aloy.structures.PriorityQueue`.
 #[pyclass(frozen, subclass, module = "aloy.structures._core")]
 pub struct PriorityQueue {
-    state: Mutex<State>,
-    /// The mark of the thread holding the lock, or 0.
-    owner: AtomicUsize,
+    state: Guarded<State>,
 }
 
 impl PriorityQueue {
-    fn lock(&self, py: Python<'_>) -> PyResult<Held<'_>> {
-        let me = thread_mark();
-        if self.owner.load(Ordering::Relaxed) == me {
-            return Err(PyRuntimeError::new_err(
-                "a PriorityQueue was used from inside one of its own calls, most likely \
-                 from an item's __eq__; an item's __eq__ must not use the queue that holds it",
-            ));
-        }
-        let state = self
-            .state
-            .lock_py_attached(py)
-            .unwrap_or_else(PoisonError::into_inner);
-        self.owner.store(me, Ordering::Relaxed);
-        Ok(Held {
-            state,
-            owner: &self.owner,
-        })
-    }
-
-    /// Runs `work` under the lock, then drops garbage and raises any
-    /// failure once the lock is released.
-    fn with_state<R>(
-        &self,
-        py: Python<'_>,
-        work: impl FnOnce(&mut State) -> Result<R, Failure>,
-    ) -> PyResult<R> {
-        let (result, garbage) = {
-            let mut held = self.lock(py)?;
-            let result = work(&mut held.state);
-            (result, std::mem::take(&mut held.state.garbage))
-        };
-        drop(garbage);
-        result.map_err(|failure| failure.into_error(py))
-    }
-
     fn push_pairs(&self, py: Python<'_>, items: &Bound<'_, PyAny>) -> PyResult<()> {
         let mut prepared = Vec::new();
         for (item, priority) in pairs_from(items)? {
@@ -535,7 +310,7 @@ impl PriorityQueue {
             let hash = hash_item(&item)?;
             prepared.push((item, hash, priority, value));
         }
-        self.with_state(py, |state| {
+        self.state.with(py, |state| {
             if let Some((_, _, _, first)) = prepared.first() {
                 let kind = state.queue.kind().unwrap_or(first.kind());
                 if let Some((_, _, offered, _)) = prepared.iter().find(|p| p.3.kind() != kind) {
@@ -557,13 +332,13 @@ impl PriorityQueue {
                 let id = match state.interner.find(item, *hash) {
                     Ok(Some(id)) => id,
                     Ok(None) => {
-                        let id = state.interner.insert(item.clone().unbind(), *hash);
+                        let id = state.interner.insert(item, *hash);
                         fresh.push(id);
                         id
                     }
                     Err(error) => {
                         for id in fresh {
-                            let item = state.interner.release(id);
+                            let item = state.interner.release(py, id);
                             state.garbage.push(item);
                         }
                         return Err(error.into());
@@ -584,7 +359,7 @@ impl PriorityQueue {
     /// The queued pairs, in pop order or in push order, copied out so that
     /// they can be compared or printed without the lock.
     fn snapshot(&self, py: Python<'_>, pop_order: bool) -> PyResult<Snapshot> {
-        self.with_state(py, |state| {
+        self.state.with(py, |state| {
             let queue = &state.queue;
             let order = || {
                 if pop_order {
@@ -679,12 +454,11 @@ impl PriorityQueue {
         #[pyo3(from_py_with = ties_from)] ties: Ties,
     ) -> PyResult<Self> {
         let queue = Self {
-            state: Mutex::new(State {
+            state: Guarded::new(State {
                 queue: core::PriorityQueue::new(reverse, ties),
                 interner: Interner::default(),
                 garbage: Vec::new(),
             }),
-            owner: AtomicUsize::new(0),
         };
         if let Some(items) = items {
             queue.push_pairs(py, items)?;
@@ -703,7 +477,7 @@ impl PriorityQueue {
     ) -> PyResult<()> {
         let value = priority_from(priority)?;
         let hash = hash_item(item)?;
-        self.with_state(py, |state| {
+        self.state.with(py, |state| {
             if let Err(error) = state.queue.check(value.kind()) {
                 return Err(Failure::WrongKind {
                     queued: error.queued,
@@ -712,7 +486,7 @@ impl PriorityQueue {
             }
             let id = match state.interner.find(item, hash)? {
                 Some(id) => id,
-                None => state.interner.insert(item.clone().unbind(), hash),
+                None => state.interner.insert(item, hash),
             };
             state
                 .queue
@@ -733,9 +507,9 @@ impl PriorityQueue {
     ///
     /// Cost: O(log n).
     fn pop(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
-        let (item, priority) = self.with_state(py, |state| {
+        let (item, priority) = self.state.with(py, |state| {
             let (id, priority) = state.queue.pop().ok_or(Failure::Empty("pop"))?;
-            Ok((state.interner.release(id), priority))
+            Ok((state.interner.release(py, id), priority))
         })?;
         Ok((item, priority_to_python(py, &priority)?))
     }
@@ -744,7 +518,7 @@ impl PriorityQueue {
     ///
     /// Cost: O(1).
     fn peek(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
-        let (item, priority) = self.with_state(py, |state| {
+        let (item, priority) = self.state.with(py, |state| {
             let (id, priority) = state.queue.peek().ok_or(Failure::Empty("peek"))?;
             Ok((state.interner.item(id).clone_ref(py), priority.clone()))
         })?;
@@ -759,7 +533,7 @@ impl PriorityQueue {
         py: Python<'py>,
         #[pyo3(from_py_with = count_from)] n: usize,
     ) -> PyResult<Bound<'py, PyList>> {
-        let pairs = self.with_state(py, |state| {
+        let pairs = self.state.with(py, |state| {
             let queue = &mut state.queue;
             let popped = if n.min(queue.len()) >= DETACH_AT {
                 py.detach(|| queue.pop_many(n))
@@ -768,7 +542,7 @@ impl PriorityQueue {
             };
             Ok(popped
                 .into_iter()
-                .map(|(id, p)| (state.interner.release(id), p))
+                .map(|(id, p)| (state.interner.release(py, id), p))
                 .collect::<Vec<_>>())
         })?;
         pairs_to_list(py, &pairs)
@@ -784,7 +558,7 @@ impl PriorityQueue {
         limit: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
         let value = priority_from(limit)?;
-        let pairs = self.with_state(py, |state| {
+        let pairs = self.state.with(py, |state| {
             let popped = state
                 .queue
                 .pop_through(&value)
@@ -794,7 +568,7 @@ impl PriorityQueue {
                 })?;
             Ok(popped
                 .into_iter()
-                .map(|(id, p)| (state.interner.release(id), p))
+                .map(|(id, p)| (state.interner.release(py, id), p))
                 .collect::<Vec<_>>())
         })?;
         pairs_to_list(py, &pairs)
@@ -805,13 +579,13 @@ impl PriorityQueue {
     /// Cost: O(log n).
     fn remove(&self, py: Python<'_>, item: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let hash = hash_item(item)?;
-        let priority = self.with_state(py, |state| {
+        let priority = self.state.with(py, |state| {
             let id = state
                 .interner
                 .find(item, hash)?
                 .ok_or_else(|| Failure::Missing(item.clone().unbind()))?;
             let priority = state.queue.remove(id).expect("an interned id is queued");
-            let item = state.interner.release(id);
+            let item = state.interner.release(py, id);
             state.garbage.push(item);
             Ok(priority)
         })?;
@@ -830,7 +604,7 @@ impl PriorityQueue {
     ///
     /// Cost: O(n).
     fn clear(&self, py: Python<'_>) -> PyResult<()> {
-        self.with_state(py, |state| {
+        self.state.with(py, |state| {
             state.queue.clear();
             let items = state.interner.clear();
             state.garbage.extend(items);
@@ -839,17 +613,18 @@ impl PriorityQueue {
     }
 
     fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
-        self.with_state(py, |state| Ok(state.queue.len()))
+        self.state.with(py, |state| Ok(state.queue.len()))
     }
 
     fn __contains__(&self, py: Python<'_>, item: &Bound<'_, PyAny>) -> PyResult<bool> {
         let hash = hash_item(item)?;
-        self.with_state(py, |state| Ok(state.interner.find(item, hash)?.is_some()))
+        self.state
+            .with(py, |state| Ok(state.interner.find(item, hash)?.is_some()))
     }
 
     fn __getitem__(&self, py: Python<'_>, item: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let hash = hash_item(item)?;
-        let priority = self.with_state(py, |state| {
+        let priority = self.state.with(py, |state| {
             let id = state
                 .interner
                 .find(item, hash)?
@@ -895,24 +670,26 @@ impl PriorityQueue {
 
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         let py = slf.py();
-        let snapshot = slf.get().snapshot(py, false)?;
-        let mut arguments = Vec::new();
-        if !snapshot.pairs.is_empty() {
-            let mut pairs = Vec::with_capacity(snapshot.pairs.len());
-            for (item, priority) in &snapshot.pairs {
-                let item = item.bind(py).repr()?;
-                pairs.push(format!("({item}, {})", priority_source(py, priority)?));
+        shared::repr_once(slf.as_any(), || {
+            let snapshot = slf.get().snapshot(py, false)?;
+            let mut arguments = Vec::new();
+            if !snapshot.pairs.is_empty() {
+                let mut pairs = Vec::with_capacity(snapshot.pairs.len());
+                for (item, priority) in &snapshot.pairs {
+                    let item = item.bind(py).repr()?;
+                    pairs.push(format!("({item}, {})", priority_source(py, priority)?));
+                }
+                arguments.push(format!("[{}]", pairs.join(", ")));
             }
-            arguments.push(format!("[{}]", pairs.join(", ")));
-        }
-        if snapshot.reverse {
-            arguments.push(String::from("reverse=True"));
-        }
-        if snapshot.ties != Ties::Fifo {
-            arguments.push(format!("ties='{}'", ties_name(snapshot.ties)));
-        }
-        let name = slf.get_type().name()?;
-        Ok(format!("{name}({})", arguments.join(", ")))
+            if snapshot.reverse {
+                arguments.push(String::from("reverse=True"));
+            }
+            if snapshot.ties != Ties::Fifo {
+                arguments.push(format!("ties='{}'", ties_name(snapshot.ties)));
+            }
+            let name = slf.get_type().name()?;
+            Ok(format!("{name}({})", arguments.join(", ")))
+        })
     }
 
     /// How pickle and copy rebuild this queue: an empty queue with its
@@ -941,15 +718,10 @@ impl PriorityQueue {
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        // A call in progress holds the lock, and waiting for it here could
-        // deadlock. Skipping its items only keeps them alive until a later
-        // collection.
-        let state = match self.state.try_lock() {
-            Ok(state) => state,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return Ok(()),
+        let Some(state) = self.state.try_lock() else {
+            return Ok(());
         };
-        for item in state.interner.items.iter().flatten() {
+        for item in state.interner.objects() {
             visit.call(item)?;
         }
         for item in &state.garbage {
@@ -960,10 +732,8 @@ impl PriorityQueue {
 
     fn __clear__(&self) {
         let items = {
-            let mut state = match self.state.try_lock() {
-                Ok(state) => state,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
+            let Some(mut state) = self.state.try_lock() else {
+                return;
             };
             state.queue.clear();
             let mut items = state.interner.clear();

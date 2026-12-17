@@ -200,7 +200,7 @@ aloy/
 | Lint and types | `ruff`, `cargo fmt`, `clippy` with warnings denied, mypy in strict mode, and stubtest against the compiled modules |
 | Rust tests | Unit tests and `proptest` in each core crate |
 | Python tests | `pytest` and `hypothesis`; each structure is checked against a simple pure-Python model of itself |
-| Benchmarks | `criterion` in the core crate; a Python benchmark against the named baseline, with results in the package README |
+| Benchmarks | `criterion` in the core crate; a Python benchmark against the named baseline, with results in the package's `benches/README.md`, summarised in its README |
 | CI | Every pull request runs every package's jobs, on Linux, macOS and Windows |
 | Versions | Each package versioned on its own, 0.x until its API settles, tagged like `structures-v0.1.0` |
 | Bundle version | The `aloy` bundle is versioned on its own, from 0.3.0, and depends on a compatible range of each package. It takes a minor bump when a package makes a minor release or a new package joins, and needs no release for package patches. The root README carries a table of which package versions each bundle version installs |

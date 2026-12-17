@@ -7,4 +7,5 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 
 ### Added
 
+- `DisjointSet`, groups that merge, with a fast answer to whether two items share a group.
 - `PriorityQueue`, a priority queue whose items can change priority or leave while queued.
