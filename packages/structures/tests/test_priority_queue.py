@@ -825,28 +825,40 @@ class Clash(int):
         return int(self) % 2
 
 
-queued_items = st.integers(0, 6).map(Clash)
+def operations_on(items: st.SearchStrategy[object]) -> st.SearchStrategy[list]:
+    push = st.tuples(st.just("push"), items, st.booleans(), st.data())
+    # Pushes are weighted, and runs are at least 10 steps long, so that
+    # queues grow long enough for several items to share a hash.
+    return st.lists(
+        st.one_of(
+            push,
+            push,
+            push,
+            st.tuples(
+                st.just("push_many"),
+                st.lists(items, max_size=4),
+                st.booleans(),
+                st.data(),
+            ),
+            st.tuples(st.just("pop")),
+            st.tuples(st.just("pop_many"), st.integers(0, 4)),
+            st.tuples(st.just("pop_through"), st.booleans(), st.data()),
+            st.tuples(st.just("peek")),
+            st.tuples(st.just("lookup"), items),
+            st.tuples(st.just("remove"), items),
+            st.tuples(st.just("clear")),
+        ),
+        min_size=10,
+        max_size=60,
+    )
 
-push = st.tuples(st.just("push"), queued_items, st.booleans(), st.data())
 
-# Pushes are weighted, and runs are at least 10 steps long, so that queues
-# grow long enough for several items to share a hash.
-operations = st.lists(
-    st.one_of(
-        push,
-        push,
-        push,
-        st.tuples(st.just("push_many"), st.booleans(), st.data()),
-        st.tuples(st.just("pop")),
-        st.tuples(st.just("pop_many"), st.integers(0, 4)),
-        st.tuples(st.just("pop_through"), st.booleans(), st.data()),
-        st.tuples(st.just("peek")),
-        st.tuples(st.just("lookup"), queued_items),
-        st.tuples(st.just("remove"), queued_items),
-        st.tuples(st.just("clear")),
-    ),
-    min_size=10,
-    max_size=60,
+# Clash ints share hashes, so lookups walk chains and call __eq__. Plain
+# numbers mix ints, which are found by value, with equal floats and bools,
+# which must find them, and with ints that share a hash or exceed 64 bits.
+plain_numbers = st.one_of(
+    st.integers(-3, 9),
+    st.sampled_from([1.0, 2.5, True, False, 2**64, 2**64 + 2**61 - 1]),
 )
 
 
@@ -855,7 +867,9 @@ operations = st.lists(
     reverse=st.booleans(),
     ties=st.sampled_from(["fifo", "lifo"]),
     kind=st.sampled_from([int, tuple]),
-    steps=operations,
+    steps=st.one_of(
+        operations_on(st.integers(0, 6).map(Clash)), operations_on(plain_numbers)
+    ),
 )
 def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> None:
     queue = PriorityQueue(reverse=reverse, ties=ties)
@@ -874,11 +888,11 @@ def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> N
             else:
                 queue.push(item, priority)
         elif step[0] == "push_many":
-            _, mixed, data = step
+            _, items, mixed, data = step
             offered = priorities(kind)
             if mixed:
                 offered = st.one_of(offered, priorities(other))
-            pairs = data.draw(st.lists(st.tuples(queued_items, offered), max_size=4))
+            pairs = [(item, data.draw(offered)) for item in items]
             try:
                 model.push_many(pairs)
             except TypeError:
