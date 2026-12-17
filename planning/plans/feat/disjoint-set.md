@@ -36,7 +36,7 @@ moves first to a shared module.
 ## Commit points
 
 - [x] `docs(structures): settle the disjoint set details`
-- [ ] `refactor(structures): share interning and locking between bindings`
+- [x] `refactor(structures): share interning and locking between bindings`
 - [ ] `feat(structures): add the disjoint set core`
 - [ ] `feat(structures): bind the disjoint set privately`
 - [ ] `test(structures): benchmark the disjoint set against its rivals`
@@ -47,4 +47,4 @@ If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Move the priority queue binding's interner and lock into a shared module.
+Write the core in `core/src/disjoint_set.rs`, with a proptest model.

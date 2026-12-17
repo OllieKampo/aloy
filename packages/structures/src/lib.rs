@@ -7,6 +7,7 @@
 use pyo3::prelude::*;
 
 mod priority_queue;
+mod shared;
 
 /// The private extension module behind `aloy.structures`.
 #[pymodule(name = "_core")]
