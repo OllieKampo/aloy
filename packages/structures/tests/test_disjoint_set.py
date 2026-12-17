@@ -13,7 +13,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aloy.structures._core import DisjointSet
+from aloy.structures import DisjointSet
 
 # The design's examples.
 
@@ -468,6 +468,13 @@ def test_a_subclass_prints_its_own_name() -> None:
 def test_it_pickles_under_every_protocol(protocol: int) -> None:
     ds = DisjointSet([["a", "b"], [1, 2, 3], [("t",)]])
     assert pickle.loads(pickle.dumps(ds, protocol)) == ds
+
+
+def test_a_pickle_names_the_public_class_not_the_compiled_one() -> None:
+    data = pickle.dumps(DisjointSet([["a"]]), protocol=2)
+    assert b"aloy.structures" in data
+    assert b"_core" not in data
+    assert DisjointSet.__module__ == "aloy.structures"
 
 
 def test_copies_keep_the_order_and_the_representatives() -> None:

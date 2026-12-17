@@ -2,7 +2,7 @@
 
 Data structures the Python standard library lacks, with Rust cores.
 
-> **Status: in development.** `PriorityQueue` is ready. `DisjointSet`,
+> **Status: in development.** `PriorityQueue` and `DisjointSet` are ready.
 > `IntervalTree`, `Trie` and `RunningStats` are planned for 0.1.
 
 ## Use it when
@@ -12,7 +12,8 @@ Data structures the Python standard library lacks, with Rust cores.
 - You need to know what overlaps a range, or covers a point.
 - You need every key under a prefix, or the longest key that starts a
   string.
-- You need to know which items have ended up in the same group.
+- You need to know which items have ended up in the same group, as
+  groups merge: `DisjointSet`.
 - You want the mean, spread, percentiles or trend of a stream, over
   everything, the last n values or the last n seconds.
 
@@ -35,25 +36,24 @@ Python 3.12 or later, including free-threaded builds. No dependencies.
 ## Example
 
 ```python
-from aloy.structures import PriorityQueue
+from aloy.structures import DisjointSet, PriorityQueue
 
 jobs = PriorityQueue({"report": 5, "backup": 9, "email": 2})
 jobs.push("backup", 1)  # re-prioritise
 jobs.remove("report")  # cancel
 jobs.pop_through(2)  # [('backup', 1), ('email', 2)]
+
+network = DisjointSet([("a", "b"), ("c", "d")])
+network.merge("b", "c")  # True: two groups became one
+network.connected("a", "d")  # True
 ```
 
 ## Speed
 
-Every library replays the same recorded calls ([`benches/`](benches)). A
-rival's time is a multiple of aloy's, on Python 3.12.
-
-| Workload | aloy | `heapq` idiom | rheaps | pqdict | heapdict |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Search, 1,000 items | 0.47 ms | 1.8x | 2.2x | 9.2x | 11x |
-| Search, 100,000 items | 95 ms | 4.2x | 2.3x | 11x | 15x |
-| Jobs, 1,000 items | 1.4 ms | 2.3x | 2.2x | 9.5x | 18x |
-| Jobs, 100,000 items | 318 ms | 7.4x | 2.4x | 9.9x | 19x |
+Each type races its rivals on realistic workloads, on Python 3.12
+([figures](benches/README.md)). `PriorityQueue` is 1.8x to 19x faster than
+the `heapq` idiom, rheaps, pqdict and heapdict. `DisjointSet` is 1.8x to
+6.9x faster than SciPy's and the dict version people write by hand.
 
 [Why it is designed this way](../../docs/structures.md), with worked
 examples for each type. Every public name is listed in [`API.txt`](API.txt).

@@ -23,6 +23,12 @@ An item that fails its benchmark ships as plain Python or is dropped, with
 the reason recorded here. `DisjointSet` is the first to be cut and `Trie`
 the second. The time window is the first `RunningStats` mode to be cut.
 
+G2 misses one gate and ships in Rust, as agreed on 2026-12-17. Linking
+100,000 records is 1.8x faster than the hand-written version, because half
+the workload is the caller's own dict, which costs both the same; aloy's
+own calls in it are 2.5x faster. Every other workload clears 2x against
+both rivals.
+
 ## Not in this milestone
 
 - Sorted containers, which `sortedcontainers` already does well.

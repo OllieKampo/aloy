@@ -41,9 +41,9 @@ Its binding shares the priority queue's interning and locking.
 - [x] `feat(structures): bind the disjoint set privately`
 - [x] `perf(structures): find ints by value, without calling __eq__`
 - [x] `test(structures): benchmark the disjoint set against its rivals`
-- [ ] `feat(structures): add DisjointSet`
+- [x] `feat(structures): add DisjointSet`
 - [ ] `test(structures): add a first-use task for the disjoint set`
 
 ## Next step
 
-Add the public class with its docstring, README figures and records.
+Add a first-use task that needs a disjoint set but does not name it.

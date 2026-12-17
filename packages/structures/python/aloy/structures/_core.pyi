@@ -2,7 +2,7 @@
 
 from collections.abc import Hashable, Iterable, Iterator, Mapping
 from types import GenericAlias
-from typing import Any, ClassVar, Final, Literal, Self, SupportsIndex
+from typing import Any, ClassVar, Final, Literal, Self, SupportsIndex, overload
 
 from typing_extensions import disjoint_base
 
@@ -18,9 +18,12 @@ type _Pairs[T, P] = Mapping[T, P] | Iterable[tuple[T, P]]
 
 @disjoint_base
 class DisjointSet[T: Hashable]:
-    def __new__(
-        cls, groups: DisjointSet[T] | Iterable[Iterable[T]] | None = None
-    ) -> Self: ...
+    # A set is also an iterable of items, which may themselves be iterable,
+    # so without its own overload a checker cannot settle on its item type.
+    @overload
+    def __new__(cls, groups: DisjointSet[T]) -> Self: ...
+    @overload
+    def __new__(cls, groups: Iterable[Iterable[T]] | None = None) -> Self: ...
     def add(self, item: T) -> None: ...
     def add_many(self, items: Iterable[T]) -> None: ...
     def merge(self, a: T, b: T) -> bool: ...

@@ -9,6 +9,7 @@ True
 """
 
 from aloy.structures._core import __version__
+from aloy.structures._disjoint_set import DisjointSet
 from aloy.structures._priority_queue import PriorityQueue
 
-__all__ = ["PriorityQueue", "__version__"]
+__all__ = ["DisjointSet", "PriorityQueue", "__version__"]

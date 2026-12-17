@@ -33,7 +33,7 @@ from typing import Any
 
 import pytest
 
-from aloy.structures._core import DisjointSet
+from aloy.structures import DisjointSet
 
 SIZES = [1_000, 100_000]
 
