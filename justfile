@@ -70,10 +70,6 @@ wheels *arguments:
 @stop-hook:
     uv run --no-project python tools/status.py --stop-hook
 
-# Rewrite docs/<area>.md from a saved read of the design doc.
-export-design read:
-    uv run --no-project python tools/export_design.py "{{ read }}"
-
 # Create packages/<area>/ from the template.
 new-package area purpose:
     uv run --no-project python tools/new_package.py {{ area }} --purpose "{{ purpose }}"

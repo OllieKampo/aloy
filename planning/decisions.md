@@ -10,6 +10,12 @@ replaces and why; do not edit or argue an old one.
 2026-12-17 · A generic type has a type parameter for each kind of value it hands back, as in `PriorityQueue[T, P]`, and none has a default.
   Why: a checker then needs no narrowing, and a default would bring back the wide type that made narrowing necessary.
 
+2026-12-15 · CI runs every package's jobs on every pull request, not only those a change touches.
+  Why: most packages are still empty, so a full run is cheap, and a path filter leaves required checks waiting unless every job works out what changed.
+
+2026-12-15 · The repository's `docs/` is the design's only source, and the claude.ai design doc is retired. A design change is agreed with the maintainer, then written into `docs/` in the same branch as the code it affects.
+  Why: two copies drift, and agents read the repository directly.
+
 2026-12-13 · A rival blocks admission only if it is dominant, maintained and installs on the Python versions aloy supports, free-threaded builds included. A small or little-used library is named and benchmarked.
   Why: an abandoned or obscure package does not solve the problem for someone on a current Python.
 
