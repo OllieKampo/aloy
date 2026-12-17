@@ -1,6 +1,6 @@
 # Plan: `feat/disjoint-set`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-17
 
 **Goal:** aloy-structures 0.1, G2
 
