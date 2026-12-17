@@ -232,7 +232,7 @@ fn pairs_from<'py>(items: &Bound<'py, PyAny>) -> PyResult<Vec<Pair<'py>>> {
         items.clone()
     };
     let not_pairs = |index: usize, element: &Bound<'py, PyAny>| {
-        let fix = match one_pair(items, index) {
+        let fix = match one_pair(items, index, |b| priority_from(b).is_ok()) {
             Some((item, priority)) => {
                 format!("for one pair, wrap it in a list, as [({item}, {priority})]")
             }

@@ -342,6 +342,19 @@ def test_one_pair_passed_alone_is_shown_how_to_pass_it() -> None:
     assert ds.group_count == 2
 
 
+def test_two_pairs_are_not_mistaken_for_one() -> None:
+    ds = DisjointSet([["a"], ["b"]])
+    usual = r"; make each pair a tuple, or a list of two$"
+    # Two weighted edges: calling merge on them would join two tuple items.
+    with pytest.raises(
+        TypeError, match=r"element 0 is \('a', 'b', 1\.0\) \(tuple\)" + usual
+    ):
+        ds.merge_many([("a", "b", 1.0), ("b", "c", 2.0)])
+    with pytest.raises(TypeError, match=r"element 0 is 5 \(int\)" + usual):
+        ds.merge_many([5, ("a", "b")])
+    assert ds.group_count == 2
+
+
 def test_a_string_is_refused_as_the_groups() -> None:
     with pytest.raises(
         TypeError,

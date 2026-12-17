@@ -277,15 +277,35 @@ pub(crate) fn pair_of<'py>(
     None
 }
 
-/// The two halves of a bulk call's argument, quoted, when the argument is
-/// itself a pair and the call refused its first element: such an argument
-/// was most likely meant as one pair, as in `push_many(("email", 2))`.
-pub(crate) fn one_pair(argument: &Bound<'_, PyAny>, refused: usize) -> Option<(String, String)> {
+/// The two halves of a bulk call's argument, quoted, when the argument was
+/// most likely meant as one pair, as in `push_many(("email", 2))`: it is
+/// itself a pair, the call refused its first element, and `second` accepts
+/// its second half.
+///
+/// A first half that is a tuple or list was meant as a pair of its own, as
+/// in two weighted edges, `[("a", "b", 1.0), ("b", "c", 2.0)]`, where
+/// calling the one-pair form would succeed and do the wrong thing. A half
+/// too long to quote whole gets no hint either.
+pub(crate) fn one_pair(
+    argument: &Bound<'_, PyAny>,
+    refused: usize,
+    second: impl FnOnce(&Bound<'_, PyAny>) -> bool,
+) -> Option<(String, String)> {
     if refused != 0 {
         return None;
     }
     let (a, b) = pair_of(argument)?;
-    Some((repr_of(&a), repr_of(&b)))
+    if is_sequence(&a) || !second(&b) {
+        return None;
+    }
+    let (a, b) = (repr_of(&a), repr_of(&b));
+    let short = |text: &str| text.chars().count() <= REPR_LIMIT;
+    (short(&a) && short(&b)).then_some((a, b))
+}
+
+/// Whether an object is a tuple or a list, the two shapes a pair takes.
+pub(crate) fn is_sequence(object: &Bound<'_, PyAny>) -> bool {
+    object.is_instance_of::<PyTuple>() || object.is_instance_of::<PyList>()
 }
 
 thread_local! {
