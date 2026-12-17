@@ -295,30 +295,49 @@ def test_unhashable_items_are_refused_with_a_fix() -> None:
 
 def test_bad_arguments_are_refused() -> None:
     with pytest.raises(
-        ValueError, match="pop_many takes a count of 0 or more, but got -1"
+        ValueError,
+        match=r"pop_many takes a count of 0 or more, but got -1 \(int\); clamp a "
+        r"computed count with max\(n, 0\), or pass len\(queue\) to pop every item",
     ):
         PriorityQueue().pop_many(-1)
-    with pytest.raises(ValueError, match=r"but got -1180591620717411303424 \(int\)"):
+    with pytest.raises(
+        ValueError,
+        match=r"but got -1180591620717411303424 \(int\); clamp a computed count",
+    ):
         PriorityQueue().pop_many(-(2**70))
     with pytest.raises(
-        TypeError, match=r"takes a count, an int of 0 or more, but got 1\.5 \(float\)"
+        TypeError,
+        match=r"takes a count, an int of 0 or more, but got 1\.5 \(float\); convert "
+        r"it with int\(n\), or to pop by priority rather than by count, call "
+        r"pop_through\(limit\)",
     ):
         PriorityQueue().pop_many(1.5)  # type: ignore[arg-type]
     with pytest.raises(
-        ValueError, match=r"ties must be 'fifo' or 'lifo', but got 'random' \(str\)"
+        ValueError,
+        match=r"ties must be 'fifo' or 'lifo', but got 'random' \(str\); pass "
+        r"ties='fifo' to pop the earliest of equal priorities first, or "
+        r"ties='lifo' for the most recent",
     ):
         PriorityQueue(ties="random")  # type: ignore[arg-type]
     with pytest.raises(
-        TypeError, match=r"ties must be 'fifo' or 'lifo', but got 1 \(int\)"
+        TypeError,
+        match=r"ties must be 'fifo' or 'lifo', but got 1 \(int\); pass ties='fifo'",
     ):
         PriorityQueue(ties=1)  # type: ignore[arg-type]
     with pytest.raises(
-        TypeError, match=r"reverse must be True or False, but got 'yes' \(str\)"
+        TypeError,
+        match=r"reverse must be True or False, but got 'yes' \(str\); pass "
+        r"reverse=True to pop the largest priority first, or reverse=False for "
+        r"the smallest",
     ):
         PriorityQueue(reverse="yes")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"pairs, but element 1 is 5 \(int\)"):
         PriorityQueue([("a", 1), 5])  # type: ignore[list-item]
-    with pytest.raises(TypeError, match=r"pairs, but got 5 \(int\)"):
+    with pytest.raises(
+        TypeError,
+        match=r"pairs, but got 5 \(int\); pass a dict, such as \{'email': 2\}, or "
+        r"a list of pairs, such as \[\('email', 2\)\]",
+    ):
         PriorityQueue(5)  # type: ignore[arg-type]
 
 

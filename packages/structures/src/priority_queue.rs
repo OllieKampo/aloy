@@ -414,7 +414,8 @@ fn pairs_from<'py>(
     let iterator = source.try_iter().map_err(|_| {
         PyTypeError::new_err(format!(
             "items must be a mapping of items to priorities, or an iterable of \
-             (item, priority) pairs, but got {}",
+             (item, priority) pairs, but got {}; pass a dict, such as {{'email': 2}}, \
+             or a list of pairs, such as [('email', 2)]",
             describe(items)
         ))
     })?;
@@ -432,7 +433,8 @@ fn reverse_from(object: &Bound<'_, PyAny>) -> PyResult<bool> {
         return object.is_truthy();
     }
     Err(PyTypeError::new_err(format!(
-        "reverse must be True or False, but got {}",
+        "reverse must be True or False, but got {}; pass reverse=True to pop the \
+         largest priority first, or reverse=False for the smallest",
         describe(object)
     )))
 }
@@ -440,7 +442,8 @@ fn reverse_from(object: &Bound<'_, PyAny>) -> PyResult<bool> {
 fn ties_from(object: &Bound<'_, PyAny>) -> PyResult<Ties> {
     let invalid = || {
         format!(
-            "ties must be 'fifo' or 'lifo', but got {}",
+            "ties must be 'fifo' or 'lifo', but got {}; pass ties='fifo' to pop the \
+             earliest of equal priorities first, or ties='lifo' for the most recent",
             describe(object)
         )
     };
@@ -458,7 +461,8 @@ fn ties_from(object: &Bound<'_, PyAny>) -> PyResult<Ties> {
 fn count_from(n: &Bound<'_, PyAny>) -> PyResult<usize> {
     let negative = || {
         PyValueError::new_err(format!(
-            "pop_many takes a count of 0 or more, but got {}",
+            "pop_many takes a count of 0 or more, but got {}; clamp a computed count \
+             with max(n, 0), or pass len(queue) to pop every item",
             describe(n)
         ))
     };
@@ -474,7 +478,9 @@ fn count_from(n: &Bound<'_, PyAny>) -> PyResult<usize> {
         }
         Err(error) if error.is_instance_of::<PyTypeError>(py) => {
             Err(PyTypeError::new_err(format!(
-                "pop_many takes a count, an int of 0 or more, but got {}",
+                "pop_many takes a count, an int of 0 or more, but got {}; convert it \
+                 with int(n), or to pop by priority rather than by count, call \
+                 pop_through(limit)",
                 describe(n)
             )))
         }
