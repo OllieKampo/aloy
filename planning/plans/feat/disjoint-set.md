@@ -37,7 +37,7 @@ moves first to a shared module.
 
 - [x] `docs(structures): settle the disjoint set details`
 - [x] `refactor(structures): share interning and locking between bindings`
-- [ ] `feat(structures): add the disjoint set core`
+- [x] `feat(structures): add the disjoint set core`
 - [ ] `feat(structures): bind the disjoint set privately`
 - [ ] `test(structures): benchmark the disjoint set against its rivals`
 - [ ] `feat(structures): add DisjointSet`
@@ -47,4 +47,4 @@ If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Write the core in `core/src/disjoint_set.rs`, with a proptest model.
+Bind the core privately in `src/disjoint_set.rs`, with the shared interner.
