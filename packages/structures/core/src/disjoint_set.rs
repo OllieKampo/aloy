@@ -131,6 +131,42 @@ impl DisjointSet {
         (0..self.len()).map(|id| self.find(id)).collect()
     }
 
+    /// Whether this set holds the groups that another set's [`roots`]
+    /// describe, given the id here of each of its items.
+    ///
+    /// `roots[i]` is the representative of the other set's item `i`, and
+    /// `ids[i]` is the id of that same item in this set. The sets are equal
+    /// when each of the other's representatives stands for exactly one of
+    /// ours, and each of ours for one of theirs. Costs O(n).
+    ///
+    /// [`roots`]: Self::roots
+    pub fn same_groups(&mut self, roots: &[usize], ids: &[usize]) -> bool {
+        const UNSET: usize = usize::MAX;
+        let count = self.len();
+        if roots.len() != count || ids.len() != count {
+            return false;
+        }
+        let mut seen = vec![false; count];
+        let mut ours_for_theirs = vec![UNSET; count];
+        let mut theirs_for_ours = vec![UNSET; count];
+        for (&their_root, &id) in roots.iter().zip(ids) {
+            // An id named twice leaves another item of ours unnamed.
+            if their_root >= count || std::mem::replace(&mut seen[id], true) {
+                return false;
+            }
+            let our_root = self.find(id);
+            match (ours_for_theirs[their_root], theirs_for_ours[our_root]) {
+                (UNSET, UNSET) => {
+                    ours_for_theirs[their_root] = our_root;
+                    theirs_for_ours[our_root] = their_root;
+                }
+                (ours, theirs) if ours == our_root && theirs == their_root => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// Every group, ordered by its smallest id, with each group's ids in
     /// ascending order. Costs O(n).
     pub fn groups(&mut self) -> Vec<Vec<usize>> {
@@ -241,6 +277,39 @@ mod tests {
             assert_eq!(group[0], id);
             assert_eq!(sorted(group), (0..8).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn same_groups_ignores_order_and_representatives() {
+        let mut ours = DisjointSet::new();
+        ours.extend(5);
+        ours.merge_many([(0, 1), (2, 3), (3, 4)]);
+        let mut theirs = DisjointSet::new();
+        theirs.extend(5);
+        // Their item i is our item 4 - i, and their representatives differ.
+        theirs.merge_many([(3, 4), (1, 0), (2, 1)]);
+        let ids: Vec<usize> = (0..5).map(|i| 4 - i).collect();
+        assert!(ours.same_groups(&theirs.roots(), &ids));
+        theirs.merge(0, 4);
+        assert!(!ours.same_groups(&theirs.roots(), &ids));
+    }
+
+    #[test]
+    fn same_groups_needs_the_same_partition_of_every_item() {
+        let mut ours = DisjointSet::new();
+        ours.extend(4);
+        ours.merge_many([(0, 1), (2, 3)]);
+        let identity = [0, 1, 2, 3];
+        // One group split differently, with the same group sizes.
+        assert!(!ours.same_groups(&[0, 2, 2, 0], &identity));
+        // A group of theirs spanning two of ours.
+        assert!(!ours.same_groups(&[0, 0, 0, 0], &identity));
+        // Two groups of theirs within one of ours.
+        assert!(!ours.same_groups(&[0, 1, 2, 2], &identity));
+        // An id named twice, or a length that differs.
+        assert!(!ours.same_groups(&[0, 0, 2, 2], &[0, 0, 2, 3]));
+        assert!(!ours.same_groups(&[0, 0, 2], &[0, 1, 2]));
+        assert!(ours.same_groups(&[1, 1, 3, 3], &identity));
     }
 
     #[test]

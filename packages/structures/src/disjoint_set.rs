@@ -106,8 +106,9 @@ impl<'py> Load<'py> {
     }
 
     /// The items and merges that rebuild a snapshot's groups: each item
-    /// merged into its representative, which was added first and so stays
-    /// the representative.
+    /// merged into its representative. Given first, the representative
+    /// keeps its place, since the item joining it is a group of one and
+    /// the core keeps the first argument's root on a tie.
     fn from_snapshot(py: Python<'py>, snapshot: Snapshot) -> Self {
         let items = snapshot
             .items
@@ -556,30 +557,17 @@ impl DisjointSet {
         }
         let mine = self.snapshot(py)?;
         other.state.with(py, |state| {
-            let count = mine.items.len();
-            if state.set.len() != count || state.set.group_count() != count_roots(&mine.roots) {
+            if state.set.len() != mine.items.len() {
                 return Ok(false);
             }
-            // Each of my representatives must stand for one of theirs, and
-            // each of theirs for one of mine.
-            const UNSET: usize = usize::MAX;
-            let mut theirs_for_mine = vec![UNSET; count];
-            let mut mine_for_theirs = vec![UNSET; count];
-            for (id, item) in mine.items.iter().enumerate() {
-                let Some(their_id) = state.interner.find(item.bind(py), mine.hashes[id])? else {
-                    return Ok(false);
-                };
-                let (my_root, their_root) = (mine.roots[id], state.set.find(their_id));
-                if theirs_for_mine[my_root] == UNSET && mine_for_theirs[their_root] == UNSET {
-                    theirs_for_mine[my_root] = their_root;
-                    mine_for_theirs[their_root] = my_root;
-                } else if theirs_for_mine[my_root] != their_root
-                    || mine_for_theirs[their_root] != my_root
-                {
-                    return Ok(false);
+            let mut ids = Vec::with_capacity(mine.items.len());
+            for (item, &hash) in mine.items.iter().zip(&mine.hashes) {
+                match state.interner.find(item.bind(py), hash)? {
+                    Some(id) => ids.push(id),
+                    None => return Ok(false),
                 }
             }
-            Ok(true)
+            Ok(state.set.same_groups(&mine.roots, &ids))
         })
     }
 
@@ -657,13 +645,4 @@ impl DisjointSet {
             .into_any()
             .unbind())
     }
-}
-
-/// The number of groups in a snapshot: the items that represent their own.
-fn count_roots(roots: &[usize]) -> usize {
-    roots
-        .iter()
-        .enumerate()
-        .filter(|&(id, &root)| id == root)
-        .count()
 }

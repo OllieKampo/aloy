@@ -147,6 +147,18 @@ fn run(ops: &[Op]) {
             );
         }
     }
+    // A set rebuilt with its ids reversed holds the same groups, and stops
+    // holding them once two of its groups merge.
+    let count = set.len();
+    let mut reversed = DisjointSet::new();
+    reversed.extend(count);
+    reversed.merge_many((0..count).map(|id| (count - 1 - id, count - 1 - roots[id])));
+    let ids: Vec<usize> = (0..count).map(|id| count - 1 - id).collect();
+    assert!(reversed.same_groups(&roots, &ids), "the reversed rebuild");
+    if let Some(other) = (0..count).find(|&id| roots[id] != roots[0]) {
+        reversed.merge(ids[0], ids[other]);
+        assert!(!reversed.same_groups(&roots, &ids), "after an extra merge");
+    }
 }
 
 proptest! {
