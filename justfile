@@ -35,7 +35,7 @@ lint:
 # Run the Rust and Python tests: `just test` or `just test graphs`.
 test package="":
     cargo test {{ if package == "" { "" } else { "-p aloy-" + package + "-core" } }}
-    {{ uv }} pytest {{ if package == "" { "packages" } else { "packages/" + package } }}
+    {{ uv }} pytest {{ if package == "" { "" } else { "packages/" + package + "/tests packages/" + package + "/python" } }}
 
 # Type-check the Python layers and compare the stubs with the compiled modules.
 types:
@@ -56,7 +56,7 @@ rules:
 # Run a package's benchmarks against its named baseline.
 bench package:
     cargo bench -p aloy-{{ package }}-core
-    {{ uv }} pytest packages/{{ package }}/benches --benchmark-only
+    {{ uv }} --group bench pytest packages/{{ package }}/benches --benchmark-only --benchmark-columns=min,mean,stddev,rounds --benchmark-sort=mean
 
 # Build every wheel kind and prove the packages install side by side.
 wheels *arguments:

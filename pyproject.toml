@@ -16,12 +16,22 @@ members = ["packages/*"]
 [dependency-groups]
 test = ["pytest>=8.1", "hypothesis>=6", "pytest-benchmark>=5"]
 lint = ["ruff>=0.8", "mypy>=1.13"]
+# The rivals the benchmarks race, installed by `just bench` only. rheaps has
+# wheels up to CPython 3.14.
+bench = [
+    "heapdict>=1.0",
+    "pqdict>=1.5",
+    "rheaps>=0.16; python_version < '3.15'",
+]
 
 [tool.pytest.ini_options]
-testpaths = ["packages"]
+# The benchmarks in packages/*/benches run only through `just bench`.
+testpaths = ["packages/*/tests", "packages/*/python"]
 # importlib mode lets every package keep a tests/test_package.py of its own.
 addopts = ["--import-mode=importlib", "--doctest-modules", "--strict-markers"]
 xfail_strict = true
+# An exception in a test's own thread fails the test; pytest only warns.
+filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]
 # Without this, pytest names aloy/graphs/__init__.py "graphs", not
 # "aloy.graphs", and can collect another module of that name in its place.
 consider_namespace_packages = true
@@ -42,6 +52,7 @@ known-first-party = ["aloy"]
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["D"]
+"**/benches/**" = ["D"]
 "tools/**" = ["D103"]
 
 [tool.mypy]

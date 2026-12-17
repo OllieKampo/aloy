@@ -25,24 +25,50 @@ NOISE = frozenset(
         "__doc__",
         "__firstlineno__",
         "__module__",
+        "__orig_bases__",
+        "__parameters__",
         "__qualname__",
         "__slots__",
         "__static_attributes__",
+        "__type_params__",
         "__weakref__",
     }
 )
 
 
 def signature(obj: object) -> str:
+    """Give a callable's parameters and their defaults, without annotations.
+
+    Compiled callables carry no annotations, so Python ones drop theirs to
+    read alike. The types are checked against the stubs by `just types`.
+    """
     try:
-        return str(inspect.signature(obj))  # type: ignore[arg-type]
+        found = inspect.signature(obj)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return "(...)"
+    plain = [
+        parameter.replace(annotation=inspect.Parameter.empty)
+        for parameter in found.parameters.values()
+    ]
+    bare = found.replace(parameters=plain, return_annotation=inspect.Signature.empty)
+    return str(bare)
+
+
+def members(cls: type) -> dict[str, object]:
+    """Collect what a class defines or inherits from aloy's own classes.
+
+    A public class may extend a private compiled one, which holds the methods.
+    """
+    found: dict[str, object] = {}
+    for base in reversed(cls.__mro__):
+        if base.__module__.startswith("aloy."):
+            found.update(vars(base))
+    return found
 
 
 def describe_class(qualified: str, cls: type) -> list[str]:
     lines = [f"class {qualified}{signature(cls)}"]
-    for name, member in sorted(vars(cls).items()):
+    for name, member in sorted(members(cls).items()):
         if name in NOISE or (name.startswith("_") and not name.endswith("__")):
             continue
         if isinstance(member, property):
