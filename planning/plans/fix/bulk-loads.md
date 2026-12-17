@@ -1,6 +1,6 @@
 # Plan: `fix/bulk-loads`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-17
 
 **Goal:** none: follow-ups from the review of #6, in aloy-structures 0.1
 
@@ -48,5 +48,5 @@ implies.
 
 ## Next step
 
-Once #6 merges, branch from `origin/main`, commit and push this plan, and
-agree it with the developer.
+Write the first commit point: the message for one pair passed to a bulk
+call.
