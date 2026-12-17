@@ -342,12 +342,17 @@ def test_bad_arguments_are_refused() -> None:
         r"the smallest",
     ):
         PriorityQueue(reverse="yes")  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match=r"pairs, but element 1 is 5 \(int\)"):
+    with pytest.raises(
+        TypeError,
+        match=r"pairs, or another PriorityQueue, but element 1 is 5 \(int\)",
+    ):
         PriorityQueue([("a", 1), 5])  # type: ignore[list-item]
     with pytest.raises(
         TypeError,
-        match=r"pairs, but got 5 \(int\); pass a dict, such as \{'email': 2\}, or "
-        r"a list of pairs, such as \[\('email', 2\)\]",
+        match=r"items must be a mapping of items to priorities, an iterable of "
+        r"\(item, priority\) pairs, or another PriorityQueue, but got 5 \(int\); "
+        r"pass a dict, such as \{'email': 2\}, or a list of pairs, such as "
+        r"\[\('email', 2\)\]",
     ):
         PriorityQueue(5)  # type: ignore[arg-type]
 

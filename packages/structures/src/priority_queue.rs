@@ -233,17 +233,17 @@ fn pairs_from<'py>(items: &Bound<'py, PyAny>) -> PyResult<Vec<Pair<'py>>> {
     };
     let not_pairs = |index: usize, element: &Bound<'py, PyAny>| {
         PyTypeError::new_err(format!(
-            "items must be a mapping of items to priorities, or an iterable of \
-             (item, priority) pairs, but element {index} is {}; make each pair a \
-             tuple, or a list of two",
+            "items must be a mapping of items to priorities, an iterable of \
+             (item, priority) pairs, or another PriorityQueue, but element {index} \
+             is {}; make each pair a tuple, or a list of two",
             describe(element)
         ))
     };
     let iterator = source.try_iter().map_err(|_| {
         PyTypeError::new_err(format!(
-            "items must be a mapping of items to priorities, or an iterable of \
-             (item, priority) pairs, but got {}; pass a dict, such as {{'email': 2}}, \
-             or a list of pairs, such as [('email', 2)]",
+            "items must be a mapping of items to priorities, an iterable of \
+             (item, priority) pairs, or another PriorityQueue, but got {}; pass a \
+             dict, such as {{'email': 2}}, or a list of pairs, such as [('email', 2)]",
             describe(items)
         ))
     })?;
