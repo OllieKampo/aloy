@@ -128,6 +128,41 @@ impl Interner {
         self.items[id].take().expect("a released id holds an item")
     }
 
+    /// One more than the highest id given out.
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The hash an id's item was stored under.
+    pub(crate) fn hash(&self, id: usize) -> isize {
+        self.hashes[id]
+    }
+
+    /// Forgets every id from `len` on and hands back their items, to be
+    /// dropped after unlocking. It undoes a call that failed partway, for a
+    /// binding that never releases ids, so that its ids stay dense.
+    pub(crate) fn truncate(&mut self, len: usize) -> Vec<Py<PyAny>> {
+        debug_assert!(
+            self.free.is_empty(),
+            "truncate is for ids that are never released"
+        );
+        let mut items = Vec::with_capacity(self.items.len().saturating_sub(len));
+        while self.items.len() > len {
+            let id = self.items.len() - 1;
+            let hash = self.hashes[id];
+            // Without releases, the newest id heads its chain.
+            debug_assert_eq!(self.heads.get(&hash), Some(&id));
+            match self.next[id] {
+                NONE => self.heads.remove(&hash),
+                after => self.heads.insert(hash, after),
+            };
+            items.extend(self.items.pop().flatten());
+            self.hashes.pop();
+            self.next.pop();
+        }
+        items
+    }
+
     pub(crate) fn clear(&mut self) -> Vec<Py<PyAny>> {
         let items = self.items.drain(..).flatten().collect();
         self.hashes.clear();

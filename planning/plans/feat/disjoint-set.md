@@ -38,7 +38,7 @@ moves first to a shared module.
 - [x] `docs(structures): settle the disjoint set details`
 - [x] `refactor(structures): share interning and locking between bindings`
 - [x] `feat(structures): add the disjoint set core`
-- [ ] `feat(structures): bind the disjoint set privately`
+- [x] `feat(structures): bind the disjoint set privately`
 - [ ] `test(structures): benchmark the disjoint set against its rivals`
 - [ ] `feat(structures): add DisjointSet`
 - [ ] `test(structures): add a first-use task for the disjoint set`
@@ -47,4 +47,4 @@ If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Bind the core privately in `src/disjoint_set.rs`, with the shared interner.
+Race the binding against SciPy, fastdisjointset and a hand-written version.
