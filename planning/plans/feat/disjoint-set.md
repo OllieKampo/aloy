@@ -42,8 +42,8 @@ Its binding shares the priority queue's interning and locking.
 - [x] `perf(structures): find ints by value, without calling __eq__`
 - [x] `test(structures): benchmark the disjoint set against its rivals`
 - [x] `feat(structures): add DisjointSet`
-- [ ] `test(structures): add a first-use task for the disjoint set`
+- [x] `test(structures): add a first-use task for the disjoint set`
 
 ## Next step
 
-Add a first-use task that needs a disjoint set but does not name it.
+Finish the branch with the finish-branch skill.
