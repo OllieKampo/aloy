@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-17 · A change to a package's `API.txt` needs a changelog entry, unless it changes only classes the changelog lists under Unreleased, Added.
+  Why: users meet an unreleased class first in its release, so its Added line covers every change to it until then, and an entry for one would tell them of a change to something they never had.
+
 2026-12-17 · A constructor given an instance of its own type copies it, settings included, unless settings are passed with it. A bulk load takes an instance as a source of entries too.
   Why: the constructor then copies as `copy.copy` does, so a generic copy cannot silently drop a setting such as `reverse`.
 
