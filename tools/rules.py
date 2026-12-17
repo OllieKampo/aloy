@@ -113,16 +113,63 @@ def check_plans() -> list[str]:
     ]
 
 
-def changed_files(base: str) -> set[str]:
+def diff(base: str, *arguments: str) -> str:
     result = subprocess.run(
-        ["git", "diff", "--name-only", f"{base}...HEAD"],
+        ["git", "diff", f"{base}...HEAD", *arguments],
         cwd=ROOT,
         capture_output=True,
         text=True,
     )
     if result.returncode != 0:
         sys.exit(f"cannot compare with {base}: {result.stderr.strip()}")
-    return set(result.stdout.split())
+    return result.stdout
+
+
+def changed_files(base: str) -> set[str]:
+    return set(diff(base, "--name-only").split())
+
+
+def changed_classes(api_diff: str) -> set[str] | None:
+    """Name the classes an API snapshot's diff changes.
+
+    None means a changed line is outside every class, such as a module-level
+    name.
+    """
+    classes: set[str] = set()
+    current: str | None = None
+    hunk = False
+    for line in api_diff.splitlines():
+        if line.startswith("@@"):
+            hunk = True
+            continue
+        if not hunk or line[:1] not in (" ", "+", "-"):
+            continue
+        text = line[1:]
+        if text.startswith("class "):
+            current = text.removeprefix("class ").split("(")[0].rsplit(".")[-1]
+        elif not text.startswith(" "):
+            current = None
+        if line[0] != " ":
+            if current is None:
+                return None
+            classes.add(current)
+    return classes
+
+
+def unreleased_additions(changelog: Path) -> set[str]:
+    """Read the names a changelog lists under Unreleased, Added."""
+    names = set()
+    release = section = ""
+    for line in changelog.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            release, section = line, ""
+        elif line.startswith("### "):
+            section = line
+        elif release == "## Unreleased" and section == "### Added":
+            match = re.match(r"- `(\w+)`", line)
+            if match:
+                names.add(match[1])
+    return names
 
 
 def check_changelogs(base: str) -> list[str]:
@@ -130,11 +177,19 @@ def check_changelogs(base: str) -> list[str]:
     problems = []
     for path in sorted(changed):
         match = re.fullmatch(r"packages/([^/]+)/API\.txt", path)
-        if match and f"packages/{match[1]}/CHANGELOG.md" not in changed:
-            problems.append(
-                f"{path} changed, so packages/{match[1]}/CHANGELOG.md needs an "
-                "entry under Unreleased saying what changed for users"
-            )
+        if not match or f"packages/{match[1]}/CHANGELOG.md" in changed:
+            continue
+        # A class not yet released has no users to tell: its Added line
+        # covers every change to it until the release.
+        classes = changed_classes(diff(base, "--unified=1000000", "--", path))
+        changelog = ROOT / "packages" / match[1] / "CHANGELOG.md"
+        if classes is not None and classes <= unreleased_additions(changelog):
+            continue
+        problems.append(
+            f"{path} changed, so packages/{match[1]}/CHANGELOG.md needs an "
+            "entry under Unreleased saying what changed for users; a change "
+            "only to classes listed under Unreleased, Added needs none"
+        )
     return problems
 
 

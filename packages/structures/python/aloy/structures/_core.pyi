@@ -47,15 +47,26 @@ class DisjointSet[T: Hashable]:
 
 @disjoint_base
 class PriorityQueue[T: Hashable, P: _Priority]:
+    # A queue is also an iterable of items, which may themselves be pairs,
+    # so without its own overload a checker cannot settle on its types.
+    @overload
+    def __new__(
+        cls,
+        items: PriorityQueue[T, P],
+        *,
+        reverse: bool | None = None,
+        ties: Literal["fifo", "lifo"] | None = None,
+    ) -> Self: ...
+    @overload
     def __new__(
         cls,
         items: _Pairs[T, P] | None = None,
         *,
-        reverse: bool = False,
-        ties: Literal["fifo", "lifo"] = "fifo",
+        reverse: bool | None = None,
+        ties: Literal["fifo", "lifo"] | None = None,
     ) -> Self: ...
     def push(self, item: T, priority: P) -> None: ...
-    def push_many(self, items: _Pairs[T, P]) -> None: ...
+    def push_many(self, items: PriorityQueue[T, P] | _Pairs[T, P]) -> None: ...
     def pop(self) -> tuple[T, P]: ...
     def peek(self) -> tuple[T, P]: ...
     def pop_many(self, n: int) -> list[tuple[T, P]]: ...
