@@ -219,12 +219,17 @@ impl Interner {
     }
 }
 
-/// The `repr` of an object for a message, shortened if long.
-pub(crate) fn describe(object: &Bound<'_, PyAny>) -> String {
-    let text = object
+/// The `repr` of an object, whole, to quote as code in a message.
+pub(crate) fn repr_of(object: &Bound<'_, PyAny>) -> String {
+    object
         .repr()
         .map(|r| r.to_string())
-        .unwrap_or_else(|_| String::from("<unprintable>"));
+        .unwrap_or_else(|_| String::from("<unprintable>"))
+}
+
+/// The `repr` of an object for a message, shortened if long.
+pub(crate) fn describe(object: &Bound<'_, PyAny>) -> String {
+    let text = repr_of(object);
     let shown = if text.chars().count() > REPR_LIMIT {
         let cut: String = text.chars().take(REPR_LIMIT - 3).collect();
         format!("{cut}...")
@@ -270,6 +275,17 @@ pub(crate) fn pair_of<'py>(
         return Some((list.get_item(0).ok()?, list.get_item(1).ok()?));
     }
     None
+}
+
+/// The two halves of a bulk call's argument, quoted, when the argument is
+/// itself a pair and the call refused its first element: such an argument
+/// was most likely meant as one pair, as in `push_many(("email", 2))`.
+pub(crate) fn one_pair(argument: &Bound<'_, PyAny>, refused: usize) -> Option<(String, String)> {
+    if refused != 0 {
+        return None;
+    }
+    let (a, b) = pair_of(argument)?;
+    Some((repr_of(&a), repr_of(&b)))
 }
 
 thread_local! {

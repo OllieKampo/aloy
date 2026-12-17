@@ -357,6 +357,24 @@ def test_bad_arguments_are_refused() -> None:
         PriorityQueue(5)  # type: ignore[arg-type]
 
 
+def test_one_pair_passed_alone_is_shown_how_to_pass_it() -> None:
+    expected = (
+        r"element 0 is 'email' \(str\); for one pair, wrap it in a list, "
+        r"as \[\('email', 2\)\]"
+    )
+    with pytest.raises(TypeError, match=expected):
+        PriorityQueue(("email", 2))  # type: ignore[call-overload]
+    queue = PriorityQueue()
+    with pytest.raises(TypeError, match=expected):
+        queue.push_many(["email", 2])  # type: ignore[arg-type]
+    # Refused past its first element, a pair of pairs keeps the usual fix.
+    with pytest.raises(
+        TypeError, match=r"element 1 is 5 \(int\); make each pair a tuple"
+    ):
+        queue.push_many([("a", 1), 5])  # type: ignore[list-item]
+    assert len(queue) == 0
+
+
 def test_arguments_take_what_the_standard_library_takes() -> None:
     assert repr(PriorityQueue(reverse=1)) == "PriorityQueue(reverse=True)"
     queue = PriorityQueue({"a": 1, "b": 2})

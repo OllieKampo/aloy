@@ -321,6 +321,22 @@ def test_bad_arguments_are_refused_with_a_fix() -> None:
     assert len(ds) == 0
 
 
+def test_one_pair_passed_alone_is_shown_how_to_pass_it() -> None:
+    ds = DisjointSet([["a"], ["b"]])
+    with pytest.raises(
+        TypeError,
+        match=r"merge_many takes \(a, b\) pairs, but element 0 is 'a' \(str\); "
+        r"for one pair, call merge\('a', 'b'\)",
+    ):
+        ds.merge_many(("a", "b"))
+    with pytest.raises(
+        TypeError,
+        match=r"element 0 is 'a' \(str\); for one pair, call connected\('a', 'b'\)",
+    ):
+        ds.connected_many(["a", "b"])
+    assert ds.group_count == 2
+
+
 def test_a_string_is_refused_as_the_groups() -> None:
     with pytest.raises(
         TypeError,

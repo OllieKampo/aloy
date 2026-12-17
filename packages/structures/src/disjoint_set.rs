@@ -14,7 +14,7 @@ use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyGenericAlias, PyList, PySet, PyString, PyTuple, PyType};
 
-use crate::shared::{self, DETACH_AT, Guarded, Interner, describe, hash_item, pair_of};
+use crate::shared::{self, DETACH_AT, Guarded, Interner, describe, hash_item, one_pair, pair_of};
 
 struct State {
     set: core::DisjointSet,
@@ -144,9 +144,12 @@ fn pairs_into<'py>(
     for (index, element) in iterator.enumerate() {
         let element = element?;
         let (a, b) = pair_of(&element).ok_or_else(|| {
+            let fix = match one_pair(pairs, index) {
+                Some((a, b)) => format!("for one pair, call {single}({a}, {b})"),
+                None => String::from("make each pair a tuple, or a list of two"),
+            };
             PyTypeError::new_err(format!(
-                "{call} takes (a, b) pairs, but element {index} is {}; make each pair \
-                 a tuple, or a list of two",
+                "{call} takes (a, b) pairs, but element {index} is {}; {fix}",
                 describe(&element)
             ))
         })?;

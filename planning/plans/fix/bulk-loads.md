@@ -42,11 +42,11 @@ implies.
 
 ## Commit points
 
-- [ ] `fix(structures): say how to pass one pair to a bulk call`
+- [x] `fix(structures): say how to pass one pair to a bulk call`
 - [ ] `fix(structures): say that merge_many takes another disjoint set`
 - [ ] `fix(structures): accept an int queue as a source of float pairs`
 
 ## Next step
 
-Write the first commit point: the message for one pair passed to a bulk
-call.
+Write the second commit point: `merge_many`'s message for something not
+iterable.
