@@ -44,9 +44,8 @@ implies.
 
 - [x] `fix(structures): say how to pass one pair to a bulk call`
 - [x] `fix(structures): say that merge_many takes another disjoint set`
-- [ ] `fix(structures): accept an int queue as a source of float pairs`
+- [x] `fix(structures): accept an int queue as a source of float pairs`
 
 ## Next step
 
-Write the third commit point: the protocol in `_core.pyi` for a queue used
-as a source, with its typed tests.
+Finish the branch with the `finish-branch` skill.
