@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
-use pyo3::types::{PyList, PyTuple};
+use pyo3::types::{PyInt, PyList, PyTuple};
 
 /// Ends a hash chain.
 const NONE: usize = usize::MAX;
@@ -41,10 +41,25 @@ impl Hasher for PyHashHasher {
     }
 
     fn write_isize(&mut self, value: isize) {
+        self.write_i64(value as i64);
+    }
+
+    fn write_i64(&mut self, value: i64) {
         // Python hashes small ints to themselves, so fold the high bits of
         // the product down: the table indexes by the low bits.
         let mixed = (value as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         self.0 = mixed ^ (mixed >> 32);
+    }
+}
+
+/// The value of an exact int that fits in 64 bits. Such an item is found by
+/// its value, without calling `__eq__` or reading the stored object, which
+/// is most of the cost of a lookup in a large set.
+fn int_key(item: &Bound<'_, PyAny>) -> Option<i64> {
+    if item.is_exact_instance_of::<PyInt>() {
+        item.extract().ok()
+    } else {
+        None
     }
 }
 
@@ -57,6 +72,10 @@ pub(crate) struct Interner {
     /// The next id with the same hash, or `NONE`.
     next: Vec<usize>,
     heads: HashMap<isize, usize, BuildHasherDefault<PyHashHasher>>,
+    /// The ids of exact ints, by value. They are in the hash chains too,
+    /// where items of other types that equal them, such as `1.0` and
+    /// `True`, find them.
+    ints: HashMap<i64, usize, BuildHasherDefault<PyHashHasher>>,
     free: Vec<usize>,
 }
 
@@ -73,6 +92,13 @@ impl Interner {
     /// The id of an item equal to this one. Calls `__eq__` only on items
     /// with the same hash that are not the same object.
     pub(crate) fn find(&self, item: &Bound<'_, PyAny>, hash: isize) -> PyResult<Option<usize>> {
+        // An int missing here may still equal a float or a bool stored
+        // under the same hash, so a miss goes on to the chain.
+        if let Some(value) = int_key(item)
+            && let Some(&id) = self.ints.get(&value)
+        {
+            return Ok(Some(id));
+        }
         let mut id = match self.heads.get(&hash) {
             Some(&id) => id,
             None => return Ok(None),
@@ -87,7 +113,10 @@ impl Interner {
         Ok(None)
     }
 
-    pub(crate) fn insert(&mut self, item: Py<PyAny>, hash: isize) -> usize {
+    /// Stores an item that `find` did not find.
+    pub(crate) fn insert(&mut self, item: &Bound<'_, PyAny>, hash: isize) -> usize {
+        let value = int_key(item);
+        let item = item.clone().unbind();
         let head = self.heads.get(&hash).copied().unwrap_or(NONE);
         let id = match self.free.pop() {
             Some(id) => {
@@ -104,20 +133,37 @@ impl Interner {
             }
         };
         self.heads.insert(hash, id);
+        if let Some(value) = value {
+            self.ints.insert(value, id);
+        }
         id
     }
 
+    /// Makes `id` the head of its hash chain, or ends the chain if `NONE`.
+    fn set_head(&mut self, hash: isize, id: usize) {
+        if id == NONE {
+            self.heads.remove(&hash);
+        } else {
+            self.heads.insert(hash, id);
+        }
+    }
+
+    /// Removes an id's entry by value, if its item is an exact int.
+    fn forget_int(&mut self, py: Python<'_>, id: usize) {
+        if let Some(value) = int_key(self.item(id).bind(py)) {
+            self.ints.remove(&value);
+        }
+    }
+
     /// Forgets an id and hands back its item, to be dropped after unlocking.
-    pub(crate) fn release(&mut self, id: usize) -> Py<PyAny> {
+    pub(crate) fn release(&mut self, py: Python<'_>, id: usize) -> Py<PyAny> {
+        self.forget_int(py, id);
         let hash = self.hashes[id];
         let after = self.next[id];
-        if self.heads.get(&hash) == Some(&id) {
-            if after == NONE {
-                self.heads.remove(&hash);
-            } else {
-                self.heads.insert(hash, after);
-            }
-        } else if let Some(&head) = self.heads.get(&hash) {
+        let head = self.heads.get(&hash).copied().unwrap_or(NONE);
+        if head == id {
+            self.set_head(hash, after);
+        } else if head != NONE {
             let mut previous = head;
             while self.next[previous] != id {
                 previous = self.next[previous];
@@ -141,7 +187,7 @@ impl Interner {
     /// Forgets every id from `len` on and hands back their items, to be
     /// dropped after unlocking. It undoes a call that failed partway, for a
     /// binding that never releases ids, so that its ids stay dense.
-    pub(crate) fn truncate(&mut self, len: usize) -> Vec<Py<PyAny>> {
+    pub(crate) fn truncate(&mut self, py: Python<'_>, len: usize) -> Vec<Py<PyAny>> {
         debug_assert!(
             self.free.is_empty(),
             "truncate is for ids that are never released"
@@ -149,13 +195,11 @@ impl Interner {
         let mut items = Vec::with_capacity(self.items.len().saturating_sub(len));
         while self.items.len() > len {
             let id = self.items.len() - 1;
+            self.forget_int(py, id);
             let hash = self.hashes[id];
             // Without releases, the newest id heads its chain.
             debug_assert_eq!(self.heads.get(&hash), Some(&id));
-            match self.next[id] {
-                NONE => self.heads.remove(&hash),
-                after => self.heads.insert(hash, after),
-            };
+            self.set_head(hash, self.next[id]);
             items.extend(self.items.pop().flatten());
             self.hashes.pop();
             self.next.pop();
@@ -168,6 +212,7 @@ impl Interner {
         self.hashes.clear();
         self.next.clear();
         self.heads.clear();
+        self.ints.clear();
         self.free.clear();
         items
     }

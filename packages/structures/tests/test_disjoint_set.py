@@ -107,6 +107,33 @@ def test_equal_items_share_one_entry_as_set_members_do() -> None:
     assert ds.connected(1.0, True)
 
 
+@pytest.mark.parametrize(
+    "first, then",
+    [(1, 1.0), (1.0, 1), (True, 1), (1, True), (2**70, 2.0**70), (-5, -5.0)],
+)
+def test_ints_find_equal_floats_and_bools_whichever_came_first(
+    first: object, then: object
+) -> None:
+    ds = DisjointSet()
+    ds.add(first)
+    ds.merge(then, "x")
+    assert len(ds) == 2
+    assert ds.find(then) == ds.find(first)
+    assert next(iter(ds)) is first
+
+
+def test_ints_that_share_a_hash_stay_apart() -> None:
+    # hash(-1) == hash(-2) in CPython, and 2**61 - 1 hashes as 0 does.
+    ds = DisjointSet()
+    ds.add_many([-1, -2, 0, 2**61 - 1, 2**64, 2**64 + 2**61 - 1])
+    assert len(ds) == 6
+    assert ds.merge(-1, 0)
+    assert not ds.connected(-2, 0)
+    assert ds.connected(int("-1"), int("0"))
+    assert -2 in ds
+    assert 2**64 + 2**61 - 1 in ds
+
+
 def test_reads_do_not_add() -> None:
     ds = DisjointSet([["a"]])
     for read in (ds.find, ds.size, ds.group):
@@ -642,27 +669,39 @@ class Model:
         return list(seen.values())
 
 
-items = st.integers(0, 12).map(Clash)
-pairs = st.lists(st.tuples(items, items), max_size=5)
+def operations_on(items: st.SearchStrategy[object]) -> st.SearchStrategy[list]:
+    pairs = st.lists(st.tuples(items, items), max_size=5)
+    return st.lists(
+        st.one_of(
+            st.tuples(st.just("add"), items),
+            st.tuples(st.just("add_many"), st.lists(items, max_size=4)),
+            st.tuples(st.just("merge"), items, items),
+            st.tuples(st.just("merge"), items, items),
+            st.tuples(st.just("merge_many"), pairs),
+            st.tuples(st.just("connected"), items, items),
+            st.tuples(st.just("connected_many"), pairs),
+            st.tuples(st.just("read"), items),
+        ),
+        min_size=10,
+        max_size=60,
+    )
 
-operations = st.lists(
-    st.one_of(
-        st.tuples(st.just("add"), items),
-        st.tuples(st.just("add_many"), st.lists(items, max_size=4)),
-        st.tuples(st.just("merge"), items, items),
-        st.tuples(st.just("merge"), items, items),
-        st.tuples(st.just("merge_many"), pairs),
-        st.tuples(st.just("connected"), items, items),
-        st.tuples(st.just("connected_many"), pairs),
-        st.tuples(st.just("read"), items),
-    ),
-    min_size=10,
-    max_size=60,
+
+# Clash ints share hashes, so lookups walk chains and call __eq__. Plain
+# numbers mix ints, which are found by value, with equal floats and bools,
+# which must find them, and with ints that share a hash or exceed 64 bits.
+numbers = st.one_of(
+    st.integers(-3, 9),
+    st.sampled_from([1.0, 2.5, True, False, 2**64, 2**64 + 2**61 - 1]),
 )
 
 
 @settings(derandomize=True, max_examples=300, deadline=None)
-@given(steps=operations)
+@given(
+    steps=st.one_of(
+        operations_on(st.integers(0, 12).map(Clash)), operations_on(numbers)
+    )
+)
 def test_matches_a_plain_model(steps) -> None:
     ds = DisjointSet()
     model = Model()

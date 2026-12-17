@@ -8,15 +8,14 @@
 
 Add `DisjointSet`, groups that merge with a fast answer to whether two
 items share one, as [designed](../../../docs/structures.md#disjointset).
-Its binding interns and locks as the priority queue's does, so that code
-moves first to a shared module.
+Its binding shares the priority queue's interning and locking.
 
 ## Scope
 
 - **In:** the type through every layer, with the constructor, `repr` and
   bulk forms settled on 2026-12-17. SciPy and fastdisjointset join the
   `bench` group.
-- **Out:** splitting groups, removing items, and the other three types.
+- **Out:** splitting groups, removing items, the other three types.
 
 ## Acceptance criteria
 
@@ -39,6 +38,7 @@ moves first to a shared module.
 - [x] `refactor(structures): share interning and locking between bindings`
 - [x] `feat(structures): add the disjoint set core`
 - [x] `feat(structures): bind the disjoint set privately`
+- [x] `perf(structures): find ints by value, without calling __eq__`
 - [ ] `test(structures): benchmark the disjoint set against its rivals`
 - [ ] `feat(structures): add DisjointSet`
 - [ ] `test(structures): add a first-use task for the disjoint set`

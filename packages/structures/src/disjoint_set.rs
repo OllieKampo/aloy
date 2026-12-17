@@ -28,13 +28,13 @@ impl State {
     fn intern(&mut self, item: &Bound<'_, PyAny>, hash: isize) -> PyResult<usize> {
         Ok(match self.interner.find(item, hash)? {
             Some(id) => id,
-            None => self.interner.insert(item.clone().unbind(), hash),
+            None => self.interner.insert(item, hash),
         })
     }
 
     /// Forgets the ids interned from `mark` on, after a failure.
-    fn undo(&mut self, mark: usize) {
-        let items = self.interner.truncate(mark);
+    fn undo(&mut self, py: Python<'_>, mark: usize) {
+        let items = self.interner.truncate(py, mark);
         self.garbage.extend(items);
     }
 
@@ -273,7 +273,7 @@ impl DisjointSet {
                 match state.intern(item, *hash) {
                     Ok(id) => ids.push(id),
                     Err(error) => {
-                        state.undo(mark);
+                        state.undo(py, mark);
                         return Err(error.into());
                     }
                 }
@@ -406,7 +406,7 @@ impl DisjointSet {
             let b = match state.intern(b, hash_b) {
                 Ok(b) => b,
                 Err(error) => {
-                    state.undo(mark);
+                    state.undo(py, mark);
                     return Err(error.into());
                 }
             };

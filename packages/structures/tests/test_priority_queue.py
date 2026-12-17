@@ -100,6 +100,17 @@ def test_equal_items_share_one_entry_as_dict_keys_do() -> None:
     assert queue[1] == 4
 
 
+def test_an_int_is_found_and_removed_through_an_equal_float_or_bool() -> None:
+    queue = PriorityQueue([(True, 1), (2, 2), (2**70, 3)])
+    assert queue[1] == 1
+    assert queue.remove(2.0) == 2
+    assert 2 not in queue
+    queue.push(2, 4)
+    assert queue.pop() == (True, 1)
+    assert 1 not in queue
+    assert queue.pop_many(2) == [(2**70, 3), (2, 4)]
+
+
 def test_pop_many_and_pop_through() -> None:
     queue = PriorityQueue({"a": 1, "b": 2, "c": 3})
     assert queue.pop_many(2) == [("a", 1), ("b", 2)]

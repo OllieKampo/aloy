@@ -332,13 +332,13 @@ impl PriorityQueue {
                 let id = match state.interner.find(item, *hash) {
                     Ok(Some(id)) => id,
                     Ok(None) => {
-                        let id = state.interner.insert(item.clone().unbind(), *hash);
+                        let id = state.interner.insert(item, *hash);
                         fresh.push(id);
                         id
                     }
                     Err(error) => {
                         for id in fresh {
-                            let item = state.interner.release(id);
+                            let item = state.interner.release(py, id);
                             state.garbage.push(item);
                         }
                         return Err(error.into());
@@ -486,7 +486,7 @@ impl PriorityQueue {
             }
             let id = match state.interner.find(item, hash)? {
                 Some(id) => id,
-                None => state.interner.insert(item.clone().unbind(), hash),
+                None => state.interner.insert(item, hash),
             };
             state
                 .queue
@@ -509,7 +509,7 @@ impl PriorityQueue {
     fn pop(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         let (item, priority) = self.state.with(py, |state| {
             let (id, priority) = state.queue.pop().ok_or(Failure::Empty("pop"))?;
-            Ok((state.interner.release(id), priority))
+            Ok((state.interner.release(py, id), priority))
         })?;
         Ok((item, priority_to_python(py, &priority)?))
     }
@@ -542,7 +542,7 @@ impl PriorityQueue {
             };
             Ok(popped
                 .into_iter()
-                .map(|(id, p)| (state.interner.release(id), p))
+                .map(|(id, p)| (state.interner.release(py, id), p))
                 .collect::<Vec<_>>())
         })?;
         pairs_to_list(py, &pairs)
@@ -568,7 +568,7 @@ impl PriorityQueue {
                 })?;
             Ok(popped
                 .into_iter()
-                .map(|(id, p)| (state.interner.release(id), p))
+                .map(|(id, p)| (state.interner.release(py, id), p))
                 .collect::<Vec<_>>())
         })?;
         pairs_to_list(py, &pairs)
@@ -585,7 +585,7 @@ impl PriorityQueue {
                 .find(item, hash)?
                 .ok_or_else(|| Failure::Missing(item.clone().unbind()))?;
             let priority = state.queue.remove(id).expect("an interned id is queued");
-            let item = state.interner.release(id);
+            let item = state.interner.release(py, id);
             state.garbage.push(item);
             Ok(priority)
         })?;
