@@ -27,12 +27,15 @@ type _PriorityLike = SupportsIndex | float | tuple[SupportsIndex | float, ...]
 type _Pairs[T, P] = Mapping[T, P] | Iterable[tuple[T, P]]
 
 @type_check_only
-class _Queued[T, P](Protocol):
-    # A queue as a source of pairs. Its methods only hand pairs out, so both
+class _QueueSource[T, P](Protocol):
+    # A queue as a source of pairs. Its methods only hand values out, so both
     # parameters are covariant: an int queue is a source of float pairs, as
-    # a dict of ints is, where PriorityQueue itself is invariant in both.
+    # a dict of ints is, where PriorityQueue itself is invariant in both. It
+    # asks for more than a source needs, so fewer other objects match it.
     def peek(self) -> tuple[T, P]: ...
     def pop(self) -> tuple[T, P]: ...
+    def __iter__(self) -> Iterator[T]: ...
+    def __len__(self) -> int: ...
 
 @disjoint_base
 class DisjointSet[T: Hashable]:
@@ -70,7 +73,7 @@ class PriorityQueue[T: Hashable, P: _Priority]:
     @overload
     def __new__(
         cls,
-        items: _Queued[T, P],
+        items: _QueueSource[T, P],
         *,
         reverse: bool | None = None,
         ties: Literal["fifo", "lifo"] | None = None,
@@ -84,7 +87,7 @@ class PriorityQueue[T: Hashable, P: _Priority]:
         ties: Literal["fifo", "lifo"] | None = None,
     ) -> Self: ...
     def push(self, item: T, priority: P) -> None: ...
-    def push_many(self, items: _Queued[T, P] | _Pairs[T, P]) -> None: ...
+    def push_many(self, items: _QueueSource[T, P] | _Pairs[T, P]) -> None: ...
     def pop(self) -> tuple[T, P]: ...
     def peek(self) -> tuple[T, P]: ...
     def pop_many(self, n: int) -> list[tuple[T, P]]: ...
