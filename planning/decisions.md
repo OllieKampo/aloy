@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-17 · A constructor given an instance of its own type copies it, settings included, unless settings are passed with it. A bulk load takes an instance as a source of entries too.
+  Why: the constructor then copies as `copy.copy` does, so a generic copy cannot silently drop a setting such as `reverse`.
+
 2026-12-17 · A generic type has a type parameter for each kind of value it hands back, as in `PriorityQueue[T, P]`, and none has a default.
   Why: a checker then needs no narrowing, and a default would bring back the wide type that made narrowing necessary.
 

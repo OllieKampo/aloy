@@ -60,7 +60,7 @@ due = jobs.pop_through(2)     # [("backup", 1), ("email", 2)]
 | `remove(item)` | Removes any item | O(log n) |
 | `queue[item]`, `item in queue`, `len(queue)` | Looks up a priority, tests membership, counts the items | O(1) |
 | `push_many(items)`, `pop_many(n)`, `pop_through(limit)` | Does the same work on many items in one call | O(log n) per item |
-| `PriorityQueue(items=None, *, reverse=False, ties="fifo")` | Makes a queue, loading `items` as `push_many` does | As `push_many` |
+| `PriorityQueue(items=None, *, reverse=None, ties=None)` | Makes a queue, loading `items` as `push_many` does. Settings not given are another queue's, if `items` is one, or else smallest first and first in, first out | As `push_many` |
 | `for item in queue`, `items()` | Give the items, or the item and priority pairs, in the order they would pop, without removing them | O(n log n) |
 | `clear()` | Removes every item | O(n) |
 | `queue == other` | Tells whether two queues would pop the same | O(n log n) |
@@ -78,6 +78,7 @@ due = jobs.pop_through(2)     # [("backup", 1), ("email", 2)]
 - **The `repr` rebuilds it.** `PriorityQueue([('email', 2), ('backup', 9)], ties='lifo')` lists the items in the order they were pushed, which rebuilds the same pop order under either tie rule. Settings at their defaults are left out.
 - **Errors match the containers they resemble.** `pop` and `peek` on an empty queue raise `IndexError`, as `heapq.heappop` does. Looking up or removing an item that is not queued raises `KeyError`, as a dict does. An item that cannot be hashed raises `TypeError`.
 - **Bulk calls are all or nothing.** `push_many` checks every priority before it changes anything, then applies the pairs in order, as repeated `push` calls would. `pop_many(n)` returns fewer than n items if the queue runs out. `pop_through(limit)` takes every item up to and including `limit`, or at and above it with `reverse=True`, and returns an empty list when nothing is due.
+- **A queue is a source of pairs.** `PriorityQueue(queue)` copies a queue, settings included, as `copy.copy(queue)` does, and `reverse` or `ties` given with it replace the queue's own. `queue.push_many(other)` merges another queue in, under the receiving queue's settings. Both take the pairs in the order they were pushed, which rebuilds the same pops under either tie rule; pop order would reverse the ties of a `lifo` queue. Iterating a queue still gives items alone, as iterating a dict gives keys.
 - **A queue cannot be used from inside its own items.** If an item's `__eq__` calls the same queue, that call raises `RuntimeError`. Otherwise it would wait forever for a lock the outer call already holds.
 - **Batch calls cut the crossings.** Each call from Python into Rust has a cost, so loading many items or taking everything that is due is one call.
 - **Every call is atomic.** That holds on free-threaded builds too. It is not a blocking queue: waiting for an item belongs to the channels in `aloy-concurrency`.

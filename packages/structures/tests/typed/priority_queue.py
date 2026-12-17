@@ -37,6 +37,15 @@ def tuple_priorities_keep_their_shape() -> None:
     assert_type(queue.pop()[1], tuple[float, int])
 
 
+def a_queue_is_a_source_of_pairs() -> None:
+    queue: PriorityQueue[str, float] = PriorityQueue()
+    assert_type(PriorityQueue(queue), PriorityQueue[str, float])
+    assert_type(PriorityQueue(queue, reverse=True), PriorityQueue[str, float])
+    queue.push_many(queue)
+    queue.push_many({"b": 1})
+    queue.push_many([("c", 2.5)])
+
+
 def mismatches_are_refused(ints: PriorityQueue[str, int]) -> None:
     ints.push("a", 1.5)  # type: ignore[arg-type]
     ints.push(1, 1)  # type: ignore[arg-type]

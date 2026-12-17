@@ -309,9 +309,9 @@ def test_bad_arguments_are_refused() -> None:
     ):
         PriorityQueue(ties="random")  # type: ignore[arg-type]
     with pytest.raises(
-        TypeError, match=r"ties must be 'fifo' or 'lifo', but got None \(NoneType\)"
+        TypeError, match=r"ties must be 'fifo' or 'lifo', but got 1 \(int\)"
     ):
-        PriorityQueue(ties=None)  # type: ignore[arg-type]
+        PriorityQueue(ties=1)  # type: ignore[arg-type]
     with pytest.raises(
         TypeError, match=r"reverse must be True or False, but got 'yes' \(str\)"
     ):
@@ -502,6 +502,7 @@ def test_pickle_and_copy_keep_the_order(ties: str) -> None:
         pickle.loads(pickle.dumps(queue)),
         copy.copy(queue),
         copy.deepcopy(queue),
+        PriorityQueue(queue),
     ]:
         assert clone == queue
         assert clone is not queue
@@ -550,6 +551,61 @@ def test_it_pickles_under_every_protocol() -> None:
         clone = pickle.loads(pickle.dumps(queue, protocol))
         assert clone == queue
         assert type(clone) is PriorityQueue
+
+
+def test_settings_given_with_a_queue_replace_its_own() -> None:
+    queue = PriorityQueue([("a", 1), ("b", 1), ("c", 0)], reverse=True, ties="lifo")
+    assert repr(PriorityQueue(queue, ties="fifo")) == (
+        "PriorityQueue([('a', 1), ('b', 1), ('c', 0)], reverse=True)"
+    )
+    assert repr(PriorityQueue(queue, reverse=False)) == (
+        "PriorityQueue([('a', 1), ('b', 1), ('c', 0)], ties='lifo')"
+    )
+    # The pairs come in push order, as though pushed again under the new rule.
+    assert queue.items() == [("b", 1), ("a", 1), ("c", 0)]
+    assert PriorityQueue(queue, ties="fifo").items() == [("a", 1), ("b", 1), ("c", 0)]
+    assert PriorityQueue({"a": 1}, reverse=None, ties=None) == PriorityQueue({"a": 1})
+
+
+def test_a_copy_through_the_constructor_shares_the_items() -> None:
+    key = Key("frame")
+    queue = PriorityQueue({key: 1})
+    clone = PriorityQueue(queue)
+    assert next(iter(clone)) is key
+    clone.pop()
+    assert len(queue) == 1
+
+
+def test_a_subclass_copies_into_whichever_class_is_called() -> None:
+    class Jobs(PriorityQueue):
+        pass
+
+    jobs = Jobs(PriorityQueue({"a": 1}, ties="lifo"))
+    assert repr(jobs) == "Jobs([('a', 1)], ties='lifo')"
+    assert type(PriorityQueue(jobs)) is PriorityQueue
+
+
+def test_push_many_merges_another_queue_in_its_push_order() -> None:
+    queue = PriorityQueue({"a": 5, "x": 0})
+    other = PriorityQueue([("b", 1), ("a", 1), ("c", 1)], reverse=True, ties="lifo")
+    queue.push_many(other)
+    # a moves as though just pushed. The other queue's settings do not carry.
+    assert repr(queue) == "PriorityQueue([('x', 0), ('b', 1), ('a', 1), ('c', 1)])"
+    assert len(other) == 3
+    queue.push_many(queue)
+    assert repr(queue) == "PriorityQueue([('x', 0), ('b', 1), ('a', 1), ('c', 1)])"
+
+
+def test_a_queue_of_the_other_kind_is_refused_whole() -> None:
+    queue = PriorityQueue({"a": 1})
+    tuples = PriorityQueue({"b": (2,), "c": (3,)})
+    with pytest.raises(
+        TypeError,
+        match=r"holds numbers as priorities, so it cannot compare them with "
+        r"\(2,\) \(tuple\)",
+    ):
+        queue.push_many(tuples)
+    assert repr(queue) == "PriorityQueue([('a', 1)])"
 
 
 def test_a_cycle_through_a_queue_is_collected() -> None:
@@ -637,6 +693,26 @@ def test_threads_repushing_the_same_items_keep_one_entry_each() -> None:
     for worker in workers:
         worker.join()
     assert sorted(queue) == list(range(50))
+
+
+def test_a_copy_taken_while_another_thread_loads_holds_whole_batches() -> None:
+    # Batches this large load with the interpreter released, so copies are
+    # taken between and during loads on GIL builds too.
+    queue = PriorityQueue()
+    batches, batch = 5, 10_000
+    sizes: list[int] = []
+
+    def load() -> None:
+        for b in range(batches):
+            queue.push_many((f"{b}-{n}", n) for n in range(batch))
+
+    loader = threading.Thread(target=load)
+    loader.start()
+    while loader.is_alive():
+        sizes.append(len(PriorityQueue(queue)))
+    loader.join()
+    assert all(size % batch == 0 for size in sizes)
+    assert PriorityQueue(queue) == queue
 
 
 # Against a plain model.
@@ -846,6 +922,10 @@ def test_matches_a_plain_model(reverse: bool, ties: str, kind: type, steps) -> N
     assert rebuilt == queue
     assert rebuild(queue) == queue
     assert pickle.loads(pickle.dumps(queue)) == queue
+    assert repr(PriorityQueue(queue)) == repr(queue)
+    merged = PriorityQueue(reverse=reverse, ties=ties)
+    merged.push_many(queue)
+    assert repr(merged) == repr(queue)
     if model.entries:
         rebuilt.pop()
         assert rebuilt != queue

@@ -37,10 +37,21 @@ NOISE = frozenset(
 
 
 def signature(obj: object) -> str:
+    """Give a callable's parameters and their defaults, without annotations.
+
+    Compiled callables carry no annotations, so Python ones drop theirs to
+    read alike. The types are checked against the stubs by `just types`.
+    """
     try:
-        return str(inspect.signature(obj))  # type: ignore[arg-type]
+        found = inspect.signature(obj)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return "(...)"
+    plain = [
+        parameter.replace(annotation=inspect.Parameter.empty)
+        for parameter in found.parameters.values()
+    ]
+    bare = found.replace(parameters=plain, return_annotation=inspect.Signature.empty)
+    return str(bare)
 
 
 def members(cls: type) -> dict[str, object]:
