@@ -204,10 +204,26 @@ fn priority_to_python(py: Python<'_>, priority: &Priority) -> PyResult<Py<PyAny>
     }
 }
 
+/// A pair to push, read and hashed before the lock is taken.
+struct Pair<'py> {
+    item: Bound<'py, PyAny>,
+    hash: isize,
+    priority: Priority,
+    /// The priority as the caller gave it, which a refusal quotes, so that
+    /// a named tuple keeps its name. A pair copied from another queue has
+    /// none, and a refusal rebuilds its priority instead.
+    given: Option<Bound<'py, PyAny>>,
+}
+
+/// The pairs a caller's `items` gives, and its reverse and ties settings if
+/// it is a queue.
+struct Source<'py> {
+    pairs: Vec<Pair<'py>>,
+    settings: Option<(bool, Ties)>,
+}
+
 /// Reads `items` as a mapping of items to priorities, or as pairs.
-fn pairs_from<'py>(
-    items: &Bound<'py, PyAny>,
-) -> PyResult<Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>> {
+fn pairs_from<'py>(items: &Bound<'py, PyAny>) -> PyResult<Vec<Pair<'py>>> {
     let source = if let Ok(dict) = items.cast::<PyDict>() {
         dict.items().into_any()
     } else if items.hasattr("keys")? {
@@ -231,18 +247,33 @@ fn pairs_from<'py>(
             describe(items)
         ))
     })?;
-    let mut pairs = Vec::new();
+    let mut raw = Vec::new();
     for (index, element) in iterator.enumerate() {
         let element = element?;
-        pairs.push(pair_of(&element).ok_or_else(|| not_pairs(index, &element))?);
+        raw.push(pair_of(&element).ok_or_else(|| not_pairs(index, &element))?);
+    }
+    let mut pairs = Vec::with_capacity(raw.len());
+    for (item, given) in raw {
+        let priority = priority_from(&given)?;
+        let hash = hash_item(&item)?;
+        pairs.push(Pair {
+            item,
+            hash,
+            priority,
+            given: Some(given),
+        });
     }
     Ok(pairs)
 }
 
-/// Reads `reverse`. Any int is accepted, as `sorted` accepts one.
-fn reverse_from(object: &Bound<'_, PyAny>) -> PyResult<bool> {
+/// Reads `reverse`. Any int is accepted, as `sorted` accepts one. None
+/// leaves the setting to the queue being copied, or to the default.
+fn reverse_from(object: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
+    if object.is_none() {
+        return Ok(None);
+    }
     if object.is_instance_of::<PyInt>() {
-        return object.is_truthy();
+        return object.is_truthy().map(Some);
     }
     Err(PyTypeError::new_err(format!(
         "reverse must be True or False, but got {}; pass reverse=True to pop the \
@@ -251,7 +282,12 @@ fn reverse_from(object: &Bound<'_, PyAny>) -> PyResult<bool> {
     )))
 }
 
-fn ties_from(object: &Bound<'_, PyAny>) -> PyResult<Ties> {
+/// Reads `ties`. None leaves the setting to the queue being copied, or to
+/// the default.
+fn ties_from(object: &Bound<'_, PyAny>) -> PyResult<Option<Ties>> {
+    if object.is_none() {
+        return Ok(None);
+    }
     let invalid = || {
         format!(
             "ties must be 'fifo' or 'lifo', but got {}; pass ties='fifo' to pop the \
@@ -263,8 +299,8 @@ fn ties_from(object: &Bound<'_, PyAny>) -> PyResult<Ties> {
         return Err(PyTypeError::new_err(invalid()));
     };
     match &*text.to_cow()? {
-        "fifo" => Ok(Ties::Fifo),
-        "lifo" => Ok(Ties::Lifo),
+        "fifo" => Ok(Some(Ties::Fifo)),
+        "lifo" => Ok(Some(Ties::Lifo)),
         _ => Err(PyValueError::new_err(invalid())),
     }
 }
@@ -309,18 +345,43 @@ pub struct PriorityQueue {
 }
 
 impl PriorityQueue {
-    fn push_pairs(&self, py: Python<'_>, items: &Bound<'_, PyAny>) -> PyResult<()> {
-        let mut prepared = Vec::new();
-        for (item, priority) in pairs_from(items)? {
-            let value = priority_from(&priority)?;
-            let hash = hash_item(&item)?;
-            prepared.push((item, hash, priority, value));
+    fn empty(reverse: bool, ties: Ties) -> Self {
+        Self {
+            state: Guarded::new(State {
+                queue: core::PriorityQueue::new(reverse, ties),
+                interner: Interner::default(),
+                garbage: Vec::new(),
+            }),
         }
+    }
+
+    /// Reads `items`: a mapping, pairs, or another queue. A queue gives its
+    /// pairs in push order, which rebuilds the same pops under either tie
+    /// rule, where pop order would reverse the ties of a lifo queue.
+    fn source<'py>(py: Python<'py>, items: &Bound<'py, PyAny>) -> PyResult<Source<'py>> {
+        if let Ok(other) = items.cast::<PriorityQueue>() {
+            let snapshot = other.get().snapshot(py, false)?;
+            let settings = Some((snapshot.reverse, snapshot.ties));
+            return Ok(Source {
+                pairs: snapshot.into_pairs(py),
+                settings,
+            });
+        }
+        Ok(Source {
+            pairs: pairs_from(items)?,
+            settings: None,
+        })
+    }
+
+    fn load(&self, py: Python<'_>, pairs: &[Pair<'_>]) -> PyResult<()> {
         self.state.with(py, |state| {
-            if let Some((_, _, _, first)) = prepared.first() {
-                let kind = state.queue.kind().unwrap_or(first.kind());
-                if let Some((_, _, offered, _)) = prepared.iter().find(|p| p.3.kind() != kind) {
-                    let offered = offered.clone().unbind();
+            if let Some(first) = pairs.first() {
+                let kind = state.queue.kind().unwrap_or(first.priority.kind());
+                if let Some(odd) = pairs.iter().find(|pair| pair.priority.kind() != kind) {
+                    let offered = match &odd.given {
+                        Some(given) => given.clone().unbind(),
+                        None => priority_to_python(py, &odd.priority)?,
+                    };
                     return Err(match state.queue.kind() {
                         Some(queued) => Failure::WrongKind { queued, offered },
                         None => Failure::MixedKinds {
@@ -333,12 +394,12 @@ impl PriorityQueue {
             // Intern every item before queueing any, undoing on failure, so
             // the call changes nothing unless it succeeds.
             let mut fresh = Vec::new();
-            let mut pairs = Vec::with_capacity(prepared.len());
-            for (item, hash, _, value) in &prepared {
-                let id = match state.interner.find(item, *hash) {
+            let mut queued = Vec::with_capacity(pairs.len());
+            for pair in pairs {
+                let id = match state.interner.find(&pair.item, pair.hash) {
                     Ok(Some(id)) => id,
                     Ok(None) => {
-                        let id = state.interner.insert(item, *hash);
+                        let id = state.interner.insert(&pair.item, pair.hash);
                         fresh.push(id);
                         id
                     }
@@ -350,13 +411,13 @@ impl PriorityQueue {
                         return Err(error.into());
                     }
                 };
-                pairs.push((id, value.clone()));
+                queued.push((id, pair.priority.clone()));
             }
             let queue = &mut state.queue;
-            let pushed = if pairs.len() >= DETACH_AT {
-                py.detach(|| queue.push_many(pairs))
+            let pushed = if queued.len() >= DETACH_AT {
+                py.detach(|| queue.push_many(queued))
             } else {
-                queue.push_many(pairs)
+                queue.push_many(queued)
             };
             pushed.map_err(|e| PyRuntimeError::new_err(e.to_string()).into())
         })
@@ -379,12 +440,15 @@ impl PriorityQueue {
             } else {
                 order()
             };
+            let interner = &state.interner;
+            let hashes = entries.iter().map(|&(id, _)| interner.hash(id)).collect();
             let pairs = entries
                 .into_iter()
-                .map(|(id, p)| (state.interner.item(id).clone_ref(py), p.clone()))
+                .map(|(id, p)| (interner.item(id).clone_ref(py), p.clone()))
                 .collect();
             Ok(Snapshot {
                 pairs,
+                hashes,
                 reverse: state.queue.reverse(),
                 ties: state.queue.ties(),
             })
@@ -394,8 +458,26 @@ impl PriorityQueue {
 
 struct Snapshot {
     pairs: Vec<(Py<PyAny>, Priority)>,
+    /// The hash each item was stored under, so that a copy need not hash
+    /// the items again.
+    hashes: Vec<isize>,
     reverse: bool,
     ties: Ties,
+}
+
+impl Snapshot {
+    fn into_pairs(self, py: Python<'_>) -> Vec<Pair<'_>> {
+        self.pairs
+            .into_iter()
+            .zip(self.hashes)
+            .map(|((item, priority), hash)| Pair {
+                item: item.into_bound(py),
+                hash,
+                priority,
+                given: None,
+            })
+            .collect()
+    }
 }
 
 fn ties_name(ties: Ties) -> &'static str {
@@ -450,25 +532,27 @@ fn pairs_to_list<'py>(
 impl PriorityQueue {
     #[new]
     #[pyo3(
-        signature = (items=None, *, reverse=false, ties=Ties::Fifo),
-        text_signature = "(items=None, *, reverse=False, ties='fifo')"
+        signature = (items=None, *, reverse=None, ties=None),
+        text_signature = "(items=None, *, reverse=None, ties=None)"
     )]
     fn new(
         py: Python<'_>,
         items: Option<&Bound<'_, PyAny>>,
-        #[pyo3(from_py_with = reverse_from)] reverse: bool,
-        #[pyo3(from_py_with = ties_from)] ties: Ties,
+        #[pyo3(from_py_with = reverse_from)] reverse: Option<bool>,
+        #[pyo3(from_py_with = ties_from)] ties: Option<Ties>,
     ) -> PyResult<Self> {
-        let queue = Self {
-            state: Guarded::new(State {
-                queue: core::PriorityQueue::new(reverse, ties),
-                interner: Interner::default(),
-                garbage: Vec::new(),
-            }),
+        let source = match items {
+            Some(items) => Self::source(py, items)?,
+            None => Source {
+                pairs: Vec::new(),
+                settings: None,
+            },
         };
-        if let Some(items) = items {
-            queue.push_pairs(py, items)?;
-        }
+        // A queue's own settings fill those not given, so that the
+        // constructor copies as copy.copy does.
+        let (own_reverse, own_ties) = source.settings.unwrap_or((false, Ties::Fifo));
+        let queue = Self::empty(reverse.unwrap_or(own_reverse), ties.unwrap_or(own_ties));
+        queue.load(py, &source.pairs)?;
         Ok(queue)
     }
 
@@ -501,12 +585,17 @@ impl PriorityQueue {
         })
     }
 
-    /// Push many pairs in one call: a mapping of items to priorities, or an
-    /// iterable of (item, priority) pairs. All or nothing.
+    /// Push many pairs in one call. All or nothing.
+    ///
+    /// items is a mapping of items to priorities, an iterable of
+    /// (item, priority) pairs, or another queue, whose items come in the
+    /// order they were pushed.
     ///
     /// Cost: O(log n) per pair.
     fn push_many(&self, py: Python<'_>, items: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.push_pairs(py, items)
+        // Another queue's settings stay its own: the pairs join this queue
+        // under this queue's settings.
+        self.load(py, &Self::source(py, items)?.pairs)
     }
 
     /// Remove and return the first item with its priority.
@@ -720,7 +809,7 @@ impl PriorityQueue {
 
     /// Loads the pairs that `__reduce__` saved into the queue it made.
     fn __setstate__(&self, py: Python<'_>, state: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.push_pairs(py, state)
+        self.load(py, &pairs_from(state)?)
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {

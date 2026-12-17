@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Mapping
-from typing import Any, Literal, Self, TypeVar
+from collections.abc import Hashable
+from typing import TypeVar
 
 from aloy.structures import _core
 
@@ -114,52 +114,3 @@ class PriorityQueue(_core.PriorityQueue[_T, _P]):
     # Pickles name the public path, as collections.abc does for its classes.
     __module__ = "aloy.structures"
     __slots__ = ()
-
-    def __new__(
-        cls,
-        items: PriorityQueue[_T, _P]
-        | Mapping[_T, _P]
-        | Iterable[tuple[_T, _P]]
-        | None = None,
-        *,
-        reverse: bool | None = None,
-        ties: Literal["fifo", "lifo"] | None = None,
-    ) -> Self:
-        """Make a queue, loading ``items`` as ``push_many`` does."""
-        if isinstance(items, _core.PriorityQueue):
-            settings, items = _settings_and_pairs(items)
-            reverse = settings["reverse"] if reverse is None else reverse
-            ties = settings["ties"] if ties is None else ties
-        return super().__new__(
-            cls,
-            items,
-            reverse=False if reverse is None else reverse,
-            ties="fifo" if ties is None else ties,
-        )
-
-    def push_many(
-        self,
-        items: PriorityQueue[_T, _P] | Mapping[_T, _P] | Iterable[tuple[_T, _P]],
-    ) -> None:
-        """Push many pairs in one call. All or nothing.
-
-        ``items`` is a mapping of items to priorities, an iterable of
-        (item, priority) pairs, or another queue, whose items come in the
-        order they were pushed.
-
-        Cost: O(log n) per pair.
-        """
-        if isinstance(items, _core.PriorityQueue):
-            _, items = _settings_and_pairs(items)
-        super().push_many(items)
-
-
-def _settings_and_pairs(
-    queue: _core.PriorityQueue[Any, Any],
-) -> tuple[dict[str, Any], list[tuple[Any, Any]]]:
-    """Read a queue's settings, and its pairs in the order they were pushed."""
-    # The snapshot copy.copy takes, under one lock: a partial of the class
-    # holding the settings, then the pairs in push order, which rebuild the
-    # same pops under either tie rule where pop order would not.
-    make, _, pairs = queue.__reduce__()
-    return make.keywords, pairs
