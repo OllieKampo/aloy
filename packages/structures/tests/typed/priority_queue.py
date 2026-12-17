@@ -1,0 +1,66 @@
+"""What a type checker sees of PriorityQueue. Checked by mypy, never run.
+
+`just types` runs mypy over this folder in strict mode. Each expected error
+is marked with its code, and strict mode fails on a mark that no longer
+matches an error, so the refusals are checked as well as the types.
+"""
+
+from typing import Any, assert_type
+
+from aloy.structures import PriorityQueue
+
+
+def both_types_are_inferred_from_the_items() -> None:
+    queue = PriorityQueue({"a": 1.5})
+    assert_type(queue, PriorityQueue[str, float])
+    assert_type(PriorityQueue([("a", 1)]), PriorityQueue[str, int])
+    assert_type(PriorityQueue([("a", (1, 2.5))]), PriorityQueue[str, tuple[int, float]])
+
+
+def a_popped_priority_needs_no_narrowing() -> None:
+    frontier: PriorityQueue[str, float] = PriorityQueue({"a": 0})
+    node, cost = frontier.pop()
+    assert_type(node, str)
+    assert_type(cost, float)
+    frontier.push(node, cost + 2.5)
+    assert_type(frontier.peek(), tuple[str, float])
+    assert_type(frontier["a"], float)
+    assert_type(frontier.remove("a"), float)
+    assert_type(frontier.pop_many(2), list[tuple[str, float]])
+    assert_type(frontier.pop_through(3), list[tuple[str, float]])
+    assert_type(frontier.items(), list[tuple[str, float]])
+
+
+def tuple_priorities_keep_their_shape() -> None:
+    queue: PriorityQueue[int, tuple[float, int]] = PriorityQueue()
+    queue.push(1, (1.5, 2))
+    assert_type(queue.pop()[1], tuple[float, int])
+
+
+def mismatches_are_refused(ints: PriorityQueue[str, int]) -> None:
+    ints.push("a", 1.5)  # type: ignore[arg-type]
+    ints.push(1, 1)  # type: ignore[arg-type]
+    PriorityQueue(ties="random")  # type: ignore[arg-type]
+
+
+def an_int_queue_is_not_a_float_queue(
+    ints: PriorityQueue[str, int],
+) -> PriorityQueue[str, float]:
+    return ints  # type: ignore[return-value]
+
+
+def priorities_are_numbers_or_tuples_of_them(
+    words: PriorityQueue[str, str],  # type: ignore[type-var]
+) -> None:
+    pass
+
+
+def there_is_no_one_parameter_form(
+    queue: PriorityQueue[str],  # type: ignore[type-arg]
+) -> None:
+    pass
+
+
+def any_priority_when_it_varies(queue: PriorityQueue[str, Any]) -> None:
+    queue.push("a", (1, 2))
+    queue.push("b", 1)

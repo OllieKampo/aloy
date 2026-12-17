@@ -150,7 +150,7 @@ def checked(trace: Trace) -> Trace:
 
 def search_aloy(trace: Trace) -> list[tuple[Any, Any]]:
     """Replay a search trace on an aloy PriorityQueue."""
-    queue: PriorityQueue[int] = PriorityQueue()
+    queue: PriorityQueue[int, float] = PriorityQueue()
     popped = []
     for call in trace.calls:
         if call is None:

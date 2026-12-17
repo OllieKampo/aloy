@@ -5,12 +5,13 @@ from typing import TypeVar
 
 from aloy.structures import _core
 
-# Not `class PriorityQueue[T: Hashable]`: stubtest reports the __type_params__
-# such a class gets at runtime as missing from its stub.
+# Not `class PriorityQueue[T: Hashable, P: ...]`: stubtest reports the
+# __type_params__ such a class gets at runtime as missing from its stub.
 _T = TypeVar("_T", bound=Hashable)
+_P = TypeVar("_P", bound=int | float | tuple[int | float, ...])
 
 
-class PriorityQueue(_core.PriorityQueue[_T]):
+class PriorityQueue(_core.PriorityQueue[_T, _P]):
     """A priority queue whose items can change priority or leave while queued.
 
     Use it for a search frontier, a job or event queue, or a simulation: any
@@ -32,7 +33,7 @@ class PriorityQueue(_core.PriorityQueue[_T]):
 
     >>> graph = {"a": {"b": 4, "c": 1}, "b": {}, "c": {"b": 2}}
     >>> best = {"a": 0}
-    >>> frontier = PriorityQueue({"a": 0})
+    >>> frontier: PriorityQueue[str, int] = PriorityQueue({"a": 0})
     >>> while frontier:
     ...     node, cost = frontier.pop()
     ...     for neighbour, step in graph[node].items():
@@ -47,11 +48,17 @@ class PriorityQueue(_core.PriorityQueue[_T]):
     exactly, as Python compares them. ``bool`` and NumPy integers and floats
     count as ints and floats; other types, such as ``Decimal`` or NumPy's
     ``bool_``, are refused. A priority comes back as an int or a float,
-    whichever it went in as, and a tuple as a plain tuple. Type checkers see
-    it as ``int | float | tuple``, so narrow it before doing arithmetic, as
-    with ``cast(float, cost)``. Tuples compare
+    whichever it went in as, and a tuple as a plain tuple. Tuples compare
     element by element, as Python compares them, but a queue holds numbers or
     tuples, not both at once.
+
+    Type checkers take two parameters, the items' type and the priorities':
+    ``PriorityQueue[str, float]`` pops ``tuple[str, float]``, so a popped
+    priority needs no narrowing before arithmetic. The priority type is
+    ``int``, ``float``, or a tuple of them, such as ``tuple[float, int]``.
+    Both are inferred from the items a queue starts with, so annotate a queue
+    that starts empty, or that starts with ints and will take floats:
+    ``frontier: PriorityQueue[str, float] = PriorityQueue({"a": 0})``.
 
     Equal priorities pop first in, first out; ``ties="lifo"`` pops the most
     recent first. Pushing a queued item with the priority it already has

@@ -564,8 +564,9 @@ def test_a_cycle_through_a_queue_is_collected() -> None:
 
 
 def test_it_can_be_parametrised_for_type_checkers() -> None:
-    alias = PriorityQueue[str]
+    alias = PriorityQueue[str, float]
     assert alias.__origin__ is PriorityQueue
+    assert alias.__args__ == (str, float)
     assert alias().__class__ is PriorityQueue
 
 
