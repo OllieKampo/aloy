@@ -261,7 +261,7 @@ impl<C: Ord + Copy, V> IntervalTree<C, V> {
     pub fn iter(&self) -> Iter<'_, C, V> {
         let mut iter = Iter {
             tree: self,
-            stack: Vec::new(),
+            stack: self.stack(),
         };
         iter.push_left(self.root);
         iter
@@ -271,7 +271,7 @@ impl<C: Ord + Copy, V> IntervalTree<C, V> {
     pub fn exactly(&self, span: Span<C>) -> impl Iterator<Item = Entry<'_, C, V>> {
         let mut iter = Iter {
             tree: self,
-            stack: Vec::new(),
+            stack: self.stack(),
         };
         // The path to the first entry on the range or after it. Popping then
         // walks forward in order from there.
@@ -346,6 +346,13 @@ impl<C: Ord + Copy, V> IntervalTree<C, V> {
     fn order(&self, a: usize, b: usize) -> Ordering {
         let (a, b) = (&self.nodes[a], &self.nodes[b]);
         a.span.order(b.span).then(a.seq.cmp(&b.seq))
+    }
+
+    /// An empty stack for a walk down the tree. A walk's stack never holds
+    /// more nodes than the tree is tall, so one allocation serves it, where
+    /// growing from empty would take several on every query.
+    fn stack(&self) -> Vec<usize> {
+        Vec::with_capacity(self.height(self.root).into())
     }
 
     fn height(&self, at: usize) -> u8 {
@@ -525,7 +532,7 @@ impl<'a, C: Ord + Copy, V> Overlapping<'a, C, V> {
     fn new(tree: &'a IntervalTree<C, V>, after: C, before: C, inclusive: bool) -> Self {
         let mut overlapping = Self {
             tree,
-            stack: Vec::new(),
+            stack: tree.stack(),
             after,
             before,
             inclusive,
