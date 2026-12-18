@@ -1,0 +1,53 @@
+# Plan: `feat/interval-tree`
+
+**Status:** Draft
+
+**Goal:** aloy-structures 0.1, G3
+
+## Objective
+
+Add `IntervalTree`, ranges with values that answer what overlaps a range
+or covers a point, as [designed](../../../docs/structures.md#intervaltree).
+Its core is a balanced tree whose nodes record the largest end beneath
+them.
+
+## Scope
+
+- **In:** the type through every layer; the details the design leaves
+  open (mixed coordinates, tie order, equality, `remove` on a miss, bulk
+  forms), written into `docs/structures.md`; intervaltree and ncls in the
+  `bench` group.
+- **Out:** datetime coordinates, closed ranges, merging or splitting
+  entries.
+
+## Acceptance criteria
+
+1. Admission: calendars, rate bands and text annotations use it; the
+   standard library has none, and intervaltree is pure Python; criterion 2
+   justifies Rust; it has no dependency.
+2. At 1,000 and 100,000 entries, booking, band-lookup and annotation
+   workloads of single calls run at least 2x faster than intervaltree.
+   ncls and the bulk forms are reported.
+3. Every call in the design behaves as written, and matches a pure-Python
+   model under hypothesis and proptest.
+4. It pickles, copies, compares, and its `repr` rebuilds it.
+5. On 3.14t and 3.15t, threads sharing one lose no entry and `add_if_free`
+   never admits a clash. A value whose `__eq__` uses the same tree gets an
+   error, not a deadlock.
+6. Each error's message is tested.
+
+## Commit points
+
+- [ ] `docs(structures): settle the interval tree details`
+- [ ] `refactor(structures): share number conversion between bindings`
+- [ ] `feat(structures): add the interval tree core`
+- [ ] `feat(structures): bind the interval tree privately`
+- [ ] `test(structures): benchmark the interval tree against its rivals`
+- [ ] `feat(structures): add IntervalTree`
+- [ ] `test(structures): add a first-use task for the interval tree`
+
+If the benchmark misses criterion 2, stop and tell the developer.
+
+## Next step
+
+Write the agreed details into `docs/structures.md`.
