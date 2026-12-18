@@ -22,6 +22,7 @@ Data structures the Python standard library lacks, with Rust cores.
 - You need a sorted list, dict or set: use `sortedcontainers`.
 - You need a cache: use cachebox. A two-way map: use `bidict`.
 - You already hold the numbers in an array: use NumPy or pandas.
+- Your ranges never overlap and you only look up points: use `bisect`.
 
 ## Install
 
@@ -49,11 +50,10 @@ bookings.gaps(480, 1080)  # [(480, 540), (630, 780), (840, 1080)]
 
 ## Speed
 
-Each type races its rivals on realistic workloads, on Python 3.12
-([figures](benches/README.md)). `PriorityQueue` is 1.8x to 19x faster than
-the `heapq` idiom, rheaps, pqdict and heapdict. `DisjointSet` is 1.6x to
-6.9x faster than SciPy's and the dict version people write by hand.
-`IntervalTree` is 11x to 87x faster than intervaltree.
+Each type races its rivals on Python 3.12 ([figures](benches/README.md)).
+`PriorityQueue` is 1.8x to 19x faster than the `heapq` idiom, rheaps,
+pqdict and heapdict; `DisjointSet` 1.6x to 6.9x faster than SciPy's and a
+hand-written version; `IntervalTree` 10x to 91x faster than intervaltree.
 
 [Why it is designed this way](../../docs/structures.md), with worked
 examples for each type. Every public name is listed in [`API.txt`](API.txt).

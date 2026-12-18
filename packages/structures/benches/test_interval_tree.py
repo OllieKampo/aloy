@@ -19,7 +19,9 @@ user write it, with the work inlined rather than behind helper functions.
   screens asked again.
 
 The gate is twice the speed of intervaltree, the general-purpose rival,
-written in pure Python. aloy's bulk calls are reported whatever they show.
+written in pure Python. aloy's bulk calls are reported whatever they show,
+and so is the standard library's bisect idiom, a sorted list of starts,
+where ranges never overlap: in booking and bands, but not annotations.
 ncls is not raced: it cannot change once built, its author recommends
 ruranges in its place, and neither had a Windows wheel when checked on
 2026-12-18.
@@ -200,6 +202,35 @@ def booking_intervaltree(work: Workload) -> tuple[list[str], list[list[tuple]]]:
     return accepted, free
 
 
+def booking_bisect(work: Workload) -> tuple[list[str], list[list[tuple]]]:
+    # Bookings never overlap, so sorted by start they are sorted by end too.
+    booked: list[tuple[int, int]] = []
+    starts: list[int] = []
+    accepted = []
+    for start, end, value in work.entries:
+        index = bisect.bisect_left(starts, start)
+        if (not index or booked[index - 1][1] <= start) and (
+            index == len(booked) or booked[index][0] >= end
+        ):
+            booked.insert(index, (start, end))
+            starts.insert(index, start)
+            accepted.append(value)
+    free = []
+    for start, end in work.queries:
+        gaps, edge = [], start
+        index = max(bisect.bisect_right(starts, start) - 1, 0)
+        while index < len(booked) and booked[index][0] < end:
+            slot_start, slot_end = booked[index]
+            if slot_start > edge:
+                gaps.append((edge, slot_start))
+            edge = max(edge, slot_end)
+            index += 1
+        if edge < end:
+            gaps.append((edge, end))
+        free.append(gaps)
+    return accepted, free
+
+
 # bands: the band each number falls in.
 
 
@@ -213,6 +244,18 @@ def bands_aloy(work: Workload) -> list[str]:
 def bands_aloy_bulk(work: Workload) -> list[str]:
     table = IntervalTree(work.entries)
     return [found[0][2] for found in table.at_many(work.queries)]
+
+
+def bands_bisect(work: Workload) -> list[str]:
+    # The bands leave no gaps, so the last band starting at or before a
+    # number holds it.
+    starts: list[int] = []
+    names: list[str] = []
+    for start, _, value in work.entries:
+        index = bisect.bisect_left(starts, start)
+        starts.insert(index, start)
+        names.insert(index, value)
+    return [names[bisect.bisect_right(starts, point) - 1] for point in work.queries]
 
 
 def bands_intervaltree(work: Workload) -> list[str]:
@@ -273,11 +316,13 @@ REPLAYS: dict[str, dict[str, Callable[[Workload], Any]]] = {
     "booking": {
         "aloy": booking_aloy,
         "intervaltree": booking_intervaltree,
+        "bisect": booking_bisect,
     },
     "bands": {
         "aloy": bands_aloy,
         "aloy, bulk": bands_aloy_bulk,
         "intervaltree": bands_intervaltree,
+        "bisect": bands_bisect,
     },
     "annotations": {
         "aloy": annotations_aloy,
@@ -286,7 +331,7 @@ REPLAYS: dict[str, dict[str, Callable[[Workload], Any]]] = {
     },
 }
 WORKLOADS = {"booking": booking, "bands": bands, "annotations": annotations}
-RIVALS = ["aloy", "aloy, bulk", "intervaltree"]
+RIVALS = ["aloy", "aloy, bulk", "intervaltree", "bisect"]
 
 
 def normalised(workload: str, answer: Any) -> Any:
@@ -302,6 +347,8 @@ def normalised(workload: str, answer: Any) -> Any:
 @pytest.mark.parametrize("rival", RIVALS)
 def test_replay(benchmark: Any, rival: str, workload: str, size: int) -> None:
     replay = REPLAYS[workload].get(rival)
+    if replay is None and rival == "bisect":
+        pytest.skip(f"{workload} has ranges that overlap, which bisect cannot search")
     if replay is None:
         pytest.skip(f"{workload} needs each call's answer, so it has no bulk form")
     if rival == "intervaltree":

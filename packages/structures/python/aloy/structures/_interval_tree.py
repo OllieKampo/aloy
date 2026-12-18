@@ -20,7 +20,8 @@ class IntervalTree(_core.IntervalTree[_C, _V]):
     overlap and the question is which of them touch a range or a point.
     Ranges are half-open, as slices are: ``add(540, 630, value)`` covers 540
     up to but not including 630, so a booking that ends at 630 does not
-    clash with one that starts there.
+    clash with one that starts there. For ranges that never overlap and are
+    only looked up by point, ``bisect`` on a sorted list of starts is faster.
 
     >>> bookings = IntervalTree()
     >>> bookings.add(540, 630, "planning")  # minutes since midnight

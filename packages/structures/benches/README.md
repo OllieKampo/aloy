@@ -61,21 +61,31 @@ read one screen at a time before and after a tenth of them are removed
 ([`test_interval_tree.py`](test_interval_tree.py)). intervaltree has no
 call for free slots, so its booking replay sorts and walks the day's
 bookings, and its `overlaps(begin, end)` reads every boundary in the tree,
-so the replay asks the faster `overlap` instead. Medians on Python
-3.12.13, Windows 10 and an AMD Ryzen 5 3500X, 20 rounds at 1,000 entries
-and 3 at 100,000.
+so the replay asks the faster `overlap` instead. The `bisect` idiom keeps
+a list of starts sorted, which serves only ranges that never overlap, so
+annotations have none. Medians on Python 3.12.13, Windows 10 and an AMD
+Ryzen 5 3500X, 20 rounds at 1,000 entries and 3 at 100,000.
 
-| Workload | aloy | intervaltree | aloy's bulk calls |
-| --- | ---: | ---: | ---: |
-| Booking, 1,000 entries | 0.52 ms | 38x | none |
-| Booking, 100,000 entries | 141 ms | 27x | none |
-| Bands, 1,000 entries | 2.1 ms | 11x | 1.2x |
-| Bands, 100,000 entries | 386 ms | 11x | 1.4x |
-| Annotations, 1,000 entries | 0.72 ms | 87x | 0.98x |
-| Annotations, 100,000 entries | 149 ms | 79x | 1.3x |
+| Workload | aloy | intervaltree | `bisect` idiom | aloy's bulk calls |
+| --- | ---: | ---: | ---: | ---: |
+| Booking, 1,000 entries | 0.54 ms | 40x | 1.6x | none |
+| Booking, 100,000 entries | 150 ms | 31x | 6.1x | none |
+| Bands, 1,000 entries | 2.2 ms | 12x | 0.44x | 1.2x |
+| Bands, 100,000 entries | 530 ms | 10x | 0.53x | 1.2x |
+| Annotations, 1,000 entries | 0.77 ms | 91x | none | 0.95x |
+| Annotations, 100,000 entries | 173 ms | 81x | none | 1.4x |
+
+Absolute times varied by up to a fifth between runs on this machine, and
+the multiples by up to 15%.
 
 intervaltree's range queries search once for every boundary inside the
 range, which is why screens of 2,000 characters show the widest margin.
+
+For bands that leave no gaps and never overlap, the `bisect` idiom takes
+about half aloy's time: one `bisect_right` and an index answer a lookup,
+where `at` builds a list and a tuple. Booking is where a sorted list pays:
+each accepted booking is a list insert, which costs time in proportion to
+the bookings already made.
 
 The last column loads the tree in its constructor and asks with `at_many`
 and `overlapping_many`, removing with `remove_many`; booking needs each
