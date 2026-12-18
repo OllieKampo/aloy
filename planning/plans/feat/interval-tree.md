@@ -40,7 +40,7 @@ on a balanced tree whose nodes record the largest end below.
 
 - [x] `docs(structures): settle the interval tree details`
 - [x] `refactor(structures): share number conversion between bindings`
-- [ ] `feat(structures): add the interval tree core`
+- [x] `feat(structures): add the interval tree core`
 - [ ] `feat(structures): bind the interval tree privately`
 - [ ] `test(structures): benchmark the interval tree against its rivals`
 - [ ] `feat(structures): add IntervalTree`
@@ -50,4 +50,4 @@ If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Write the tree core in `core/src/interval_tree.rs`.
+Bind the tree privately in `src/interval_tree.rs`.
