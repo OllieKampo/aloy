@@ -51,3 +51,40 @@ from the dict, are 1.9x to 2.0x faster. Its bulk calls lose their lead
 there because the 73,803 pairs they collect set off the garbage collector,
 which then scans every object the process holds. With the collector off
 they take 0.8x the time of single calls.
+
+## IntervalTree
+
+Room bookings, each taken only if it clashes with nothing, then the free
+slots in a day; contiguous bands, such as tax bands, and which band holds
+each of four numbers per band; and notes over a text, most a word long,
+read one screen at a time before and after a tenth of them are removed
+([`test_interval_tree.py`](test_interval_tree.py)). intervaltree has no
+call for free slots, so its booking replay sorts and walks the day's
+bookings, and its `overlaps(begin, end)` reads every boundary in the tree,
+so the replay asks the faster `overlap` instead. Medians on Python
+3.12.13, Windows 10 and an AMD Ryzen 5 3500X, 20 rounds at 1,000 entries
+and 3 at 100,000.
+
+| Workload | aloy | intervaltree | aloy's bulk calls |
+| --- | ---: | ---: | ---: |
+| Booking, 1,000 entries | 0.52 ms | 38x | none |
+| Booking, 100,000 entries | 141 ms | 27x | none |
+| Bands, 1,000 entries | 2.1 ms | 11x | 1.2x |
+| Bands, 100,000 entries | 386 ms | 11x | 1.4x |
+| Annotations, 1,000 entries | 0.72 ms | 87x | 0.98x |
+| Annotations, 100,000 entries | 149 ms | 79x | 1.3x |
+
+intervaltree's range queries search once for every boundary inside the
+range, which is why screens of 2,000 characters show the widest margin.
+
+The last column loads the tree in its constructor and asks with `at_many`
+and `overlapping_many`, removing with `remove_many`; booking needs each
+call's answer, so it has no bulk form. The bulk calls save little: a call
+into Rust costs under 0.1 µs, against 0.5 µs to 1 µs for a lookup and the
+tuple it returns. They lose at 100,000 entries because they make every
+result before returning any, where a loop makes, uses and frees each in
+turn, and they stay slower with the garbage collector off.
+
+ncls is not raced: it cannot change once built, its author recommends
+ruranges in its place, and neither had a Windows wheel when checked on
+18 December 2026.

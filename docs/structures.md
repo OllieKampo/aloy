@@ -242,7 +242,7 @@ The worst case of a query comes from matches scattered among entries that do not
 - **Errors match the containers they resemble.** An entry that is not a `(start, end, value)` triple, or a coordinate that is not a number, raises `TypeError`. An empty or reversed range, `nan` and a `remove` that finds nothing raise `ValueError`. `in` raises nothing: anything that is not a stored entry is simply not in the tree. A value whose `__eq__` uses the same tree raises `RuntimeError` rather than waiting forever for a lock its own call holds.
 - **Every call is atomic,** on free-threaded builds too.
 
-The gap this fills is a fast, mutable, general-purpose structure with no NumPy requirement. [intervaltree](https://pypi.org/project/intervaltree/) is the general-purpose rival and the baseline for the twofold gate; it is pure Python, and its latest release was 3.2.1 when checked on 2026-12-18. The fast options are specialised: [ncls](https://pypi.org/project/ncls/) is a C implementation built for genomics and NumPy arrays, with wheels up to CPython 3.12 when checked on 2026-12-18, and the comparison with it is reported whatever it shows.
+The gap this fills is a fast, mutable, general-purpose structure with no NumPy requirement. [intervaltree](https://pypi.org/project/intervaltree/) is the general-purpose rival and the baseline for the twofold gate; it is pure Python, and its latest release was 3.2.1 when checked on 2026-12-18. The fast option is specialised: [ncls](https://pypi.org/project/ncls/) is built in C for genomics and NumPy arrays and cannot change once built, and its author now recommends [ruranges](https://pypi.org/project/ruranges/) in its place. Neither had a Windows wheel when checked on 2026-12-18, so neither is raced.
 
 ## Trie
 

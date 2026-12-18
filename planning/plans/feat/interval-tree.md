@@ -11,8 +11,8 @@ on a balanced tree whose nodes record the largest end below.
 
 ## Scope
 
-- **In:** the type through every layer; intervaltree and ncls in the
-  `bench` group; these details, in `docs/structures.md`: ints and floats
+- **In:** the type through every layer; intervaltree in the `bench`
+  group; these details, in `docs/structures.md`: ints and floats
   mix and compare exactly, as priorities do; ties order by end, then
   insertion; equal trees list the same entries in order;
   `remove` takes the earliest match, or raises `ValueError`;
@@ -27,7 +27,7 @@ on a balanced tree whose nodes record the largest end below.
    justifies Rust; no dependency.
 2. At 1,000 and 100,000 entries, booking, band-lookup and annotation
    single-call workloads run at least 2x faster than intervaltree.
-   ncls and the bulk forms are reported.
+   The bulk forms are reported.
 3. Every call behaves as designed and matches a pure-Python model under
    hypothesis and proptest.
 4. It pickles, copies, compares, and its `repr` rebuilds it.
@@ -43,7 +43,7 @@ on a balanced tree whose nodes record the largest end below.
 - [x] `feat(structures): add the interval tree core`
 - [x] `feat(structures): bind the interval tree privately`
 - [x] `perf(structures): allocate interval tree stacks once`
-- [ ] `test(structures): benchmark the interval tree against its rivals`
+- [x] `test(structures): benchmark the interval tree against its rivals`
 - [ ] `feat(structures): add IntervalTree`
 - [ ] `test(structures): add a first-use task for the interval tree`
 
@@ -51,4 +51,4 @@ If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Commit the benchmark.
+Make `IntervalTree` public, as `DisjointSet` is.
