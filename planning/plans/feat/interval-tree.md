@@ -1,6 +1,6 @@
 # Plan: `feat/interval-tree`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-18
 
 **Goal:** aloy-structures 0.1, G3
 
