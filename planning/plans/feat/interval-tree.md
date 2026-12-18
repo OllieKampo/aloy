@@ -45,10 +45,10 @@ on a balanced tree whose nodes record the largest end below.
 - [x] `perf(structures): allocate interval tree stacks once`
 - [x] `test(structures): benchmark the interval tree against its rivals`
 - [x] `feat(structures): add IntervalTree`
-- [ ] `test(structures): add a first-use task for the interval tree`
+- [x] `test(structures): add a first-use task for the interval tree`
 
 If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Add its first-use task to `tests/agent_tasks.md`.
+Finish the branch with the `finish-branch` skill.
