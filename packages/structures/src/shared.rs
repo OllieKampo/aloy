@@ -1,6 +1,6 @@
 //! What every binding in this crate needs: interning Python objects to
-//! dense ids, one lock per object that refuses re-entry, and messages that
-//! quote the offending value.
+//! dense ids, one lock per object that refuses re-entry, exact numbers, and
+//! messages that quote the offending value.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -9,10 +9,11 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
-use pyo3::exceptions::{PyRuntimeError, PyTypeError};
+use aloy_structures_core::number::{NotNan, Number};
+use pyo3::exceptions::{PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::sync::MutexExt;
-use pyo3::types::{PyInt, PyList, PyTuple};
+use pyo3::sync::{MutexExt, PyOnceLock};
+use pyo3::types::{PyFloat, PyInt, PyList, PyTuple, PyType};
 
 /// Ends a hash chain.
 const NONE: usize = usize::MAX;
@@ -242,6 +243,93 @@ pub(crate) fn describe(object: &Bound<'_, PyAny>) -> String {
         .map(|n| n.to_string())
         .unwrap_or_default();
     format!("{shown} ({kind})")
+}
+
+/// What a binding calls a number, for the messages that refuse one.
+pub(crate) struct NumberRole {
+    /// The noun, as in "a priority cannot be nan".
+    pub(crate) name: &'static str,
+    /// What to use in place of nan, as advice.
+    pub(crate) nan_fix: &'static str,
+}
+
+/// Converts an int or a float exactly, or gives `None` for any other type.
+/// `bool`, NumPy's numbers and anything with `__index__` count; `Fraction`
+/// and `Decimal` do not, because a float would round them silently.
+pub(crate) fn number_from(
+    object: &Bound<'_, PyAny>,
+    role: &NumberRole,
+) -> PyResult<Option<Number>> {
+    let py = object.py();
+    let nan = || {
+        PyValueError::new_err(format!(
+            "a {} cannot be nan, because nan is neither less than, equal to nor \
+             greater than any number; {}",
+            role.name, role.nan_fix
+        ))
+    };
+    let overflow = || {
+        PyOverflowError::new_err(format!(
+            "{} {} is outside the 64-bit range {} to {}; use a float, or a smaller int",
+            role.name,
+            describe(object),
+            i64::MIN,
+            i64::MAX
+        ))
+    };
+    if let Ok(float) = object.cast::<PyFloat>() {
+        return NotNan::new(float.value())
+            .map(|f| Some(Number::Float(f)))
+            .map_err(|_| nan());
+    }
+    if object.is_instance_of::<PyInt>() {
+        return object
+            .extract::<i64>()
+            .map(|i| Some(Number::Int(i)))
+            .map_err(|_| overflow());
+    }
+    // NumPy integers and anything else with __index__.
+    match object.extract::<i64>() {
+        Ok(int) => return Ok(Some(Number::Int(int))),
+        Err(error) if error.is_instance_of::<PyOverflowError>(py) => return Err(overflow()),
+        Err(error) if !error.is_instance_of::<PyTypeError>(py) => return Err(error),
+        Err(_) => {}
+    }
+    // NumPy floats of other widths. Fraction is exact and Decimal is not a
+    // Real, so neither converts silently to a float.
+    static REAL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    static RATIONAL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    let real = REAL.import(py, "numbers", "Real")?;
+    let rational = RATIONAL.import(py, "numbers", "Rational")?;
+    if object.is_instance(real)? && !object.is_instance(rational)? {
+        let value: f64 = object.extract()?;
+        return NotNan::new(value)
+            .map(|f| Some(Number::Float(f)))
+            .map_err(|_| nan());
+    }
+    Ok(None)
+}
+
+/// A number as the Python int or float it went in as.
+pub(crate) fn number_to_python(py: Python<'_>, number: Number) -> Py<PyAny> {
+    match number {
+        Number::Int(int) => int.into_pyobject(py).map(|i| i.into_any().unbind()),
+        Number::Float(float) => float.get().into_pyobject(py).map(|f| f.into_any().unbind()),
+    }
+    .unwrap_or_else(|never| match never {})
+}
+
+/// A number as Python source. `repr(math.inf)` is `inf`, which does not
+/// evaluate, so non-finite floats print as `float('inf')`.
+pub(crate) fn number_source(py: Python<'_>, number: Number) -> PyResult<String> {
+    Ok(match number {
+        Number::Int(int) => int.to_string(),
+        Number::Float(float) => match float.get() {
+            f64::INFINITY => String::from("float('inf')"),
+            f64::NEG_INFINITY => String::from("float('-inf')"),
+            value => PyFloat::new(py, value).repr()?.to_string(),
+        },
+    })
 }
 
 /// Hashes an item before the lock is taken.

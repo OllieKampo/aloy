@@ -39,7 +39,7 @@ on a balanced tree whose nodes record the largest end below.
 ## Commit points
 
 - [x] `docs(structures): settle the interval tree details`
-- [ ] `refactor(structures): share number conversion between bindings`
+- [x] `refactor(structures): share number conversion between bindings`
 - [ ] `feat(structures): add the interval tree core`
 - [ ] `feat(structures): bind the interval tree privately`
 - [ ] `test(structures): benchmark the interval tree against its rivals`
@@ -50,4 +50,4 @@ If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Move `Number` out of `priority.rs` and share its conversions.
+Write the tree core in `core/src/interval_tree.rs`.
