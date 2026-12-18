@@ -799,7 +799,7 @@ def remove_from(entries: list[tuple], start, end, value) -> bool:
 
 
 # Ints, floats equal to them, floats between them and infinities all mix,
-# and so do the ints either side of 2**53 and the float between them.
+# and so do 2**53, the float equal to it, and 2**53 + 1, which no float equals.
 coordinates = st.one_of(
     st.integers(-2, 8),
     st.integers(-2, 8).map(float),
@@ -822,10 +822,14 @@ operations = st.lists(
         st.tuples(st.just("remove_held"), st.integers(0, 1_000)),
         st.tuples(st.just("remove_many"), st.lists(st.integers(0, 1_000), max_size=3)),
         st.tuples(st.just("overlapping"), ranges),
+        st.tuples(st.just("overlapping_many"), st.lists(ranges, max_size=3)),
         st.tuples(st.just("at"), coordinates),
-        st.tuples(st.just("gaps"), ranges),
+        st.tuples(st.just("at_many"), st.lists(coordinates, max_size=3)),
+        st.tuples(st.just("overlaps"), ranges),
         st.tuples(st.just("overlaps_many"), st.lists(ranges, max_size=3)),
+        st.tuples(st.just("gaps"), ranges),
         st.tuples(st.just("contains"), ranges, values),
+        st.tuples(st.just("clear")),
     ),
     min_size=10,
     max_size=60,
@@ -877,16 +881,28 @@ def test_matches_a_plain_model(steps) -> None:
                         tree.remove_many(chosen)
         elif kind == "overlapping":
             assert tree.overlapping(*step[1]) == model.overlapping(*step[1])
+        elif kind == "overlapping_many":
+            expected = [model.overlapping(*span) for span in step[1]]
+            assert tree.overlapping_many(step[1]) == expected
         elif kind == "at":
             assert tree.at(step[1]) == model.at(step[1])
-        elif kind == "gaps":
-            assert tree.gaps(*step[1]) == model.gaps(*step[1])
+        elif kind == "at_many":
+            assert tree.at_many(step[1]) == [model.at(point) for point in step[1]]
+        elif kind == "overlaps":
+            assert tree.overlaps(*step[1]) == bool(model.overlapping(*step[1]))
         elif kind == "overlaps_many":
             expected = [bool(model.overlapping(*span)) for span in step[1]]
             assert tree.overlaps_many(step[1]) == expected
+        elif kind == "gaps":
+            assert tree.gaps(*step[1]) == model.gaps(*step[1])
+        elif kind == "clear":
+            tree.clear()
+            model.entries.clear()
         elif kind == "contains":
             (start, end), value = step[1], step[2]
             expected = any(e == (start, end, value) for e in model.entries)
             assert ((start, end, value) in tree) == expected
         assert len(tree) == len(model.entries)
         assert list(tree) == model.sorted()
+    # Loading the entries in order rebuilds a tree equal to this one.
+    assert IntervalTree(model.sorted()) == tree
