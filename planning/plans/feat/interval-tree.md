@@ -6,34 +6,34 @@
 
 ## Objective
 
-Add `IntervalTree`, ranges with values that answer what overlaps a range
-or covers a point, as [designed](../../../docs/structures.md#intervaltree).
-Its core is a balanced tree whose nodes record the largest end beneath
-them.
+Add `IntervalTree`, as [designed](../../../docs/structures.md#intervaltree),
+on a balanced tree whose nodes record the largest end beneath them.
 
 ## Scope
 
-- **In:** the type through every layer; the details the design leaves
-  open (mixed coordinates, tie order, equality, `remove` on a miss, bulk
-  forms), written into `docs/structures.md`; intervaltree and ncls in the
-  `bench` group.
+- **In:** the type through every layer; intervaltree and ncls in the
+  `bench` group; these details, in `docs/structures.md`: ints and floats
+  mix and compare exactly, as priorities do; ties order by end, then
+  insertion; equal trees list the same entries in order;
+  `remove` takes the earliest match, or raises `ValueError`;
+  `at_many`, `overlaps_many` and `remove_many` join the bulk forms.
 - **Out:** datetime coordinates, closed ranges, merging or splitting
   entries.
 
 ## Acceptance criteria
 
 1. Admission: calendars, rate bands and text annotations use it; the
-   standard library has none, and intervaltree is pure Python; criterion 2
-   justifies Rust; it has no dependency.
+   standard library has none and intervaltree is pure Python; criterion 2
+   justifies Rust; no dependency.
 2. At 1,000 and 100,000 entries, booking, band-lookup and annotation
-   workloads of single calls run at least 2x faster than intervaltree.
+   single-call workloads run at least 2x faster than intervaltree.
    ncls and the bulk forms are reported.
-3. Every call in the design behaves as written, and matches a pure-Python
-   model under hypothesis and proptest.
+3. Every call behaves as designed and matches a pure-Python model under
+   hypothesis and proptest.
 4. It pickles, copies, compares, and its `repr` rebuilds it.
 5. On 3.14t and 3.15t, threads sharing one lose no entry and `add_if_free`
-   never admits a clash. A value whose `__eq__` uses the same tree gets an
-   error, not a deadlock.
+   never admits a clash. A value whose `__eq__` uses the tree raises, not
+   deadlocks.
 6. Each error's message is tested.
 
 ## Commit points
