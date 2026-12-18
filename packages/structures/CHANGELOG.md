@@ -7,5 +7,6 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 
 ### Added
 
+- `IntervalTree`, ranges each with a value, that answers what overlaps a range or covers a point.
 - `DisjointSet`, groups that merge, with a fast answer to whether two items share a group.
 - `PriorityQueue`, a priority queue whose items can change priority or leave while queued.
