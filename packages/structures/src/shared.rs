@@ -19,7 +19,7 @@ use pyo3::types::{PyFloat, PyInt, PyList, PyTuple, PyType};
 const NONE: usize = usize::MAX;
 
 /// Longest `repr` quoted in an error message.
-const REPR_LIMIT: usize = 80;
+pub(crate) const REPR_LIMIT: usize = 80;
 
 /// Pure-Rust work on fewer items than this keeps the interpreter. Detaching
 /// and attaching again can cost more than the work, and as much as a switch

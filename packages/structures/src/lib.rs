@@ -7,6 +7,7 @@
 use pyo3::prelude::*;
 
 mod disjoint_set;
+mod interval_tree;
 mod priority_queue;
 mod shared;
 
@@ -16,6 +17,7 @@ fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add("__core_version__", aloy_structures_core::VERSION)?;
     module.add_class::<disjoint_set::DisjointSet>()?;
+    module.add_class::<interval_tree::IntervalTree>()?;
     module.add_class::<priority_queue::PriorityQueue>()?;
     Ok(())
 }
