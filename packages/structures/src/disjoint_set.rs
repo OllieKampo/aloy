@@ -14,7 +14,9 @@ use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyGenericAlias, PyList, PySet, PyString, PyTuple, PyType};
 
-use crate::shared::{self, DETACH_AT, Guarded, Interner, describe, hash_item, pair_of};
+use crate::shared::{
+    self, DETACH_AT, Guarded, Interner, describe, hash_item, is_sequence, one_pair, pair_of,
+};
 
 struct State {
     set: core::DisjointSet,
@@ -128,25 +130,30 @@ impl<'py> Load<'py> {
 }
 
 /// Reads an iterable of pairs for `call`, whose one-pair form is `single`.
+/// `takes` names everything `call` accepts, for the message that refuses
+/// something else.
 fn pairs_into<'py>(
     load: &mut Load<'py>,
     pairs: &Bound<'py, PyAny>,
     call: &str,
     single: &str,
+    takes: &str,
 ) -> PyResult<()> {
     let iterator = pairs.try_iter().map_err(|_| {
         PyTypeError::new_err(format!(
-            "{call} takes an iterable of (a, b) pairs, but got {}; for one pair, \
-             call {single}(a, b)",
+            "{call} takes {takes}, but got {}; for one pair, call {single}(a, b)",
             describe(pairs)
         ))
     })?;
     for (index, element) in iterator.enumerate() {
         let element = element?;
         let (a, b) = pair_of(&element).ok_or_else(|| {
+            let fix = match one_pair(pairs, index, |b| !is_sequence(b)) {
+                Some((a, b)) => format!("for one pair, call {single}({a}, {b})"),
+                None => String::from("make each pair a tuple, or a list of two"),
+            };
             PyTypeError::new_err(format!(
-                "{call} takes (a, b) pairs, but element {index} is {}; make each pair \
-                 a tuple, or a list of two",
+                "{call} takes (a, b) pairs, but element {index} is {}; {fix}",
                 describe(&element)
             ))
         })?;
@@ -356,7 +363,13 @@ impl DisjointSet {
             return Ok(Load::from_snapshot(py, other.get().snapshot(py)?));
         }
         let mut load = Load::default();
-        pairs_into(&mut load, pairs, "merge_many", "merge")?;
+        pairs_into(
+            &mut load,
+            pairs,
+            "merge_many",
+            "merge",
+            "an iterable of (a, b) pairs, or another DisjointSet",
+        )?;
         Ok(load)
     }
 }
@@ -470,7 +483,13 @@ impl DisjointSet {
         pairs: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
         let mut load = Load::default();
-        pairs_into(&mut load, pairs, "connected_many", "connected")?;
+        pairs_into(
+            &mut load,
+            pairs,
+            "connected_many",
+            "connected",
+            "an iterable of (a, b) pairs",
+        )?;
         let large = load.items.len() >= DETACH_AT;
         let answers = self.state.with(py, |state| {
             let mut ids = Vec::with_capacity(load.items.len());

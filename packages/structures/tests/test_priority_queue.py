@@ -357,6 +357,42 @@ def test_bad_arguments_are_refused() -> None:
         PriorityQueue(5)  # type: ignore[arg-type]
 
 
+def test_one_pair_passed_alone_is_shown_how_to_pass_it() -> None:
+    expected = (
+        r"element 0 is 'email' \(str\); for one pair, wrap it in a list, "
+        r"as \[\('email', 2\)\]"
+    )
+    with pytest.raises(TypeError, match=expected):
+        PriorityQueue(("email", 2))  # type: ignore[arg-type]
+    queue = PriorityQueue()
+    with pytest.raises(TypeError, match=expected):
+        queue.push_many(["email", 2])  # type: ignore[arg-type]
+    with pytest.raises(
+        TypeError, match=r"wrap it in a list, as \[\('job', \(1, 2\)\)\]"
+    ):
+        queue.push_many(("job", (1, 2)))  # type: ignore[arg-type]
+    assert len(queue) == 0
+
+
+def test_two_pairs_are_not_mistaken_for_one() -> None:
+    queue = PriorityQueue()
+    usual = r"; make each pair a tuple, or a list of two$"
+    # Refused at the second element, or at a first that is a malformed
+    # pair, or with a second half that is no priority.
+    with pytest.raises(TypeError, match=r"element 1 is 5 \(int\)" + usual):
+        queue.push_many([("a", 1), 5])  # type: ignore[list-item]
+    with pytest.raises(
+        TypeError, match=r"element 0 is \('a', 1, 'x'\) \(tuple\)" + usual
+    ):
+        queue.push_many([("a", 1, "x"), ("b", 2)])  # type: ignore[list-item]
+    with pytest.raises(TypeError, match=r"element 0 is 5 \(int\)" + usual):
+        queue.push_many([5, ("a", 1)])  # type: ignore[list-item]
+    # A half too long to quote whole gets the usual fix too.
+    with pytest.raises(TypeError, match=usual):
+        queue.push_many(("x" * 100, 2))  # type: ignore[arg-type]
+    assert len(queue) == 0
+
+
 def test_arguments_take_what_the_standard_library_takes() -> None:
     assert repr(PriorityQueue(reverse=1)) == "PriorityQueue(reverse=True)"
     queue = PriorityQueue({"a": 1, "b": 2})

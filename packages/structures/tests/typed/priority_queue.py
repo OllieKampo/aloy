@@ -51,6 +51,30 @@ def a_queue_of_pairs_is_copied_not_read_as_pairs() -> None:
     assert_type(PriorityQueue(edges), PriorityQueue[tuple[str, int], float])
 
 
+def an_int_queue_is_a_source_of_float_pairs(
+    ints: PriorityQueue[str, int], floats: PriorityQueue[str, float]
+) -> None:
+    floats.push_many(ints)
+    grown: PriorityQueue[str, float] = PriorityQueue(ints)
+    assert_type(grown, PriorityQueue[str, float])
+    assert_type(PriorityQueue(ints), PriorityQueue[str, int])
+
+
+def a_queue_source_must_fit(
+    ints: PriorityQueue[str, int],
+    floats: PriorityQueue[str, float],
+    tuples: PriorityQueue[str, tuple[int, int]],
+) -> None:
+    ints.push_many(floats)  # type: ignore[arg-type]
+    floats.push_many(tuples)  # type: ignore[arg-type]
+
+
+def a_float_queue_is_not_a_source_of_int_pairs(
+    floats: PriorityQueue[str, float],
+) -> PriorityQueue[str, int]:
+    return PriorityQueue(floats)  # type: ignore[arg-type]
+
+
 def mismatches_are_refused(ints: PriorityQueue[str, int]) -> None:
     ints.push("a", 1.5)  # type: ignore[arg-type]
     ints.push(1, 1)  # type: ignore[arg-type]

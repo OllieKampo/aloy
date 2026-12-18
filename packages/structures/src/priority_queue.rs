@@ -15,7 +15,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyFloat, PyGenericAlias, PyInt, PyList, PyString, PyTuple, PyType};
 
-use crate::shared::{self, DETACH_AT, Guarded, Interner, describe, hash_item, pair_of};
+use crate::shared::{self, DETACH_AT, Guarded, Interner, describe, hash_item, one_pair, pair_of};
 
 struct State {
     queue: core::PriorityQueue,
@@ -232,10 +232,16 @@ fn pairs_from<'py>(items: &Bound<'py, PyAny>) -> PyResult<Vec<Pair<'py>>> {
         items.clone()
     };
     let not_pairs = |index: usize, element: &Bound<'py, PyAny>| {
+        let fix = match one_pair(items, index, |b| priority_from(b).is_ok()) {
+            Some((item, priority)) => {
+                format!("for one pair, wrap it in a list, as [({item}, {priority})]")
+            }
+            None => String::from("make each pair a tuple, or a list of two"),
+        };
         PyTypeError::new_err(format!(
             "items must be a mapping of items to priorities, an iterable of \
              (item, priority) pairs, or another PriorityQueue, but element {index} \
-             is {}; make each pair a tuple, or a list of two",
+             is {}; {fix}",
             describe(element)
         ))
     };
