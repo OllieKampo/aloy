@@ -532,6 +532,32 @@ def test_a_removed_value_may_use_the_tree_as_it_goes() -> None:
     assert seen == [1, 0, 0]
 
 
+def test_remove_many_releases_values_in_the_order_given() -> None:
+    released: list[str] = []
+
+    class Named:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __init__(self, name: str, stored: bool) -> None:
+            self.name, self.stored = name, stored
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Named) and other.name == self.name
+
+        def __del__(self) -> None:
+            if self.stored:
+                released.append(self.name)
+
+    names = [f"v{n}" for n in range(30)]
+    tree = IntervalTree([(n, n + 1, Named(name, True)) for n, name in enumerate(names)])
+    # A different order from the tree's, which a set's order would not keep.
+    wanted = names[::7] + names[3::7] + names[1::7]
+    tree.remove_many(
+        [(names.index(n), names.index(n) + 1, Named(n, False)) for n in wanted]
+    )
+    assert released == wanted
+
+
 # Protocols.
 
 

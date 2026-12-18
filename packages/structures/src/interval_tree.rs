@@ -526,11 +526,15 @@ impl IntervalTree {
         let given = entries_from(py, entries, Bulk::RemoveMany)?;
         self.state.with(py, |state| {
             // Find every entry before removing any, so a miss changes nothing.
+            // The set only answers whether an entry is taken: removing in the
+            // order given releases the values as repeated remove calls would.
             let mut taken = HashSet::with_capacity(given.len());
+            let mut order = Vec::with_capacity(given.len());
             for (index, entry) in given.iter().enumerate() {
                 match find_entry(&state.tree, py, entry.span, &entry.value, &taken)? {
                     Some(id) => {
                         taken.insert(id);
+                        order.push(id);
                     }
                     None => {
                         return Err(Failure::MissingOne {
@@ -540,7 +544,7 @@ impl IntervalTree {
                     }
                 }
             }
-            for id in taken {
+            for id in order {
                 let removed = state.tree.remove(id);
                 state.garbage.push(removed);
             }
