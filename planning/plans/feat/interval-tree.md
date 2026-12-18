@@ -7,7 +7,7 @@
 ## Objective
 
 Add `IntervalTree`, as [designed](../../../docs/structures.md#intervaltree),
-on a balanced tree whose nodes record the largest end beneath them.
+on a balanced tree whose nodes record the largest end below.
 
 ## Scope
 
@@ -38,7 +38,7 @@ on a balanced tree whose nodes record the largest end beneath them.
 
 ## Commit points
 
-- [ ] `docs(structures): settle the interval tree details`
+- [x] `docs(structures): settle the interval tree details`
 - [ ] `refactor(structures): share number conversion between bindings`
 - [ ] `feat(structures): add the interval tree core`
 - [ ] `feat(structures): bind the interval tree privately`
@@ -50,4 +50,4 @@ If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Write the agreed details into `docs/structures.md`.
+Move `Number` out of `priority.rs` and share its conversions.
