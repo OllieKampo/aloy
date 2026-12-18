@@ -36,7 +36,7 @@ from typing import Any
 
 import pytest
 
-from aloy.structures._core import IntervalTree
+from aloy.structures import IntervalTree
 
 SIZES = [1_000, 100_000]
 

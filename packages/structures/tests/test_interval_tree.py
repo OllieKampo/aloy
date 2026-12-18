@@ -16,7 +16,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aloy.structures._core import IntervalTree
+from aloy.structures import IntervalTree
 
 # The design's examples.
 
@@ -599,6 +599,13 @@ def test_it_pickles_under_every_protocol(protocol: int) -> None:
     restored = pickle.loads(pickle.dumps(tree, protocol))
     assert restored == tree
     assert list(restored) == list(tree)
+
+
+def test_a_pickle_names_the_public_class_not_the_compiled_one() -> None:
+    data = pickle.dumps(IntervalTree([(0, 1, "a")]), protocol=2)
+    assert b"aloy.structures" in data
+    assert b"_core" not in data
+    assert IntervalTree.__module__ == "aloy.structures"
 
 
 def test_copies_keep_the_order_of_equal_ranges() -> None:

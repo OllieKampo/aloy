@@ -44,11 +44,11 @@ on a balanced tree whose nodes record the largest end below.
 - [x] `feat(structures): bind the interval tree privately`
 - [x] `perf(structures): allocate interval tree stacks once`
 - [x] `test(structures): benchmark the interval tree against its rivals`
-- [ ] `feat(structures): add IntervalTree`
+- [x] `feat(structures): add IntervalTree`
 - [ ] `test(structures): add a first-use task for the interval tree`
 
 If the benchmark misses criterion 2, stop and tell the developer.
 
 ## Next step
 
-Make `IntervalTree` public, as `DisjointSet` is.
+Add its first-use task to `tests/agent_tasks.md`.
