@@ -332,23 +332,32 @@ def test_ints_beyond_64_bits_are_refused(coordinate: object) -> None:
 
 def test_an_empty_range_is_refused_with_a_fix() -> None:
     tree = IntervalTree()
-    message = (
+    empty = (
         r"range \(5, 5\) is empty, because a range covers its start up to but not "
-        r"including its end; give an end above the start, or call at\(5\) to ask "
-        "about one point"
+        "including its end; give an end above the start"
     )
-    calls = [
+    # A single query may have meant one point; a write or a window cannot.
+    for query in [lambda: tree.overlapping(5, 5), lambda: tree.overlaps(5, 5)]:
+        with pytest.raises(
+            ValueError, match=empty + r", or call at\(5\) to ask about one point$"
+        ):
+            query()
+    for call in [
         lambda: tree.add(5, 5, "a"),
         lambda: tree.add_if_free(5, 5, "a"),
         lambda: tree.remove(5, 5, "a"),
-        lambda: tree.overlapping(5, 5),
-        lambda: tree.overlaps(5, 5),
         lambda: tree.gaps(5, 5),
-        lambda: tree.add_many([(5, 5, "a")]),
-        lambda: tree.overlapping_many([(5, 5)]),
-    ]
-    for call in calls:
-        with pytest.raises(ValueError, match=message):
+    ]:
+        with pytest.raises(ValueError, match=empty + "$"):
+            call()
+    for bulk, call in [
+        ("add_many", lambda: tree.add_many([(5, 5, "a")])),
+        ("overlapping_many", lambda: tree.overlapping_many([(0, 1), (5, 5)])),
+    ]:
+        index = 1 if bulk == "overlapping_many" else 0
+        with pytest.raises(
+            ValueError, match=f"^in element {index} of {bulk}, {empty}$"
+        ):
             call()
 
 
@@ -361,6 +370,37 @@ def test_a_reversed_range_is_refused_with_a_fix() -> None:
         IntervalTree().add(630, 540, "planning")
     with pytest.raises(ValueError, match="is reversed"):
         IntervalTree().overlaps_many([(1, 2), (4, 3)])
+
+
+def test_bulk_calls_name_the_element_they_refuse() -> None:
+    tree = IntervalTree()
+    with pytest.raises(
+        TypeError,
+        match=r"^in element 2 of add_many, a coordinate must be an int or a float, "
+        r"but got 'x' \(str\)",
+    ):
+        tree.add_many([(0, 1, "a"), (1, 2, "b"), (2, "x", "c")])
+    with pytest.raises(
+        OverflowError, match=r"^in element 0 of IntervalTree, coordinate"
+    ):
+        IntervalTree([(0, 2**70, "a")])
+    with pytest.raises(
+        ValueError, match=r"^in element 0 of remove_many, range \(5, 5\)"
+    ):
+        tree.remove_many([(5, 5, "a")])
+    with pytest.raises(
+        ValueError, match=r"^in element 1 of overlaps_many, range \(4, 3\) is reversed"
+    ):
+        tree.overlaps_many([(1, 2), (4, 3)])
+    with pytest.raises(
+        ValueError, match=r"^in element 1 of at_many, a coordinate cannot"
+    ):
+        tree.at_many([1, math.nan])
+    with pytest.raises(
+        ValueError, match=r"^in element 0 of the pickled state, range \(1, 0\)"
+    ):
+        tree.__setstate__([(1, 0, "a")])
+    assert len(tree) == 0
 
 
 def test_removing_a_missing_entry_raises_value_error_with_a_fix() -> None:
@@ -425,8 +465,20 @@ def test_bad_arguments_are_refused_with_a_fix() -> None:
         r"point, call at\(5\)",
     ):
         tree.at_many(5)
+    with pytest.raises(
+        TypeError,
+        match=r"at_many takes an iterable of points, but got None \(NoneType\); pass "
+        r"a list of points, such as \[600, 660\]$",
+    ):
+        tree.at_many(None)
     with pytest.raises(TypeError, match="a coordinate must be an int or a float"):
         tree.at_many(["a"])
+    with pytest.raises(
+        TypeError,
+        match=r"at_many takes points, but element 0 is \(1, 2\) \(tuple\); a point "
+        "is one number, and overlapping_many asks about ranges",
+    ):
+        tree.at_many([(1, 2)])
     with pytest.raises(TypeError, match="pickled state is an iterable"):
         tree.__setstate__(5)
     assert len(tree) == 0

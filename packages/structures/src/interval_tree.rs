@@ -119,16 +119,24 @@ fn held_coordinate(object: &Bound<'_, PyAny>) -> PyResult<Option<Number>> {
     }
 }
 
-/// Reads a range, refusing an empty or reversed one.
-fn span_from(start: &Bound<'_, PyAny>, end: &Bound<'_, PyAny>) -> PyResult<Span<Number>> {
+/// Reads a range, refusing an empty or reversed one. `point_call` is the
+/// call that asks about one point, offered when an empty range was most
+/// likely meant as one: a query's, but not a write's, which no point serves.
+fn span_from(
+    start: &Bound<'_, PyAny>,
+    end: &Bound<'_, PyAny>,
+    point_call: Option<&str>,
+) -> PyResult<Span<Number>> {
     let (low, high) = (coordinate_from(start)?, coordinate_from(end)?);
     Span::new(low, high).map_err(|_| {
         let (start, end) = (repr_of(start), repr_of(end));
         PyValueError::new_err(if low == high {
+            let or_point = point_call.map_or_else(String::new, |call| {
+                format!(", or call {call}({start}) to ask about one point")
+            });
             format!(
                 "range ({start}, {end}) is empty, because a range covers its start up to but \
-                 not including its end; give an end above the start, or call at({start}) to \
-                 ask about one point"
+                 not including its end; give an end above the start{or_point}"
             )
         } else {
             format!(
@@ -137,6 +145,13 @@ fn span_from(start: &Bound<'_, PyAny>, end: &Bound<'_, PyAny>) -> PyResult<Span<
             )
         })
     })
+}
+
+/// The same error, naming the element of a bulk call it is about, which a
+/// long batch would otherwise leave the caller to search for.
+fn in_element(py: Python<'_>, error: PyErr, call: &str, index: usize) -> PyErr {
+    let message = format!("in element {index} of {call}, {}", error.value(py));
+    PyErr::from_type(error.get_type(py), message)
 }
 
 /// An entry: a tuple, or a list of three, which is what JSON gives.
@@ -178,6 +193,15 @@ enum Bulk {
 }
 
 impl Bulk {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Construct => "IntervalTree",
+            Self::AddMany => "add_many",
+            Self::RemoveMany => "remove_many",
+            Self::State => "the pickled state",
+        }
+    }
+
     fn takes(self) -> &'static str {
         match self {
             Self::Construct => "IntervalTree takes",
@@ -263,7 +287,8 @@ fn entries_from<'py>(
             )));
         };
         given.push(Given {
-            span: span_from(&start, &end)?,
+            span: span_from(&start, &end, None)
+                .map_err(|error| in_element(py, error, bulk.name(), index))?,
             value,
             element: Some(element),
         });
@@ -280,6 +305,7 @@ fn ranges_from(ranges: &Bound<'_, PyAny>, call: &str, single: &str) -> PyResult<
             describe(ranges)
         ))
     })?;
+    let py = ranges.py();
     let mut spans = Vec::new();
     for (index, element) in iterator.enumerate() {
         let element = element?;
@@ -294,7 +320,9 @@ fn ranges_from(ranges: &Bound<'_, PyAny>, call: &str, single: &str) -> PyResult<
                 describe(&element)
             ))
         })?;
-        spans.push(span_from(&start, &end)?);
+        spans.push(
+            span_from(&start, &end, None).map_err(|error| in_element(py, error, call, index))?,
+        );
     }
     Ok(spans)
 }
@@ -302,14 +330,31 @@ fn ranges_from(ranges: &Bound<'_, PyAny>, call: &str, single: &str) -> PyResult<
 /// Reads `at_many`'s points.
 fn points_from(points: &Bound<'_, PyAny>) -> PyResult<Vec<Number>> {
     let iterator = points.try_iter().map_err(|_| {
+        // Only a number was most likely meant as one point.
+        let fix = if matches!(held_coordinate(points), Ok(Some(_))) {
+            format!("for one point, call at({})", repr_of(points))
+        } else {
+            String::from("pass a list of points, such as [600, 660]")
+        };
         PyTypeError::new_err(format!(
-            "at_many takes an iterable of points, but got {}; for one point, call at({})",
-            describe(points),
-            repr_of(points)
+            "at_many takes an iterable of points, but got {}; {fix}",
+            describe(points)
         ))
     })?;
+    let py = points.py();
     iterator
-        .map(|point| coordinate_from(&point?))
+        .enumerate()
+        .map(|(index, point)| {
+            let point = point?;
+            if pair_of(&point).is_some() {
+                return Err(PyTypeError::new_err(format!(
+                    "at_many takes points, but element {index} is {}; a point is one number, \
+                     and overlapping_many asks about ranges",
+                    describe(&point)
+                )));
+            }
+            coordinate_from(&point).map_err(|error| in_element(py, error, "at_many", index))
+        })
         .collect::<PyResult<_>>()
 }
 
@@ -454,7 +499,7 @@ impl IntervalTree {
         end: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
-        let span = span_from(start, end)?;
+        let span = span_from(start, end, None)?;
         let value = value.clone().unbind();
         self.state.with(py, |state| {
             state.tree.insert(span, value);
@@ -473,7 +518,7 @@ impl IntervalTree {
         end: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
-        let span = span_from(start, end)?;
+        let span = span_from(start, end, None)?;
         self.state.with(py, |state| {
             if state.tree.overlaps(span) {
                 return Ok(false);
@@ -502,7 +547,7 @@ impl IntervalTree {
         end: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
-        let span = span_from(start, end)?;
+        let span = span_from(start, end, None)?;
         self.state.with(py, |state| {
             let id =
                 find_entry(&state.tree, py, span, value, &HashSet::new())?.ok_or_else(|| {
@@ -563,7 +608,7 @@ impl IntervalTree {
         start: &Bound<'py, PyAny>,
         end: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
-        let span = span_from(start, end)?;
+        let span = span_from(start, end, Some("at"))?;
         let found = self.state.with(py, |state| {
             Ok(owned(py, borrowed(state.tree.overlapping(span))))
         })?;
@@ -635,7 +680,7 @@ impl IntervalTree {
         start: &Bound<'_, PyAny>,
         end: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
-        let span = span_from(start, end)?;
+        let span = span_from(start, end, Some("at"))?;
         self.state.with(py, |state| Ok(state.tree.overlaps(span)))
     }
 
@@ -662,7 +707,7 @@ impl IntervalTree {
         start: &Bound<'py, PyAny>,
         end: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
-        let window = span_from(start, end)?;
+        let window = span_from(start, end, None)?;
         let gaps = self.state.with(py, |state| Ok(state.tree.gaps(window)))?;
         PyList::new(
             py,
