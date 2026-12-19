@@ -41,9 +41,9 @@ tests are written, and work stops below 2x.
 
 - [x] `feat(structures): add a radix trie to the core crate`
 - [x] `feat(structures): add Trie`
-- [ ] `test(structures): race Trie against pygtrie, datrie and the bisect idiom`
+- [x] `test(structures): race Trie against pygtrie, datrie and the bisect idiom`
 - [ ] `test(structures): add a first-use task for prefix lookups`
 
 ## Next step
 
-Run `just bench structures` and record the Trie table.
+Add the first-use task, then finish the branch.

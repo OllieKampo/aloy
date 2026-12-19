@@ -308,6 +308,8 @@ Three candidates are left for later: keys split on a separator, so that `/api/us
 
 `Trie` is the second most likely type to be cut, because compiled tries exist. [pygtrie](https://github.com/efiop/pygtrie) is pure Python and is the baseline for the twofold gate. [marisa-trie](https://github.com/BoboTiG/marisa-trie) is static and suits a fixed word list held in very little memory. [datrie](https://pypi.python.org/pypi/datrie/0.2) can be updated but needs its alphabet stated up front. A sorted list with `bisect` also finds everything under a prefix quickly. This one adds a mutable structure with all five queries, any Unicode key, any value, ordered results and safety on free-threaded builds. The comparisons with datrie and the `bisect` idiom are reported whatever they show, and the type is cut if it misses its gate.
 
+It clears the gate: in autocomplete, routing and word splitting, at 1,000 and 100,000 keys, it is 3.9x to 17x faster than pygtrie and 1.2x to 8.3x faster than datrie, which publishes no wheels and is raced only where it builds. A sorted list with `bisect` keeps pace at autocomplete. For the longest match among 100,000 codes of up to seven digits, a dict asked about each length of the number takes 0.62x the trie's time, though among 1,000 codes it takes twice the trie's; the docstring says so.
+
 ## RunningStats
 
 `RunningStats` summarises a stream of numbers as they arrive, without keeping more of the stream than the summary needs. It spots outliers, smooths a noisy signal, and reports the trend of a sensor.
