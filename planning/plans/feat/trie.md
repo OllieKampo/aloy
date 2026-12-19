@@ -40,10 +40,10 @@ tests are written, and work stops below 2x.
 ## Commit points
 
 - [x] `feat(structures): add a radix trie to the core crate`
-- [ ] `feat(structures): add Trie`
+- [x] `feat(structures): add Trie`
 - [ ] `test(structures): race Trie against pygtrie, datrie and the bisect idiom`
 - [ ] `test(structures): add a first-use task for prefix lookups`
 
 ## Next step
 
-Write the binding and Python class, then time them against pygtrie.
+Run `just bench structures` and record the Trie table.

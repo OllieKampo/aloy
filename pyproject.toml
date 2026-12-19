@@ -17,12 +17,15 @@ members = ["packages/*"]
 test = ["pytest>=8.1", "hypothesis>=6", "pytest-benchmark>=5"]
 lint = ["ruff>=0.8", "mypy>=1.13"]
 # The rivals the benchmarks race, installed by `just bench` only. rheaps has
-# wheels up to CPython 3.14, and fastdisjointset up to 3.13.
+# wheels up to CPython 3.14, and fastdisjointset up to 3.13. datrie has no
+# wheels, and building it needs a C compiler, which Windows lacks by default.
 bench = [
+    "datrie>=0.8.3; sys_platform != 'win32'",
     "fastdisjointset>=1.0.4; python_version < '3.14'",
     "heapdict>=1.0",
     "intervaltree>=3.2",
     "pqdict>=1.5",
+    "pygtrie>=2.5",
     "rheaps>=0.16; python_version < '3.15'",
     "scipy>=1.15",
 ]

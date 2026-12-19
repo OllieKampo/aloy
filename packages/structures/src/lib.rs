@@ -10,6 +10,7 @@ mod disjoint_set;
 mod interval_tree;
 mod priority_queue;
 mod shared;
+mod trie;
 
 /// The private extension module behind `aloy.structures`.
 #[pymodule(name = "_core")]
@@ -19,5 +20,6 @@ fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<disjoint_set::DisjointSet>()?;
     module.add_class::<interval_tree::IntervalTree>()?;
     module.add_class::<priority_queue::PriorityQueue>()?;
+    module.add_class::<trie::Trie>()?;
     Ok(())
 }

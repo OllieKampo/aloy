@@ -27,6 +27,9 @@ const NIL: usize = usize::MAX;
 /// leaves of long keys, cost one more read.
 const INLINE: usize = 22;
 
+/// The most children a step down scans in turn. Beyond it, it searches.
+const SCAN: usize = 16;
+
 /// The bytes on an edge.
 #[derive(Clone, Debug)]
 enum Label {
@@ -98,8 +101,15 @@ impl<V> Node<V> {
     }
 
     fn child(&self, byte: u8) -> Option<usize> {
-        let index = self.search(byte).ok()?;
-        Some(self.children[index].1 as usize)
+        // Most nodes have a few children, where a scan beats the
+        // unpredictable branches of a binary search; the root of a trie of
+        // text can have hundreds.
+        let index = if self.children.len() <= SCAN {
+            self.children.iter().position(|&(first, _)| first == byte)
+        } else {
+            self.search(byte).ok()
+        };
+        index.map(|index| self.children[index].1 as usize)
     }
 
     fn children(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
@@ -139,7 +149,8 @@ impl<V> Node<V> {
 /// | `len` | O(1) |
 /// | `iter`, `values`, `values_unordered`, `clear` | O(n) |
 ///
-/// A step down finds the child by binary search among at most 256.
+/// A step down scans a node's children, or searches them when there are
+/// more than 16, out of at most 256.
 ///
 /// # Panics
 ///
@@ -674,6 +685,34 @@ mod tests {
             check(&trie, &model);
         }
         assert_eq!(trie.nodes[ROOT].children.len(), 0);
+    }
+
+    #[test]
+    fn a_node_with_many_children_finds_each() {
+        // Past SCAN children a step down searches, so fill the root with
+        // every byte, in an order that is neither sorted nor reversed.
+        let mut trie = Trie::new();
+        let mut model = BTreeMap::new();
+        for step in 0..=255_u8 {
+            let byte = step.wrapping_mul(167);
+            trie.insert([byte], u32::from(byte));
+            trie.insert([byte, byte], u32::from(byte) + 256);
+            model.insert(vec![byte], u32::from(byte));
+            model.insert(vec![byte, byte], u32::from(byte) + 256);
+        }
+        check(&trie, &model);
+        for byte in 0..=255_u8 {
+            assert_eq!(trie.get([byte]), Some(&u32::from(byte)));
+            assert_eq!(
+                trie.longest_prefix([byte, byte, 0]),
+                Some((2, &(u32::from(byte) + 256)))
+            );
+            assert_eq!(trie.count_prefix([byte]), 2);
+        }
+        for byte in (0..=255_u8).step_by(3) {
+            assert_eq!(trie.remove([byte]), model.remove(&vec![byte]));
+        }
+        check(&trie, &model);
     }
 
     #[test]
