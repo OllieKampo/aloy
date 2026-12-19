@@ -324,6 +324,15 @@ def test_a_bulk_query_given_one_str_is_shown_the_single_call(
         ),
     ):
         getattr(trie, call)("pol")
+    with pytest.raises(
+        TypeError,
+        match=(
+            rf"{call} takes an iterable of texts, but got the bytes b'pol' \(bytes\), "
+            r"which it would read one int at a time; "
+            rf"for one text, call {single}\(b'pol'\.decode\(\)\)"
+        ),
+    ):
+        getattr(trie, call)(b"pol")
     with pytest.raises(TypeError, match=rf"{call} takes an iterable of str, but got 5"):
         getattr(trie, call)(5)
     with pytest.raises(TypeError, match=rf"in element 1 of {call}, {call} takes a str"):
@@ -335,6 +344,14 @@ def test_fromkeys_given_one_str_is_shown_how_to_pass_it() -> None:
         TypeError, match=r"for one key, call Trie\.fromkeys\(\['abc'\]\)"
     ):
         Trie.fromkeys("abc")
+    with pytest.raises(
+        TypeError,
+        match=(
+            r"got the bytes b'ab' \(bytes\), .*; "
+            r"for one key, call Trie\.fromkeys\(\[b'ab'\.decode\(\)\]\)"
+        ),
+    ):
+        Trie.fromkeys(b"ab")
 
 
 def test_bulk_writes_name_what_they_refuse_and_change_nothing() -> None:
@@ -349,15 +366,20 @@ def test_bulk_writes_name_what_they_refuse_and_change_nothing() -> None:
     ):
         trie.update([("x", 1), (2, 2)])
     with pytest.raises(
-        TypeError, match=r"a Trie key must be a str, but got 2 \(int\).* in update"
+        TypeError, match=r"in update, a Trie key must be a str, but got 2 \(int\)"
     ):
         trie.update({"x": 1, 2: 2})
     with pytest.raises(
         TypeError, match=r"update takes a mapping or an iterable .* got 5 \(int\)"
     ):
         trie.update(5)  # type: ignore[call-overload]
-    with pytest.raises(TypeError, match=r"got the str 'ab' \(str\); for one key, set"):
+    with pytest.raises(
+        TypeError,
+        match=r"got the str 'ab' \(str\), .*; for one key, set trie\['ab'\] = value",
+    ):
         trie.update("ab")  # type: ignore[call-overload]
+    with pytest.raises(TypeError, match=r"got the bytes b'ab' \(bytes\), .* one int"):
+        trie.update(b"ab")  # type: ignore[call-overload]
     with pytest.raises(
         TypeError, match=r"Trie takes \(key, value\) pairs, but element 0"
     ):
@@ -371,6 +393,23 @@ def test_one_pair_passed_alone_is_shown_how_to_set_it() -> None:
         match=r"element 0 is 'plan' \(str\); for one key, set trie\['plan'\] = 1",
     ):
         Trie().update(("plan", 1))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("items", [[1, 2], (None, 1), (b"plan", 1)])
+def test_a_pair_whose_key_is_not_a_str_is_not_shown_as_one_to_set(
+    items: object,
+) -> None:
+    with pytest.raises(TypeError, match=r"make each pair a tuple") as error:
+        Trie(items)  # type: ignore[call-overload]
+    assert "trie[" not in str(error.value)
+
+
+def test_a_limit_too_large_for_a_machine_word_returns_everything() -> None:
+    trie = Trie(a=1, ab=2)
+    assert trie.with_prefix("a", limit=10**30) == [("a", 1), ("ab", 2)]
+    assert trie.with_prefix_many(["a"], limit=10**30) == [[("a", 1), ("ab", 2)]]
+    with pytest.raises(ValueError, match=r"limit must be 0 or more, but got -1000"):
+        trie.with_prefix("a", limit=-(10**30))
 
 
 @pytest.mark.parametrize(

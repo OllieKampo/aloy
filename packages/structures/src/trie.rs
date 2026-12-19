@@ -17,7 +17,7 @@ use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyGenericAlias, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyBytes, PyDict, PyGenericAlias, PyInt, PyList, PyString, PyTuple, PyType};
 use pyo3::{Borrowed, intern};
 
 use crate::shared::{self, DETACH_AT, Guarded, describe, one_pair, pair_of, repr_of};
@@ -176,6 +176,30 @@ fn text_from<'a, 'py>(
     })
 }
 
+/// Refuses a lone str or bytes where an iterable is wanted. Each is
+/// iterable, of characters or of ints, so it would pass silently or fail on
+/// its first element with a message about that element alone. `takes`
+/// opens the message, and `one` gives the fix for a single item from the
+/// expression that makes it a str.
+fn refuse_lone_text(
+    object: &Bound<'_, PyAny>,
+    takes: &str,
+    one: impl FnOnce(&str) -> String,
+) -> PyResult<()> {
+    let (kind, unit, text) = if object.is_instance_of::<PyString>() {
+        ("str", "character", repr_of(object))
+    } else if object.is_instance_of::<PyBytes>() {
+        ("bytes", "int", format!("{}.decode()", repr_of(object)))
+    } else {
+        return Ok(());
+    };
+    Err(PyTypeError::new_err(format!(
+        "{takes}, but got the {kind} {}, which it would read one {unit} at a time; {}",
+        describe(object),
+        one(&text)
+    )))
+}
+
 /// The same error, naming the element of a bulk call it is about, which a
 /// long batch would otherwise leave the caller to search for.
 fn in_element(py: Python<'_>, error: PyErr, call: &str, index: usize) -> PyErr {
@@ -191,16 +215,11 @@ fn texts_from<'py>(
     single: &str,
     what: &str,
 ) -> PyResult<Vec<Bound<'py, PyString>>> {
-    if texts.is_instance_of::<PyString>() {
-        // A str is an iterable of strs, so it would pass silently, one
-        // character at a time.
-        return Err(PyTypeError::new_err(format!(
-            "{call} takes an iterable of texts, but got the str {}, which it would read one \
-             character at a time; for one text, call {single}({})",
-            describe(texts),
-            repr_of(texts)
-        )));
-    }
+    refuse_lone_text(
+        texts,
+        &format!("{call} takes an iterable of texts"),
+        |text| format!("for one text, call {single}({text})"),
+    )?;
     let iterator = texts.try_iter().map_err(|_| {
         PyTypeError::new_err(format!(
             "{call} takes an iterable of str, but got {}; pass a list of str, such as \
@@ -274,7 +293,7 @@ fn pairs_from<'py>(
     let refuse_key = |key: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyString>> {
         key_from(key)
             .cloned()
-            .map_err(|error| PyTypeError::new_err(format!("{} in {name}", error.value(py))))
+            .map_err(|error| PyTypeError::new_err(format!("in {name}, {}", error.value(py))))
     };
     if let Ok(dict) = items.cast::<PyDict>()
         && items.is_exact_instance_of::<PyDict>()
@@ -295,14 +314,14 @@ fn pairs_from<'py>(
         }
         return Ok(pairs);
     }
-    if items.is_instance_of::<PyString>() {
-        return Err(PyTypeError::new_err(format!(
-            "{} a mapping or an iterable of (key, value) pairs, but got the str {}; for one \
-             key, set trie[key] = value",
-            bulk.takes(),
-            describe(items)
-        )));
-    }
+    refuse_lone_text(
+        items,
+        &format!(
+            "{} a mapping or an iterable of (key, value) pairs",
+            bulk.takes()
+        ),
+        |key| format!("for one key, set trie[{key}] = value"),
+    )?;
     let iterator = items.try_iter().map_err(|_| {
         PyTypeError::new_err(format!(
             "{} a mapping or an iterable of (key, value) pairs, but got {}; pass a dict, or a \
@@ -315,7 +334,9 @@ fn pairs_from<'py>(
     for (index, element) in iterator.enumerate() {
         let element = element?;
         let Some((key, value)) = pair_of(&element) else {
-            let fix = match one_pair(items, index, |_| true) {
+            // Setting a first half that is not a str would fail in turn.
+            let keyed = pair_of(items).is_some_and(|(key, _)| key.is_instance_of::<PyString>());
+            let fix = match one_pair(items, index, |_| keyed) {
                 Some((key, value)) => format!("for one key, set trie[{key}] = {value}"),
                 None => String::from("make each pair a tuple, or a list of two"),
             };
@@ -348,19 +369,29 @@ fn limit_from(limit: Option<&Bound<'_, PyAny>>, call: &str) -> PyResult<usize> {
     let Some(limit) = limit else {
         return Ok(usize::MAX);
     };
-    let count: isize = limit.extract().map_err(|_| {
-        PyTypeError::new_err(format!(
+    let negative = |shown: &str| {
+        PyValueError::new_err(format!(
+            "{call}'s limit must be 0 or more, but got {shown}; pass the number of results \
+             wanted, or None for all of them"
+        ))
+    };
+    match limit.extract::<isize>() {
+        Ok(count) => usize::try_from(count).map_err(|_| negative(&count.to_string())),
+        // An int too large for a machine word asks for more results than
+        // any trie holds, which is all of them.
+        Err(_) if limit.is_instance_of::<PyInt>() => {
+            if limit.gt(0)? {
+                Ok(usize::MAX)
+            } else {
+                Err(negative(&describe(limit)))
+            }
+        }
+        Err(_) => Err(PyTypeError::new_err(format!(
             "{call}'s limit must be an int or None, but got {}; pass the number of results \
              wanted, or None for all of them",
             describe(limit)
-        ))
-    })?;
-    usize::try_from(count).map_err(|_| {
-        PyValueError::new_err(format!(
-            "{call}'s limit must be 0 or more, but got {count}; pass the number of results \
-             wanted, or None for all of them"
-        ))
-    })
+        ))),
+    }
 }
 
 /// An argument that may be left out, told apart from one given as None,
@@ -511,14 +542,9 @@ impl Trie {
         value: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = cls.py();
-        if iterable.is_instance_of::<PyString>() {
-            return Err(PyTypeError::new_err(format!(
-                "fromkeys takes an iterable of keys, but got the str {}, which it would read one \
-                 character at a time; for one key, call Trie.fromkeys([{}])",
-                describe(iterable),
-                repr_of(iterable)
-            )));
-        }
+        refuse_lone_text(iterable, "fromkeys takes an iterable of keys", |key| {
+            format!("for one key, call Trie.fromkeys([{key}])")
+        })?;
         let iterator = iterable.try_iter().map_err(|_| {
             PyTypeError::new_err(format!(
                 "fromkeys takes an iterable of str, but got {}; pass a list of str, such as \
