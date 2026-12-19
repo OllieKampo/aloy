@@ -1,10 +1,11 @@
 [workspace]
 resolver = "3"
 # Each package is two crates: the pure-Rust core and the PyO3 binding.
-members = ["packages/*", "packages/*/core"]
+# crates/ holds Rust-only crates, such as `aloy`, which re-exports the cores.
+members = ["packages/*", "packages/*/core", "crates/*"]
 # `cargo test` runs the core crates only. A binding crate is a Python
 # extension module: it is built by maturin and tested through Python.
-default-members = ["packages/*/core"]
+default-members = ["packages/*/core", "crates/*"]
 
 [workspace.package]
 edition = "2024"
