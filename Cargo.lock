@@ -21,6 +21,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aloy"
+version = "0.0.1"
+
+[[package]]
 name = "aloy-concurrency"
 version = "0.1.0"
 dependencies = [
