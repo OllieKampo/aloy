@@ -18,9 +18,13 @@ from types import ModuleType
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Attributes every class has, which say nothing about its API.
+# Attributes every class has, or every abstract base class gives, which say
+# nothing about its API.
 NOISE = frozenset(
     {
+        "__abstractmethods__",
+        "__annotate__",
+        "__annotations__",
         "__dict__",
         "__doc__",
         "__firstlineno__",
@@ -68,6 +72,11 @@ def members(cls: type) -> dict[str, object]:
 
 def describe_class(qualified: str, cls: type) -> list[str]:
     lines = [f"class {qualified}{signature(cls)}"]
+    # What a class inherits from outside aloy, as a mapping's keys() and ==,
+    # is part of its API, though members() does not list it.
+    for base in cls.__bases__:
+        if not base.__module__.startswith("aloy.") and base is not object:
+            lines.append(f"    extends {base.__module__}.{base.__qualname__}")
     for name, member in sorted(members(cls).items()):
         if name in NOISE or (name.startswith("_") and not name.endswith("__")):
             continue

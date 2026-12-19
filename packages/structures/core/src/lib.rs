@@ -10,6 +10,7 @@ pub mod interval_tree;
 pub mod number;
 pub mod priority;
 pub mod priority_queue;
+pub mod trie;
 
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

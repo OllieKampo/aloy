@@ -98,3 +98,46 @@ turn, and they stay slower with the garbage collector off.
 ncls is not raced: it cannot change once built, its author recommends
 ruranges in its place, and neither had a Windows wheel when checked on
 18 December 2026.
+
+## Trie
+
+Words typed one character at a time, each keystroke showing the first ten
+words under what is typed, while one typed word in twenty is added and the
+oldest word removed; digit codes of two to seven digits, half extending
+another as area codes extend a country's, and the longest code that starts
+each of four twelve-digit numbers per code; and texts of two or three words
+run together, with the number of ways each splits into known words
+([`test_trie.py`](test_trie.py)). The idiom is the standard library's: a
+sorted list searched with `bisect` for autocomplete, and a dict or set
+asked about each length of a text for routing and splitting. datrie needs
+its alphabet up front, lower-case letters or digits here, and has no
+wheels, so it is raced only where it builds. Medians on Python 3.12.3,
+Linux and a 4-core Intel Xeon at 2.3 GHz, 20 rounds at 1,000 keys and 3 at
+100,000.
+
+| Workload | aloy | pygtrie | datrie | Idiom | aloy's bulk calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Autocomplete, 1,000 words | 1.5 ms | 17x | 4.2x | 1.05x | 1.0x |
+| Autocomplete, 100,000 words | 442 ms | 13x | 5.8x | 1.04x | 1.3x |
+| Routing, 1,000 codes | 0.81 ms | 12x | 2.8x | 2.0x | 1.2x |
+| Routing, 100,000 codes | 282 ms | 6.6x | 8.3x | 0.62x | 0.97x |
+| Splitting, 1,000 words | 4.4 ms | 3.9x | 1.2x | 2.9x | 1.1x |
+| Splitting, 100,000 words | 716 ms | 5.6x | 2.6x | 2.5x | 1.1x |
+
+An earlier run on the same machine gave multiples of pygtrie within a tenth
+of these.
+
+For routing among 100,000 codes, the dict idiom takes 0.62x aloy's time,
+where among 1,000 it takes twice aloy's. No code is longer than seven
+digits, so the idiom asks the dict at most six times per number. The trie
+visits a node for each digit it matches, and those visits cost more as the
+trie outgrows the processor's faster caches.
+
+A sorted list keeps pace at autocomplete because only one typed word in
+twenty changes it. Each change is a list insert or delete, which costs time
+in proportion to the list's length.
+
+The last column loads the trie in its constructor and asks with
+`with_prefix_many`, `longest_prefix_many` and `prefixes_of_many`. They
+save one call per question, but make every result before returning any,
+where a loop makes, uses and frees each in turn.

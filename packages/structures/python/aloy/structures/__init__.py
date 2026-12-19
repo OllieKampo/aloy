@@ -12,5 +12,6 @@ from aloy.structures._core import __version__
 from aloy.structures._disjoint_set import DisjointSet
 from aloy.structures._interval_tree import IntervalTree
 from aloy.structures._priority_queue import PriorityQueue
+from aloy.structures._trie import Trie
 
-__all__ = ["DisjointSet", "IntervalTree", "PriorityQueue", "__version__"]
+__all__ = ["DisjointSet", "IntervalTree", "PriorityQueue", "Trie", "__version__"]
