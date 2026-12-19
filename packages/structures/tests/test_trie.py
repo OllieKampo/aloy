@@ -513,8 +513,9 @@ def test_it_pickles_under_every_protocol(protocol: int) -> None:
     assert copied == trie and list(copied) == list(trie)
 
 
-def test_a_pickle_names_the_public_class_not_the_compiled_one() -> None:
-    data = pickle.dumps(Trie(a=1), protocol=0)
+@pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
+def test_a_pickle_names_the_public_class_not_the_compiled_one(protocol: int) -> None:
+    data = pickle.dumps(Trie(a=1), protocol=protocol)
     assert b"aloy.structures" in data and b"_core" not in data
 
 
