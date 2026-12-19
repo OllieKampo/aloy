@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-19 · A type that is a mapping keeps a dict's calls, with no `_many` forms; `update` and the constructor are its bulk load. Its own queries still get bulk forms.
+  Why: an agent holding a mapping reaches for the dict interface it knows, and the bulk forms pay where a call is asked in a long loop, which the type's own queries are.
+
 2026-12-17 · A change to a package's `API.txt` needs a changelog entry, unless it changes only classes the changelog lists under Unreleased, Added.
   Why: users meet an unreleased class first in its release, so its Added line covers every change to it until then, and an entry for one would tell them of a change to something they never had.
 
