@@ -131,9 +131,11 @@ For routing among 100,000 codes, the dict idiom takes 0.62x aloy's time,
 where among 1,000 it takes twice aloy's. No code is longer than seven
 digits, so the idiom asks the dict at most six times per number. The trie
 visits a node for each digit it matches, and those visits cost more as the
-trie outgrows the processor's faster caches. A sorted list keeps pace at autocomplete, since one
-typed word in twenty changes it; each change is a list insert or delete,
-which costs time in proportion to its length.
+trie outgrows the processor's faster caches.
+
+A sorted list keeps pace at autocomplete because only one typed word in
+twenty changes it. Each change is a list insert or delete, which costs time
+in proportion to the list's length.
 
 The last column loads the trie in its constructor and asks with
 `with_prefix_many`, `longest_prefix_many` and `prefixes_of_many`. They

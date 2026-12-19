@@ -15,12 +15,12 @@ Data structures the Python standard library lacks, with Rust cores.
 
 ## Not when
 
-- A `dict`, `list`, `deque` or `heapq` already does the job. They are
-  faster for plain containers of Python objects.
+- A `dict`, `list`, `deque` or `heapq` does the job: they are faster at it.
 - You need a sorted list, dict or set: use `sortedcontainers`.
 - You need a cache: use cachebox. A two-way map: use `bidict`.
 - You already hold the numbers in an array: use NumPy or pandas.
 - Your ranges never overlap and you only look up points: use `bisect`.
+- You want only the longest of many short keys: ask a `dict` at each length.
 
 ## Install
 
