@@ -17,7 +17,9 @@ use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyGenericAlias, PyInt, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{
+    PyBytes, PyDict, PyGenericAlias, PyInt, PyList, PyMapping, PyString, PyTuple, PyType,
+};
 use pyo3::{Borrowed, intern};
 
 use crate::shared::{self, DETACH_AT, Guarded, describe, one_pair, pair_of, repr_of};
@@ -249,6 +251,8 @@ fn all_bytes<'a>(texts: &'a [Bound<'_, PyString>]) -> PyResult<Vec<Cow<'a, [u8]>
 enum Bulk {
     Construct,
     Update,
+    Union,
+    Merge,
     State,
 }
 
@@ -257,6 +261,8 @@ impl Bulk {
         match self {
             Self::Construct => "Trie",
             Self::Update => "update",
+            Self::Union => "`|`",
+            Self::Merge => "`|=`",
             Self::State => "the pickled state",
         }
     }
@@ -265,6 +271,8 @@ impl Bulk {
         match self {
             Self::Construct => "Trie takes",
             Self::Update => "update takes",
+            Self::Union => "`|` takes",
+            Self::Merge => "`|=` takes",
             Self::State => "a Trie's pickled state is",
         }
     }
@@ -283,12 +291,7 @@ fn pairs_from<'py>(
 ) -> PyResult<Vec<Pair<'py>>> {
     let name = bulk.name();
     if let Ok(other) = items.cast::<Trie>() {
-        return Ok(other
-            .get()
-            .snapshot(py)?
-            .into_iter()
-            .map(|(key, value)| (key.into_bound(py), value.into_bound(py)))
-            .collect());
+        return other.get().pairs(py);
     }
     let refuse_key = |key: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyString>> {
         key_from(key)
@@ -489,6 +492,33 @@ impl Trie {
     fn snapshot(&self, py: Python<'_>) -> PyResult<Vec<Entry>> {
         self.state
             .with(py, |state| Ok(owned(py, state.trie.values().collect())))
+    }
+
+    /// The snapshot, ready to load into another trie.
+    fn pairs<'py>(&self, py: Python<'py>) -> PyResult<Vec<Pair<'py>>> {
+        Ok(self
+            .snapshot(py)?
+            .into_iter()
+            .map(|(key, value)| (key.into_bound(py), value.into_bound(py)))
+            .collect())
+    }
+
+    /// A new trie of `slf`'s class, a subclass included, loaded with
+    /// `pairs`.
+    fn made_like<'py>(
+        slf: &Bound<'py, Self>,
+        pairs: Vec<Pair<'py>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let made = slf.get_type().call0()?;
+        made.cast::<Self>()?.get().load(slf.py(), pairs)?;
+        Ok(made)
+    }
+
+    /// Whether `|` takes `other`: any mapping, as `dict | dict` takes only
+    /// dicts. Anything else is left to `other`, so that Python raises the
+    /// usual `TypeError` if it cannot either.
+    fn is_mapping(other: &Bound<'_, PyAny>) -> bool {
+        other.cast::<Self>().is_ok() || other.cast::<PyMapping>().is_ok()
     }
 
     /// Asks `query` about each text of a bulk call, without the
@@ -747,6 +777,56 @@ impl Trie {
         };
         pairs.extend(keyword_pairs(kwargs)?);
         self.load(py, pairs)
+    }
+
+    /// A shallow copy, of the same class: the keys and values are shared.
+    ///
+    /// Cost: O(m) per key of length m.
+    fn copy<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        Self::made_like(slf, slf.get().pairs(slf.py())?)
+    }
+
+    /// A new trie with the keys of both, where `other`'s values win, as in
+    /// `dict | dict`. It is of this trie's class, and `other` may be any
+    /// mapping.
+    ///
+    /// Cost: O(m) per key of length m, of either.
+    fn __or__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        if !Self::is_mapping(other) {
+            return Ok(py.NotImplemented().into_bound(py));
+        }
+        let mut pairs = slf.get().pairs(py)?;
+        pairs.extend(pairs_from(py, other, Bulk::Union)?);
+        Self::made_like(slf, pairs)
+    }
+
+    /// `other | trie` for a mapping that does not know how: a new trie of
+    /// this trie's class, whose values win, as `OrderedDict` does.
+    ///
+    /// Cost: O(m) per key of length m, of either.
+    fn __ror__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        if !Self::is_mapping(other) {
+            return Ok(py.NotImplemented().into_bound(py));
+        }
+        let mut pairs = pairs_from(py, other, Bulk::Union)?;
+        pairs.extend(slf.get().pairs(py)?);
+        Self::made_like(slf, pairs)
+    }
+
+    /// Set the keys of a mapping or of (key, value) pairs, as `update`
+    /// does. All or nothing.
+    ///
+    /// Cost: O(m) per key of length m.
+    fn __ior__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.load(py, pairs_from(py, other, Bulk::Merge)?)
     }
 
     /// Remove every key.

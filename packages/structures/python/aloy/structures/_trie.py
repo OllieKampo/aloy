@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import ItemsView, Iterable, Iterator, MutableMapping, ValuesView
-from typing import Any, ClassVar, TypeVar, cast, overload
+from collections.abc import (
+    ItemsView,
+    Iterable,
+    Iterator,
+    Mapping,
+    MutableMapping,
+    ValuesView,
+)
+from typing import Any, ClassVar, Self, TypeVar, cast, overload
 
 from aloy.structures import _core
 
@@ -94,6 +101,9 @@ class Trie(_core.Trie[_V], MutableMapping[str, _V]):
     - ``update(items, /, **kwargs)``: set many keys from a mapping, pairs or
       keywords, as ``dict.update`` does. Every key is checked before
       anything changes, so a failure changes nothing. O(m) per key.
+    - ``trie | other``, ``trie |= other``: merge in another mapping, whose
+      values win, as for a dict. ``|`` makes a new trie of the same class and
+      takes any mapping; ``|=`` also takes pairs. O(m) per key.
     - ``popitem()``: remove and return the last key in order, with its value.
       O(m). ``len(trie)``: O(1).
     - ``for key in trie``, ``keys()``, ``values()``, ``items()``: in key
@@ -117,7 +127,8 @@ class Trie(_core.Trie[_V], MutableMapping[str, _V]):
     A trie can be shared between threads, on free-threaded builds too:
     every call is atomic.
 
-    ``Trie(trie)`` copies a trie, as ``copy.copy(trie)`` does. A trie
+    ``trie.copy()`` and ``Trie(trie)`` copy a trie, as ``copy.copy(trie)``
+    does, sharing its values. A trie
     pickles, cannot be hashed because it changes, and its ``repr`` rebuilds
     it. Type checkers take the value type, ``Trie[int]``, inferred from the
     items a trie starts with.
@@ -149,6 +160,36 @@ class Trie(_core.Trie[_V], MutableMapping[str, _V]):
         # The compiled call builds cls, which its stub cannot say of a
         # generic class.
         return cast("Trie[Any]", super().fromkeys(iterable, value))
+
+    # The compiled calls build the trie's own class, which their stubs
+    # cannot say of a generic class whose value type changes.
+    @overload
+    def __or__(self, other: Mapping[str, _V], /) -> Self: ...
+    @overload
+    def __or__(self, other: Mapping[str, _T], /) -> Trie[_V | _T]: ...
+    def __or__(self, other: Mapping[str, Any], /) -> Trie[Any]:
+        """Return a new trie with the keys of both, where the right's values win.
+
+        >>> Trie(a=1, b=2) | {"b": 3, "c": 4}
+        Trie({'a': 1, 'b': 3, 'c': 4})
+
+        Cost: O(m) per key of length m, of either.
+        """
+        return cast("Trie[Any]", super().__or__(other))
+
+    @overload
+    def __ror__(self, other: Mapping[str, _V], /) -> Self: ...
+    @overload
+    def __ror__(self, other: Mapping[str, _T], /) -> Trie[_V | _T]: ...
+    def __ror__(self, other: Mapping[str, Any], /) -> Trie[Any]:
+        """Return ``other | trie`` as a new trie, where the trie's values win.
+
+        >>> {"b": 3, "c": 4} | Trie(a=1, b=2)
+        Trie({'a': 1, 'b': 2, 'c': 4})
+
+        Cost: O(m) per key of length m, of either.
+        """
+        return cast("Trie[Any]", super().__ror__(other))
 
     def items(self) -> ItemsView[str, _V]:
         """Return the (key, value) pairs, in key order, as a set-like view.

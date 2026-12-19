@@ -6,6 +6,7 @@ import doctest
 import gc
 import pickle
 import threading
+import types
 import weakref
 from collections.abc import ItemsView, KeysView, Mapping, MutableMapping, ValuesView
 
@@ -51,10 +52,11 @@ def test_the_examples_in_the_methods_written_in_python_run() -> None:
     # Doctest looks for a method's examples only in the module that defines
     # it, and the class names the public module, so pytest misses these.
     finder, runner = doctest.DocTestFinder(), doctest.DocTestRunner()
-    for method in (Trie.fromkeys, Trie.items, Trie.values):
+    methods = (Trie.fromkeys, Trie.items, Trie.values, Trie.__or__, Trie.__ror__)
+    for method in methods:
         for test in finder.find(method, globs={"Trie": Trie}):
             runner.run(test)
-    assert runner.summarize(verbose=False) == (0, 3)
+    assert runner.summarize(verbose=False) == (0, 5)
 
 
 # Behaviour.
@@ -504,6 +506,9 @@ def test_a_subclass_prints_and_rebuilds_as_itself() -> None:
     assert type(pickle.loads(pickle.dumps(commands))) is Commands
     assert type(Commands.fromkeys(["a"])) is Commands
     assert type(copy.copy(commands)) is Commands
+    assert type(commands.copy()) is Commands
+    assert type(commands | {"a": 1}) is Commands
+    assert type({"a": 1} | commands) is Commands
 
 
 @pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
@@ -524,6 +529,73 @@ def test_a_copy_is_independent() -> None:
     copied = copy.copy(trie)
     copied["b"] = 2
     assert trie == {"a": 1} and copied == {"a": 1, "b": 2}
+
+
+def test_the_copy_method_is_an_independent_shallow_copy() -> None:
+    first = "".join(["ke", "y"])
+    trie = Trie({first: [1]})
+    copied = trie.copy()
+    assert next(iter(copied)) is first and copied["key"] is trie["key"]
+    copied["z"] = 2
+    assert trie == {"key": [1]} and copied == {"key": [1], "z": 2}
+
+
+def test_or_merges_as_a_dict_does_and_changes_neither_side() -> None:
+    trie = Trie(a=1, b=2)
+    other = {"b": 3, "c": 4}
+    assert trie | other == {"a": 1, "b": 3, "c": 4}
+    assert other | trie == {"a": 1, "b": 2, "c": 4}
+    assert type(other | trie) is Trie
+    assert trie | Trie(c=5) == {"a": 1, "b": 2, "c": 5}
+    assert trie | types.MappingProxyType({"c": 6}) == {"a": 1, "b": 2, "c": 6}
+    assert trie == {"a": 1, "b": 2} and other == {"b": 3, "c": 4}
+
+
+def test_or_keeps_the_left_sides_key_objects() -> None:
+    first, second = "".join(["ke", "y"]), "".join(["k", "ey"])
+    merged = Trie({first: 1}) | {second: 2}
+    assert next(iter(merged)) is first and merged[first] == 2
+    merged = {first: 1} | Trie({second: 2})
+    assert next(iter(merged)) is first and merged[first] == 2
+
+
+def test_or_takes_only_mappings_as_a_dict_does() -> None:
+    trie = Trie(a=1)
+    with pytest.raises(TypeError, match=r"unsupported operand type\(s\) for \|"):
+        trie | [("b", 2)]  # type: ignore[operator]
+    with pytest.raises(TypeError, match=r"unsupported operand type\(s\) for \|"):
+        [("b", 2)] | trie  # type: ignore[operator]
+    with pytest.raises(
+        TypeError, match=r"in `\|`, a Trie key must be a str, but got 1 \(int\)"
+    ):
+        trie | {1: 2}  # type: ignore[dict-item]
+    with pytest.raises(TypeError, match=r"in `\|`, a Trie key must be a str"):
+        {1: 2} | trie  # type: ignore[operator]
+    assert trie == {"a": 1}
+
+
+def test_or_equals_updates_in_place_from_a_mapping_or_pairs() -> None:
+    trie = Trie(a=1)
+    same = trie
+    trie |= {"b": 2}
+    trie |= [("c", 3)]
+    trie |= Trie(d=4)
+    assert trie is same and trie == {"a": 1, "b": 2, "c": 3, "d": 4}
+
+
+def test_or_equals_names_itself_in_what_it_refuses_and_changes_nothing() -> None:
+    trie = Trie(a=1)
+    with pytest.raises(
+        TypeError, match=r"in element 1 of `\|=`, a Trie key must be a str"
+    ):
+        trie |= [("x", 1), (2, 2)]  # type: ignore[list-item]
+    with pytest.raises(TypeError, match=r"`\|=` takes a mapping or an iterable"):
+        trie |= 5  # type: ignore[call-overload]
+    with pytest.raises(
+        TypeError, match=r"`\|=` takes .* element 0 is 'plan' \(str\); for one key"
+    ):
+        trie |= ("plan", 1)  # type: ignore[call-overload]
+    assert trie == {"a": 1}
 
 
 def test_copy_shares_the_values_and_deepcopy_copies_them() -> None:
@@ -690,6 +762,9 @@ operations = st.lists(
         st.tuples(st.just("prefixes_of_many"), st.lists(texts, max_size=3)),
         st.tuples(st.just("popitem")),
         st.tuples(st.just("clear")),
+        st.tuples(st.just("|="), st.dictionaries(keys, values, max_size=4)),
+        st.tuples(st.just("|"), st.dictionaries(keys, values, max_size=4)),
+        st.tuples(st.just("copy")),
     ),
     min_size=10,
     max_size=60,
@@ -769,6 +844,17 @@ def test_matches_a_plain_model(steps) -> None:
         elif kind == "clear":
             trie.clear()
             model.clear()
+        elif kind == "|=":
+            trie |= step[1]
+            model |= step[1]
+        elif kind == "|":
+            for merged, expected in (
+                (trie | step[1], model | step[1]),
+                (step[1] | trie, step[1] | model),
+            ):
+                assert merged == expected and list(merged) == sorted(expected)
+        elif kind == "copy":
+            trie = trie.copy()
         assert len(trie) == len(model)
         assert list(trie) == sorted(model)
     # Loading the items rebuilds a trie equal to this one, and to the model.

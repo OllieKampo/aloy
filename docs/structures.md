@@ -286,6 +286,7 @@ list(words)                              # ["in", "inter", "interval", "trie"], 
 | `prefixes_of(text)` | Returns every stored key that starts the text, shortest first | O(m) |
 | `with_prefix_many`, `count_prefix_many`, `has_prefix_many`, `longest_prefix_many`, `prefixes_of_many` | Ask the same question of many prefixes or texts in one call | As one call each |
 | `Trie(items=None, /, **kwargs)`, `update(items=None, /, **kwargs)`, `Trie.fromkeys(keys, value=None)` | Load keys from a mapping, another trie, `(key, value)` pairs or keywords, as a dict does | O(m) per key |
+| `trie \| other`, `trie \|= other`, `copy()` | Merge in another mapping, whose values win, or copy, as a dict does | O(m) per key |
 | `popitem()` | Removes and returns the last key in order, with its value | O(m) |
 | `len(trie)`, `for key in trie`, `reversed(trie)`, `keys()`, `values()`, `items()` | Count the keys, or give them in order | O(1), O(n) |
 | `clear()` | Removes every key | O(n) |
@@ -298,9 +299,10 @@ list(words)                              # ["in", "inter", "interval", "trie"], 
 - **Results give back the stored keys.** Setting a key that is already there keeps its first key object, as a dict does, so a str subclass comes back as itself. Values need not be hashable, and are never compared.
 - **`limit` stops early.** Autocomplete takes the first few results without paying for all of them. A limit larger than any trie could hold gives every result.
 - **The five questions have bulk forms,** since autocomplete, routing and splitting ask them in long loops. Each returns one answer per prefix or text. The dict calls keep a dict's interface, in which `update` is the bulk load.
+- **It merges as a dict does.** `trie | other` makes a new trie, and takes any mapping where a dict takes only dicts, as its equality does. `other | trie` makes a trie too, as `OrderedDict` does for a dict on its left, and `|=` also takes pairs, as `update` does. The result of `|` and `copy()` is of the trie's own class, a subclass included.
 - **Loading checks every key first.** `Trie(...)`, `update` and `fromkeys` read everything they are given before changing anything, so a failure changes nothing. A key given twice takes its last value.
 - **Type checkers see the value type.** `Trie[int]` is inferred from the items a trie starts with, and an empty trie takes it from an annotation.
-- **The `repr` rebuilds it.** `Trie({'plan': 1, 'plot': 2})` lists the items in order, and an empty trie prints `Trie()`. A trie pickles and copies, and `Trie(trie)` copies it too. It changes, so it cannot be hashed.
+- **The `repr` rebuilds it.** `Trie({'plan': 1, 'plot': 2})` lists the items in order, and an empty trie prints `Trie()`. A trie pickles and copies, and `trie.copy()` and `Trie(trie)` copy it too. It changes, so it cannot be hashed.
 - **Iteration uses a snapshot,** taken when the loop starts, so the trie can change during the loop.
 - **Every call is atomic,** on free-threaded builds too.
 - **Keys are read as UTF-8 where Python keeps it.** An ASCII str is read in place. For any other str, CPython makes a UTF-8 copy and keeps it inside the str for as long as the str lives, so a stored key that is not ASCII costs its UTF-8 length again, as does a query text until its caller drops it. Encoding each str afresh instead would add a copy to every call.

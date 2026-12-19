@@ -66,6 +66,27 @@ def it_has_the_dict_calls(commands: Trie[int]) -> None:
         assert_type(value, int)
 
 
+def it_copies_and_merges_as_a_dict_does(commands: Trie[int]) -> None:
+    assert_type(commands.copy(), Trie[int])
+    assert_type(commands | {"plot": 2}, Trie[int])
+    assert_type(commands | {"plot": "x"}, Trie[int | str])
+    assert_type({"plot": "x"} | commands, Trie[int | str])
+    assert_type(commands | Trie(plot=2), Trie[int])
+    commands |= {"plot": 2}
+    commands |= [("plot", 2)]
+    assert_type(commands, Trie[int])
+
+
+class Commands(Trie[int]):
+    pass
+
+
+def a_subclass_copies_and_merges_as_itself(commands: Commands) -> None:
+    assert_type(commands.copy(), Commands)
+    assert_type(commands | {"plot": 2}, Commands)
+    assert_type({"plot": 2} | commands, Commands)
+
+
 def setdefault_without_a_value_needs_optional_values(words: Trie[int | None]) -> None:
     assert_type(words.setdefault("tree"), int | None)
 
@@ -89,3 +110,5 @@ def the_refusals(commands: Trie[int]) -> None:
     commands.setdefault("plan")  # type: ignore[call-arg]
     Trie({1: 1})  # type: ignore[dict-item]
     hashed(commands)  # type: ignore[arg-type]
+    commands |= {"plot": "x"}  # type: ignore[dict-item]
+    commands | {1: 1}  # type: ignore[dict-item]
