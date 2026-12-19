@@ -9,7 +9,7 @@
 Adds `Trie`, a dict with string keys that answers prefix questions, as
 designed in [`docs/structures.md`](../../../docs/structures.md#trie). It is
 the second type to cut, so the binding is timed against pygtrie before its
-tests are written, and work stops if it is under 2x.
+tests are written, and work stops below 2x.
 
 ## Scope
 
@@ -39,11 +39,11 @@ tests are written, and work stops if it is under 2x.
 
 ## Commit points
 
-- [ ] `feat(structures): add a radix trie to the core crate`
+- [x] `feat(structures): add a radix trie to the core crate`
 - [ ] `feat(structures): add Trie`
 - [ ] `test(structures): race Trie against pygtrie, datrie and the bisect idiom`
 - [ ] `test(structures): add a first-use task for prefix lookups`
 
 ## Next step
 
-Write the core radix tree, its proptest model and Criterion benchmark.
+Write the binding and Python class, then time them against pygtrie.

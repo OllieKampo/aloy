@@ -26,5 +26,9 @@ harness = false
 name = "priority_queue"
 harness = false
 
+[[bench]]
+name = "trie"
+harness = false
+
 [lints]
 workspace = true
