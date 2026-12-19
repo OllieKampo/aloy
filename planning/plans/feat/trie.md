@@ -1,6 +1,6 @@
 # Plan: `feat/trie`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-19
 
 **Goal:** [aloy-structures 0.1](../../milestones/structures-0.1.md), G4
 
