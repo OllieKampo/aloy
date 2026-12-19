@@ -4,7 +4,7 @@
 //! free-threaded builds too. Hashes are taken before locking, objects are
 //! dropped and errors formatted after unlocking.
 
-use aloy_structures_core::priority::{Kind, NotNan, Number, Priority};
+use aloy_structures_core::priority::{Kind, Priority};
 use aloy_structures_core::priority_queue::{self as core, Ties};
 use pyo3::PyTraverseError;
 use pyo3::exceptions::{
@@ -13,9 +13,12 @@ use pyo3::exceptions::{
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyFloat, PyGenericAlias, PyInt, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyDict, PyGenericAlias, PyInt, PyList, PyString, PyTuple, PyType};
 
-use crate::shared::{self, DETACH_AT, Guarded, Interner, describe, hash_item, one_pair, pair_of};
+use crate::shared::{
+    self, DETACH_AT, Guarded, Interner, NumberRole, describe, hash_item, number_from,
+    number_source, number_to_python, one_pair, pair_of,
+};
 
 struct State {
     queue: core::PriorityQueue,
@@ -55,6 +58,11 @@ impl From<PyErr> for Failure {
         Self::Python(error)
     }
 }
+
+const PRIORITY: NumberRole = NumberRole {
+    name: "priority",
+    nan_fix: "use math.inf or -math.inf to put an item at one end",
+};
 
 fn kind_plural(kind: Kind) -> &'static str {
     match kind {
@@ -108,62 +116,12 @@ impl shared::Failure for Failure {
     }
 }
 
-fn number_from(object: &Bound<'_, PyAny>) -> PyResult<Option<Number>> {
-    let py = object.py();
-    let nan = || {
-        PyValueError::new_err(
-            "a priority cannot be nan, because nan is neither less than, equal to \
-             nor greater than any number; use math.inf or -math.inf to put an item \
-             at one end",
-        )
-    };
-    let overflow = || {
-        PyOverflowError::new_err(format!(
-            "priority {} is outside the 64-bit range {} to {}; use a float, or a smaller int",
-            describe(object),
-            i64::MIN,
-            i64::MAX
-        ))
-    };
-    if let Ok(float) = object.cast::<PyFloat>() {
-        return NotNan::new(float.value())
-            .map(|f| Some(Number::Float(f)))
-            .map_err(|_| nan());
-    }
-    if object.is_instance_of::<PyInt>() {
-        return object
-            .extract::<i64>()
-            .map(|i| Some(Number::Int(i)))
-            .map_err(|_| overflow());
-    }
-    // NumPy integers and anything else with __index__.
-    match object.extract::<i64>() {
-        Ok(int) => return Ok(Some(Number::Int(int))),
-        Err(error) if error.is_instance_of::<PyOverflowError>(py) => return Err(overflow()),
-        Err(error) if !error.is_instance_of::<PyTypeError>(py) => return Err(error),
-        Err(_) => {}
-    }
-    // NumPy floats of other widths. Fraction is exact and Decimal is not a
-    // Real, so neither converts silently to a float.
-    static REAL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
-    static RATIONAL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
-    let real = REAL.import(py, "numbers", "Real")?;
-    let rational = RATIONAL.import(py, "numbers", "Rational")?;
-    if object.is_instance(real)? && !object.is_instance(rational)? {
-        let value: f64 = object.extract()?;
-        return NotNan::new(value)
-            .map(|f| Some(Number::Float(f)))
-            .map_err(|_| nan());
-    }
-    Ok(None)
-}
-
 /// Converts a priority, or explains why it cannot be one.
 fn priority_from(object: &Bound<'_, PyAny>) -> PyResult<Priority> {
     if let Ok(tuple) = object.cast::<PyTuple>() {
         let mut numbers = Vec::with_capacity(tuple.len());
         for (index, element) in tuple.iter().enumerate() {
-            match number_from(&element)? {
+            match number_from(&element, &PRIORITY)? {
                 Some(number) => numbers.push(number),
                 None => {
                     return Err(PyTypeError::new_err(format!(
@@ -176,7 +134,7 @@ fn priority_from(object: &Bound<'_, PyAny>) -> PyResult<Priority> {
         }
         return Ok(Priority::Tuple(numbers.into()));
     }
-    match number_from(object)? {
+    match number_from(object, &PRIORITY)? {
         Some(number) => Ok(Priority::Number(number)),
         None => Err(PyTypeError::new_err(format!(
             "a priority must be an int, a float or a tuple of them, but got {}; \
@@ -184,14 +142,6 @@ fn priority_from(object: &Bound<'_, PyAny>) -> PyResult<Priority> {
             describe(object)
         ))),
     }
-}
-
-fn number_to_python(py: Python<'_>, number: Number) -> Py<PyAny> {
-    match number {
-        Number::Int(int) => int.into_pyobject(py).map(|i| i.into_any().unbind()),
-        Number::Float(float) => float.get().into_pyobject(py).map(|f| f.into_any().unbind()),
-    }
-    .unwrap_or_else(|never| match never {})
 }
 
 fn priority_to_python(py: Python<'_>, priority: &Priority) -> PyResult<Py<PyAny>> {
@@ -491,19 +441,6 @@ fn ties_name(ties: Ties) -> &'static str {
         Ties::Fifo => "fifo",
         Ties::Lifo => "lifo",
     }
-}
-
-/// A number as Python source. `repr(math.inf)` is `inf`, which does not
-/// evaluate, so non-finite floats print as `float('inf')`.
-fn number_source(py: Python<'_>, number: Number) -> PyResult<String> {
-    Ok(match number {
-        Number::Int(int) => int.to_string(),
-        Number::Float(float) => match float.get() {
-            f64::INFINITY => String::from("float('inf')"),
-            f64::NEG_INFINITY => String::from("float('-inf')"),
-            value => PyFloat::new(py, value).repr()?.to_string(),
-        },
-    })
 }
 
 fn priority_source(py: Python<'_>, priority: &Priority) -> PyResult<String> {

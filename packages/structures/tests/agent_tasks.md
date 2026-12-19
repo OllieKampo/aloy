@@ -260,3 +260,82 @@ for _ in range(1_000):
     assert linker.same_person(a, b) == (person_of[a] == person_of[b])
 print("pass")
 ```
+
+## 5. A room's diary
+
+Write a class `Diary` for one meeting room. Times are numbers, ints or
+floats, and a booking from `start` to `end` holds the room from `start` up
+to but not including `end`, so one that ends as another starts does not
+clash with it.
+
+- `book(start, end, title)` books the room and returns `True`, or books
+  nothing and returns `False` if the booking would overlap one already
+  made. It raises `ValueError` unless `end` is after `start`.
+- `cancel(start, end, title)` removes that booking, and raises
+  `ValueError` if there is none.
+- `during(start, end)` returns the titles of the bookings that overlap a
+  range, earliest first.
+- `free(start, end)` returns the free periods inside a window as
+  `(start, end)` tuples, in order, each as long as it can be.
+
+A diary can hold 100,000 bookings, so no call may take time in proportion
+to the number of bookings.
+
+```python
+import random
+from pathlib import Path
+
+from solution import Diary
+
+source = Path("solution.py").read_text()
+assert "aloy.structures" in source and "bisect" not in source
+assert "import intervaltree" not in source and "from intervaltree" not in source
+
+diary = Diary()
+assert diary.book(540, 630, "planning")
+assert diary.book(780, 840, "review")
+assert diary.book(630, 660, "standup")  # starts as planning ends
+assert not diary.book(600, 700, "interview")
+assert not diary.book(839.5, 900, "late")
+assert diary.during(600, 700) == ["planning", "standup"]
+assert diary.during(660, 780) == []
+assert diary.free(480, 1080) == [(480, 540), (660, 780), (840, 1080)]
+assert diary.free(540, 660) == []
+diary.cancel(630, 660, "standup")
+assert diary.free(600, 700) == [(630, 700)]
+for bad in [lambda: diary.cancel(630, 660, "standup"), lambda: diary.book(9, 9, "x")]:
+    try:
+        bad()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a missing booking or an empty one must raise ValueError")
+assert Diary().free(0, 60) == [(0, 60)]
+
+rng = random.Random(11)
+diary, booked = Diary(), []
+for n in range(3_000):
+    start = rng.randrange(100_000)
+    end = start + rng.choice([15, 30, 45, 60, 90])
+    clash = any(s < end and start < e for s, e, _ in booked)
+    assert diary.book(start, end, f"m{n}") == (not clash)
+    if not clash:
+        booked.append((start, end, f"m{n}"))
+    if booked and rng.random() < 0.1:
+        diary.cancel(*booked.pop(rng.randrange(len(booked))))
+booked.sort()
+for _ in range(300):
+    low = rng.randrange(100_000)
+    high = low + rng.randrange(1, 2_000)
+    found = [(s, e, t) for s, e, t in booked if s < high and low < e]
+    assert diary.during(low, high) == [t for _, _, t in found]
+    gaps, edge = [], low
+    for s, e, _ in found:
+        if s > edge:
+            gaps.append((edge, s))
+        edge = max(edge, e)
+    if edge < high:
+        gaps.append((edge, high))
+    assert diary.free(low, high) == gaps
+print("pass")
+```

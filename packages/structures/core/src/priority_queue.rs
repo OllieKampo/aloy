@@ -70,7 +70,8 @@ struct Entry {
 /// the priority it already has changes nothing.
 ///
 /// ```
-/// use aloy_structures_core::priority::{Number, Priority};
+/// use aloy_structures_core::number::Number;
+/// use aloy_structures_core::priority::Priority;
 /// use aloy_structures_core::priority_queue::PriorityQueue;
 ///
 /// let p = |value: i64| Priority::from(Number::from(value));
@@ -381,7 +382,7 @@ impl Eq for PriorityQueue {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::priority::Number;
+    use crate::number::Number;
 
     fn p(value: i64) -> Priority {
         Priority::from(Number::from(value))

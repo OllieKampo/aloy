@@ -15,7 +15,8 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 use std::hint::black_box;
 
-use aloy_structures_core::priority::{Number, Priority};
+use aloy_structures_core::number::Number;
+use aloy_structures_core::priority::Priority;
 use aloy_structures_core::priority_queue::{PriorityQueue, Ties};
 use criterion::{BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main};
 

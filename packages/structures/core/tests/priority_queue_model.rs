@@ -4,7 +4,8 @@
 
 use std::cmp::Ordering;
 
-use aloy_structures_core::priority::{Kind, Number, Priority};
+use aloy_structures_core::number::Number;
+use aloy_structures_core::priority::{Kind, Priority};
 use aloy_structures_core::priority_queue::{KindError, PriorityQueue, Ties};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};

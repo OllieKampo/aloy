@@ -183,13 +183,18 @@ bookings.overlapping(600, 660)                # [(540, 630, "planning")]
 bookings.overlaps(630, 780)                   # False: free between the two
 bookings.add_if_free(600, 700, "interview")   # False: it clashes, so nothing is added
 bookings.gaps(480, 1080)                      # [(480, 540), (630, 780), (840, 1080)]
+bookings.overlaps_many([(600, 660), (630, 780)])   # [True, False]
 ```
 
 ```python
+import math
+
 bands = IntervalTree()
 bands.add_many([(0, 12_570, "0%"), (12_570, 50_270, "20%"), (50_270, 125_140, "40%")])
+bands.add(125_140, math.inf, "45%")           # no upper end, and ints and floats mix
 
 bands.at(31_000)                              # [(12570, 50270, "20%")]
+bands.at_many([9_000, 200_000])               # [[(0, 12570, "0%")], [(125140, inf, "45%")]]
 ```
 
 ```python
@@ -201,27 +206,43 @@ notes.add(5, 9, "link")                       # one range can hold several value
 notes.at(7)                                   # all three, ordered by start
 notes.remove(5, 9, "misspelling")
 notes.overlapping_many([(0, 5), (9, 20)])     # one result list per query range
+notes                                         # IntervalTree([(0, 14, 'heading'), (5, 9, 'link')])
 ```
 
 | Call | What it does | Cost |
 | --- | --- | --- |
 | `add(start, end, value)` | Adds an entry | O(log n) |
 | `add_if_free(start, end, value)` | Adds the entry only if nothing overlaps it, and returns whether it did | O(log n) |
-| `remove(start, end, value)` | Removes one matching entry | O(log n) |
-| `overlapping(start, end)`, `at(point)` | Return the entries that overlap a range or cover a point | O(log n + k) for k results |
+| `remove(start, end, value)` | Removes the earliest added entry equal to this one | O(log n + m) for m entries on the same range |
+| `overlapping(start, end)`, `at(point)` | Return the entries that overlap a range or cover a point | O(log n + k) for k results that are neighbours by start, O(k log n) at worst |
 | `overlaps(start, end)` | Tells whether anything overlaps a range, without building a list | O(log n) |
-| `gaps(start, end)` | Returns the free ranges inside a window | O(log n + k) |
-| `add_many(entries)`, `overlapping_many(ranges)` | Load and query in bulk, in one call | The same per item |
+| `gaps(start, end)` | Returns the free ranges inside a window | As `overlapping` over the window |
+| `add_many(entries)`, `remove_many(entries)` | Add or remove many entries in one call | As one call each |
+| `overlapping_many(ranges)`, `at_many(points)`, `overlaps_many(ranges)` | Ask the same question of many ranges or points in one call | As one call each |
+| `IntervalTree(entries=None)` | Makes a tree from `(start, end, value)` entries, as `add_many` loads them, or copies another tree | As `add_many` |
+| `len(tree)`, `entry in tree`, `for start, end, value in tree` | Count the entries, test for one, or give them all in order | O(1), as `remove`, O(n) |
+| `clear()` | Removes every entry | O(n) |
+| `tree == other` | Tells whether two trees list equal entries in the same order | O(n) |
+
+The worst case of a query comes from matches scattered among entries that do not match, such as a few long ranges among many short ones. A calendar's matches sit together, and its queries cost O(log n + k).
 
 - **Overlaps are allowed.** It is a collection of entries, not one value per point. A caller that needs exclusive ranges, such as a booking system, uses `add_if_free`.
 - **It is named for what people search for.** "Map" would suggest one value per point. "Interval tree" is the familiar name for this behaviour, although it names a structure and not a promise about the implementation.
-- **Ranges are half-open.** `add(540, 630)` covers 540 up to but not including 630, as slices and `range` do, so a booking that ends at 10:30 does not clash with one that starts then. An empty or reversed range raises `ValueError`.
-- **Coordinates are integers or floats, one kind per tree.** Storing both as floats would silently lose precision on large integers such as nanosecond timestamps. Datetimes go in as timestamps, and native support is a later candidate.
-- **Results are ordered.** A query returns a list of `(start, end, value)` tuples ordered by start, so the same query always gives the same answer. Values need not be hashable.
+- **Ranges are half-open.** `add(540, 630)` covers 540 up to but not including 630, as slices and `range` do, so a booking that ends at 10:30 does not clash with one that starts then. `at(point)` finds the entries with `start <= point < end`. Every call that takes a range, a query included, raises `ValueError` for an empty or reversed one, which catches swapped arguments.
+- **Coordinates are numbers, compared exactly.** Ints and floats mix in one tree as priorities do in a `PriorityQueue`: `2**53 + 1` sorts after `2.0**53`, and a coordinate comes back as an int or a float, whichever it went in as. Storing every coordinate as a float would silently lose precision on large integers such as nanosecond timestamps. `bool` and NumPy integers and floats count as ints and floats, and other types raise `TypeError`. `nan` raises `ValueError`, and an int outside the 64-bit range raises `OverflowError`. Infinities are allowed, so `math.inf` ends a range that has no end. Datetimes go in as timestamps, and native support is a later candidate.
+- **Type checkers see both types.** `IntervalTree[int, str]` names the coordinates' type and the values'. Both are inferred from the entries a tree starts with, and an empty tree takes them from an annotation. A tree that mixes ints and floats has `float` for its coordinates, since a checker accepts an int wherever it expects a float. There is no one-parameter form.
+- **Results are ordered.** A query returns a list of `(start, end, value)` tuples ordered by start, then by end, then by the order they were added, so the same query always gives the same answer. Iteration gives every entry in that order, from a snapshot taken when the loop starts, so the tree can change during the loop. Values need not be hashable.
+- **`remove` takes the earliest match.** It removes the entry with an equal start, end and value that was added first. When none matches it raises `ValueError`, as `list.remove` does: entries can repeat and values need not be hashable, so an entry is an element and not a key. Coordinates match exactly, so `540.0` finds an entry added as `540`.
+- **Equal means the same entries in the same order.** Two trees are equal when they list equal entries in the same order, so equal trees answer every query alike. Two trees that added the same values on one range in a different order are not equal, because their answers list those values differently. A tree can change, so it cannot be hashed.
+- **The `repr` rebuilds it.** `IntervalTree([(0, 14, 'heading'), (5, 9, 'link')])` lists the entries in order, and adding them in that order rebuilds the same tree. An infinite coordinate prints as `float('inf')`.
+- **A tree is a source of entries.** `IntervalTree(tree)` copies a tree, as `copy.copy(tree)` does. `tree.add_many(other)` adds another tree's entries in its order, after any entries already on the same ranges.
 - **`add_if_free` is one atomic call.** Checking and then adding as two calls is a race on free-threaded builds.
-- **`gaps` answers the calendar's commonest question.** Finding a free slot is fiddly to derive from overlap queries by hand.
+- **`gaps` answers the calendar's commonest question.** Finding a free slot is fiddly to derive from overlap queries by hand. The gaps come in order, lie inside the window and are as wide as they can be, so entries that touch or overlap leave no gap between them.
+- **Loading, removing and the three questions have bulk forms,** since those are the calls made in long loops. `add_many` and `remove_many` check every entry before changing anything, so a failure changes nothing, and otherwise act as repeated single calls would. `overlapping_many` and `at_many` return one list per range or point, and `overlaps_many` a list of booleans. `add_if_free` and `gaps` are single calls, because each answer usually decides what the caller does next.
+- **Errors match the containers they resemble.** An entry that is not a `(start, end, value)` triple, or a coordinate that is not a number, raises `TypeError`. An empty or reversed range, `nan` and a `remove` that finds nothing raise `ValueError`. `in` raises nothing: anything that is not a stored entry is simply not in the tree. A value whose `__eq__` uses the same tree raises `RuntimeError` rather than waiting forever for a lock its own call holds.
+- **Every call is atomic,** on free-threaded builds too.
 
-The gap this fills is a fast, mutable, general-purpose structure with no NumPy requirement. [intervaltree](https://pypi.org/project/intervaltree/) is the general-purpose rival and the baseline for the twofold gate. The fast options are specialised: [ncls](https://pypi.org/project/ncls/) is a C implementation built for genomics and NumPy arrays.
+The gap this fills is a fast, mutable, general-purpose structure with no NumPy requirement. [intervaltree](https://pypi.org/project/intervaltree/) is the general-purpose rival and the baseline for the twofold gate; it is pure Python, and its latest release was 3.2.1 when checked on 2026-12-18. The fast option is specialised: [ncls](https://pypi.org/project/ncls/) is built in C for genomics and NumPy arrays and cannot change once built, and its author now recommends [ruranges](https://pypi.org/project/ruranges/) in its place. Neither had a Windows wheel when checked on 2026-12-18, so neither is raced. For ranges that never overlap, such as bands that leave no gaps, the standard library's `bisect` over a sorted list of starts finds the range that holds a point in about half the time `at` takes, and the benchmark reports it. The tree is for ranges that overlap, or that arrive one at a time and must not clash, where a sorted list's inserts cost time in proportion to its length: at booking, the tree is 1.6x to 6x faster than one.
 
 ## Trie
 
