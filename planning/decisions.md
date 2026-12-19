@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-19 · The `aloy` crate on crates.io lives in `crates/aloy/`. It holds the name now and will re-export the pure-Rust cores once they are released.
+  Why: crate names are first come, first served, and an empty placeholder breaks crates.io's rule against name squatting.
+
 2026-12-17 · A change to a package's `API.txt` needs a changelog entry, unless it changes only classes the changelog lists under Unreleased, Added.
   Why: users meet an unreleased class first in its release, so its Added line covers every change to it until then, and an entry for one would tell them of a change to something they never had.
 

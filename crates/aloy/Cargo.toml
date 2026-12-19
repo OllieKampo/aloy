@@ -1,0 +1,19 @@
+[package]
+name = "aloy"
+version = "0.0.1"
+description = "The Rust home of aloy, a family of small Python packages with Rust cores. Its Rust crates will be released here later."
+readme = "README.md"
+keywords = ["python", "data-structures", "algorithms", "graphs", "geometry"]
+categories = ["data-structures", "algorithms"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# Both licences ship inside the published crate, as their terms ask.
+include = ["src/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[dependencies]
+
+[lints]
+workspace = true
