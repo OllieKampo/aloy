@@ -371,17 +371,23 @@ total.mean, total.stdev, total.skewness
 | `values()` | The stored window, oldest first, as a block of floats that NumPy can wrap without converting each element | Both windows |
 | `merge(other)` | Combines two summaries | Whole stream |
 | `clear()` | Empties the summary and keeps its settings | Every mode |
+| `state()`, `RunningStats.from_state(state)` | The summary as a dict of plain numbers, and the summary rebuilt from one | Every mode |
 
-- **One type, four modes.** The mode is chosen when the object is made, and the reads are the same in each. A read that a mode cannot support raises an error that names a mode that can.
+- **One type, four modes.** The mode is chosen when the object is made, and the reads are the same in each. A read that a mode cannot support raises `TypeError`, whose message names a mode that can.
 - **A push pays only for the basic summary.** In the window modes, `skewness`, `kurtosis`, `slope` and `quantile` are computed from the stored window when they are read, and the answer is kept until the next push. On a whole stream, skewness and kurtosis need two extra running moments. If carrying them slows `push` by more than 5%, they move behind a setting that is off by default.
 - **An empty summary reads as `nan`.** Monitoring code reads statistics before data arrives, so an exception would be hostile. This departs from the `statistics` module, which raises.
 - **Definitions follow the libraries people check against.** Variance divides by n − 1, as `statistics.variance` does, and `stdev` takes its name from the same module. Skewness and kurtosis follow SciPy's defaults, so a normal distribution has a kurtosis of 0.
 - **Pushing `nan` or infinity raises `ValueError`.** One bad value would otherwise poison every later result.
 - **The minimum and maximum belong to the window.** They agree with the mean and variance beside them. The extremes of everything ever pushed have their own names.
 - **`zscore` is safe to compare.** It is `nan` until there are two values. When the values so far are all equal it is 0 for that same value and infinite for any other, so a test such as `abs(z) > 3` still catches a departure from a constant stream.
-- **The half-life mode starts unbiased.** Early values are averaged plainly until enough have arrived, so the result does not lean towards wherever it started.
+- **The half-life mode matches pandas.** `mean` and `variance` equal those of `pandas.Series.ewm(halflife=n)` at its defaults. Each value's weight is divided by the total weight, so the first values are averaged almost evenly and the result does not lean towards wherever it started. The variance carries pandas' correction for weighted values, which plays the part of n − 1.
+- **Without a window, the extremes are all-time.** In the whole-stream and half-life modes, `min` and `max` equal `all_time_min` and `all_time_max`. In the half-life mode `count` is the number of values pushed and `sum` is their weighted sum, the newest counting 1, so `sum / count` is not the mean there.
+- **`quantile` interpolates as NumPy does.** `q` runs from 0 to 1, and a quantile between two stored values is interpolated linearly, as `numpy.quantile` does by default.
+- **`values()` is a copy.** It returns an `array.array('d')`, which NumPy wraps without converting each element and which later pushes leave unchanged.
 - **`slope` is a fitted trend.** It is the least-squares line through the window: per sample in a count window and per second in a time window.
 - **`merge` works on whole-stream summaries only.** Two windows cannot be combined meaningfully.
+- **Starting values and copies.** `RunningStats(values, window=200)` pushes the values first. `RunningStats(other)` copies another summary, settings included, unless settings are passed with it.
+- **The `repr` rebuilds it.** Outside a window a summary keeps none of its values, so the `repr` cannot list them. `state()` gives the summary as a dict of numbers that JSON can store, `RunningStats.from_state(state)` rebuilds it, and the `repr` is `RunningStats.from_state({...})` in every mode. A summary pickles and copies. Two are equal when their mode, setting and state are equal. A summary changes, so it cannot be hashed.
 - **`push_many` reads buffers without copying.** A NumPy array or an `array.array` is consumed in place.
 - **Every call is atomic, reads included,** on free-threaded builds too.
 

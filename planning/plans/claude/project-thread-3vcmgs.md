@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-3vcmgs`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-20
 
 **Goal:** [structures 0.1](../../milestones/structures-0.1.md) G5, phase 1 of the [RunningStats roadmap](../../roadmaps/running-stats.md)
 
@@ -11,8 +11,8 @@ last n values and a half-life. The time window follows in its own branch.
 
 ## Scope
 
-- **In:** every call the design lists for these modes, the benchmarks and
-  a first-use task.
+- **In:** every call the design lists for these modes, benchmarks, a
+  first-use task.
 - **Out:** `duration=` and `push(time=)`, which arrive with phase 2.
 
 ## Acceptance criteria
@@ -40,10 +40,9 @@ last n values and a half-life. The time window follows in its own branch.
 - [ ] `feat(structures): add the count window to RunningStats`
 - [ ] `feat(structures): add the half-life to RunningStats`
 - [ ] `test(structures): race RunningStats against rolling and runstats`
-- [ ] `docs(structures): record RunningStats' settled details`, with the
-      first-use task
+- [ ] `test(structures): add a first-use task for RunningStats`
 
 ## Next step
 
-Once the plan is agreed, write the whole-stream core and time `push` with
-and without the two extra moments.
+Write the whole-stream core and time `push` with and without the two
+extra moments.
