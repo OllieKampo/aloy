@@ -299,8 +299,20 @@ def test_push_refuses_what_is_not_a_number(value: object, pattern: str) -> None:
 
 
 def test_a_huge_int_is_refused_as_a_float_would_be() -> None:
-    with pytest.raises(OverflowError):
-        RunningStats().push(10**400)
+    stats = RunningStats([1, 2])
+    with pytest.raises(
+        OverflowError,
+        match=r"push takes a number that fits in a float, at most about 1\.8e308, "
+        r"but got 1000.*\.\.\. \(int\); scale it down first",
+    ):
+        stats.push(10**400)
+    with pytest.raises(
+        OverflowError,
+        match=r"push_many takes numbers that fit in a float, .* but element 1 is "
+        r"1000.*; nothing was pushed",
+    ):
+        stats.push_many([3, 10**400])
+    assert stats.count == 2
 
 
 def test_push_many_given_one_number_shows_the_single_call() -> None:

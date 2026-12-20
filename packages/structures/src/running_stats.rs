@@ -12,7 +12,7 @@ use aloy_structures_core::running_stats::{
     self as core, BadState, Mode, NotFinite, QuantileError, State,
 };
 use pyo3::buffer::PyBuffer;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::sync::PyOnceLock;
@@ -38,6 +38,14 @@ fn value_from(object: &Bound<'_, PyAny>, call: &str) -> PyResult<f64> {
         if error.is_instance_of::<PyTypeError>(py) {
             let ours = PyTypeError::new_err(format!(
                 "{call} takes a number, such as an int or a float, but got {}",
+                describe(object)
+            ));
+            ours.set_cause(py, Some(error));
+            ours
+        } else if error.is_instance_of::<PyOverflowError>(py) {
+            let ours = PyOverflowError::new_err(format!(
+                "{call} takes a number that fits in a float, at most about 1.8e308, \
+                 but got {}; scale it down first",
                 describe(object)
             ));
             ours.set_cause(py, Some(error));
@@ -145,9 +153,16 @@ fn values_from(object: &Bound<'_, PyAny>, call: &str) -> PyResult<Vec<f64>> {
     for (index, element) in iterator.enumerate() {
         let element = element?;
         let value = value_from(&element, call).map_err(|error| {
-            if error.is_instance_of::<PyTypeError>(object.py()) {
+            let py = object.py();
+            if error.is_instance_of::<PyTypeError>(py) {
                 PyTypeError::new_err(format!(
                     "{call} takes numbers, but element {index} is {}; nothing was pushed",
+                    describe(&element)
+                ))
+            } else if error.is_instance_of::<PyOverflowError>(py) {
+                PyOverflowError::new_err(format!(
+                    "{call} takes numbers that fit in a float, at most about 1.8e308, \
+                     but element {index} is {}; nothing was pushed",
                     describe(&element)
                 ))
             } else {
