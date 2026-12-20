@@ -2,7 +2,7 @@
 
 Data structures the Python standard library lacks, with Rust cores.
 
-> **Status: in development.** All but `RunningStats` are ready for 0.1.
+> **Status: in development.** Ready for 0.1 but for `RunningStats`' time window.
 
 ## Use it when
 
@@ -33,20 +33,19 @@ Python 3.12 or later, including free-threaded builds. No dependencies.
 ## Example
 
 ```python
-from aloy.structures import DisjointSet, IntervalTree, PriorityQueue, Trie
+from aloy.structures import DisjointSet, IntervalTree, PriorityQueue, RunningStats, Trie
 
 jobs = PriorityQueue({"report": 5, "backup": 9, "email": 2})
 jobs.push("backup", 1)  # re-prioritise
 jobs.pop_through(2)  # [('backup', 1), ('email', 2)]
-
 network = DisjointSet([("a", "b"), ("b", "c"), ("d", "e")])
 network.connected("a", "c")  # True
-
 bookings = IntervalTree([(540, 630, "planning"), (780, 840, "review")])
 bookings.gaps(480, 1080)  # [(480, 540), (630, 780), (840, 1080)]
-
 codes = Trie({"+1": "US/Canada", "+44": "UK", "+441481": "Guernsey"})
 codes.longest_prefix("+441481720000")  # ('+441481', 'Guernsey')
+latency = RunningStats([12, 9, 10, 35], window=3)
+latency.mean, latency.max  # (18.0, 35.0): the last three only
 ```
 
 ## Speed
@@ -54,7 +53,8 @@ codes.longest_prefix("+441481720000")  # ('+441481', 'Guernsey')
 On Python 3.12 ([figures](benches/README.md)), `PriorityQueue` is 1.8x to
 19x faster than the `heapq` idiom, rheaps, pqdict and heapdict; `DisjointSet`
 1.6x to 6.9x faster than SciPy's and hand-written code; `IntervalTree` 10x
-to 91x faster than intervaltree; `Trie` 3.9x to 17x faster than pygtrie.
+to 91x faster than intervaltree; `Trie` 3.9x to 17x faster than pygtrie;
+`RunningStats` 4.5x to 28x faster than rolling and runstats.
 
 [Why it is designed this way](../../docs/structures.md), with examples.
 [Every public name](API.txt), and [every change](CHANGELOG.md).
