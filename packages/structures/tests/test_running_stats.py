@@ -2,6 +2,7 @@
 
 import array
 import copy
+import ctypes
 import json
 import math
 import pickle
@@ -298,6 +299,99 @@ def test_push_refuses_what_is_not_a_number(value: object, pattern: str) -> None:
         RunningStats().push(value)  # type: ignore[arg-type]
 
 
+def test_a_big_endian_buffer_is_read_by_value() -> None:
+    # A buffer in the other byte order must not be read as native numbers.
+    big = (ctypes.c_double.__ctype_be__ * 3)(1.0, 2.0, 4.0)
+    assert memoryview(big).format == ">d"
+    stats = RunningStats(big)
+    assert stats.count == 3
+    assert stats.mean == 7 / 3
+    stats.push_many((ctypes.c_int32.__ctype_be__ * 2)(8, 16))
+    assert (stats.count, stats.max) == (5, 16.0)
+
+
+def test_a_buffer_of_two_dimensions_is_refused_as_nested_lists_are() -> None:
+    grid = ((ctypes.c_double * 2) * 2)()
+    with pytest.raises(
+        TypeError,
+        match=r"push_many takes numbers, but element 0 is .*nothing was pushed",
+    ):
+        RunningStats().push_many(grid)
+
+
+@pytest.mark.parametrize(
+    ("call", "argument", "pattern"),
+    [
+        (
+            "quantile_many",
+            0.5,
+            r"^quantile_many takes an iterable of numbers, but got 0\.5 \(float\); "
+            r"for one number, call quantile\(0\.5\)$",
+        ),
+        (
+            "zscore_many",
+            5,
+            r"^zscore_many takes an iterable of numbers, but got 5 \(int\); for one "
+            r"number, call zscore\(5\)$",
+        ),
+        (
+            "zscore_many",
+            [1, "a"],
+            r"^zscore_many takes numbers, but element 1 is 'a' \(str\)$",
+        ),
+        (
+            "quantile_many",
+            [0.5, None],
+            r"^quantile_many takes numbers, but element 1 is None \(NoneType\)$",
+        ),
+        (
+            "quantile_many",
+            RunningStats(),
+            r"^quantile_many takes an iterable of numbers, but got RunningStats\(\)",
+        ),
+    ],
+)
+def test_bulk_reads_name_their_single_call(
+    call: str, argument: object, pattern: str
+) -> None:
+    stats = RunningStats([1, 2, 3], window=5)
+    with pytest.raises(TypeError, match=pattern):
+        getattr(stats, call)(argument)
+
+
+def test_quantile_many_refuses_a_fraction_outside_0_to_1() -> None:
+    with pytest.raises(ValueError, match=r"^quantile_many takes q from 0 to 1"):
+        RunningStats([1, 2], window=2).quantile_many([0.5, 1.5])
+
+
+def test_a_mean_that_rounding_pushes_outside_the_values_is_put_back() -> None:
+    # 0.1 + 0.1 + 0.1 is 0.30000000000000004, a third of which is above 0.1.
+    for stats in (
+        RunningStats([0.1, 0.1, 0.1]),
+        RunningStats([0.1, 0.1, 0.1], window=3),
+        RunningStats([0.1, 0.1, 0.1], halflife=0.01),
+    ):
+        assert stats.mean == 0.1
+        assert pickle.loads(pickle.dumps(stats)) == stats
+        assert eval(repr(stats)) == stats
+
+
+def test_a_tiny_half_life_pickles_after_every_push() -> None:
+    stats = RunningStats(halflife=0.01)
+    for i in range(50):
+        stats.push(i * 37 % 11 / 7)
+        assert pickle.loads(pickle.dumps(stats)) == stats
+
+
+def test_a_window_recovers_once_values_too_large_to_square_leave() -> None:
+    stats = RunningStats([1e160, -1e160], window=100)
+    quiet = [float(i % 3) for i in range(150)]
+    for value in quiet:
+        stats.push(value)
+    assert close(stats.mean, statistics.fmean(quiet[50:]))
+    assert close(stats.variance, statistics.variance(quiet[50:]))
+
+
 def test_a_huge_int_is_refused_as_a_float_would_be() -> None:
     stats = RunningStats([1, 2])
     with pytest.raises(
@@ -378,7 +472,32 @@ def test_merge_takes_only_a_summary() -> None:
         (
             {"count": 2, "mean": nan, "m2": 0, "m3": 0, "m4": 0, "min": 1, "max": 1},
             ValueError,
-            r"because mean must be finite",
+            r"because mean must be finite, but is NaN",
+        ),
+        (
+            {"count": 2, "mean": 1, "m2": 1, "m3": 0, "m4": -2, "min": 0, "max": 2},
+            ValueError,
+            r"because m4 cannot be negative, but is -2\.0",
+        ),
+        (
+            {"count": 2, "mean": 5, "m2": 1, "m3": 0, "m4": 1, "min": 0, "max": 2},
+            ValueError,
+            r"because mean must lie between min and max, but is 5\.0, outside 0\.0 "
+            r"to 2\.0",
+        ),
+        (
+            {
+                "count": 2,
+                "mean": 10**400,
+                "m2": 0,
+                "m3": 0,
+                "m4": 0,
+                "min": 1,
+                "max": 1,
+            },
+            OverflowError,
+            r"from_state needs 'mean' to fit in a float, at most about 1\.8e308, but "
+            r"got 1000.*\(int\)",
         ),
     ],
 )
@@ -516,14 +635,18 @@ def test_a_window_must_be_a_positive_int(
 
 def test_windows_do_not_merge() -> None:
     window = RunningStats([1], window=3)
-    pattern = (
+    whole_only = (
         r"merge combines whole-stream summaries only, made with RunningStats\(\), "
-        r"but got one made with RunningStats\(window=3\)"
     )
-    with pytest.raises(TypeError, match=pattern):
+    with pytest.raises(
+        TypeError,
+        match=whole_only + r"but was called on one made with RunningStats\(window=3\);",
+    ):
         window.merge(RunningStats([1]))
     total = RunningStats([2])
-    with pytest.raises(TypeError, match=pattern):
+    with pytest.raises(
+        TypeError, match=whole_only + r"but got one made with RunningStats\(window=3\);"
+    ):
         total.merge(window)
     assert total == RunningStats([2])
 
@@ -556,6 +679,32 @@ def test_a_window_state_lists_its_values_and_round_trips() -> None:
     [
         ({"window": 2, "count": 1}, ValueError, r"the key 'count', but a window's"),
         ({"window": 0, "values": []}, ValueError, r"window to be 1 or more"),
+        (
+            {"window": 10**30, "values": []},
+            ValueError,
+            r"window to be at most \d+, but got 1000000000000000000000000000000; "
+            r"pass a dict",
+        ),
+        (
+            {"window": None, "values": []},
+            TypeError,
+            r"'window' to be an int of 1 or more, but got None",
+        ),
+        (
+            {"window": 2, "values": [1, nan], "all_time_min": 1, "all_time_max": 2},
+            ValueError,
+            r"because every value must be finite, but value 1 is NaN",
+        ),
+        (
+            {"window": 2, "values": [1, 10**400], "all_time_min": 1, "all_time_max": 2},
+            OverflowError,
+            r"from_state needs element 1 of 'values' to fit in a float",
+        ),
+        (
+            {"window": 2, "values": [1], "all_time_min": -inf, "all_time_max": 2},
+            ValueError,
+            r"because all_time_min must be finite, but is -inf",
+        ),
         ({"window": 2}, ValueError, r"needs the key 'values' in a window's"),
         ({"window": 2, "values": (1, 2)}, TypeError, r"'values' to be a list"),
         ({"window": 2, "values": [1, "2"]}, TypeError, r"element 1 is '2' \(str\)"),
@@ -563,12 +712,13 @@ def test_a_window_state_lists_its_values_and_round_trips() -> None:
         (
             {"window": 1, "values": [1, 2], "all_time_min": 1, "all_time_max": 2},
             ValueError,
-            r"a window cannot hold more values than its size",
+            r"because a window of 1 cannot hold 2 values",
         ),
         (
             {"window": 2, "values": [1, 5], "all_time_min": 1, "all_time_max": 2},
             ValueError,
-            r"every value must lie between all_time_min and all_time_max",
+            r"every value must lie between all_time_min and all_time_max, but the "
+            r"values run from 1\.0 to 5\.0, outside 1\.0 to 2\.0",
         ),
     ],
 )
@@ -772,7 +922,8 @@ def test_a_half_life_state_round_trips_exactly() -> None:
                 "max": 1,
             },
             ValueError,
-            r"weight and weight_sq must be at least 1",
+            r"weight and weight_sq must be at least 1, with weight_sq no more than "
+            r"weight, but weight is 0\.5 and weight_sq is 0\.5",
         ),
     ],
 )

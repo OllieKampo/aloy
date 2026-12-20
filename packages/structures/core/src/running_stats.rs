@@ -55,6 +55,25 @@ fn check_finite(values: &[f64]) -> Result<(), NotFinite> {
     }
 }
 
+/// A sum of squares or fourth powers, which rounding can leave just below
+/// zero, put back at zero. Unlike `f64::max`, it keeps a NaN, which says
+/// the sum overflowed.
+fn at_least_zero(sum: f64) -> f64 {
+    if sum < 0.0 { 0.0 } else { sum }
+}
+
+/// A mean put back inside the extremes of the values it averages, which
+/// rounding can leave it just outside. NaN extremes leave it as it is.
+fn within(mean: f64, extremes: Extremes) -> f64 {
+    if mean < extremes.min {
+        extremes.min
+    } else if mean > extremes.max {
+        extremes.max
+    } else {
+        mean
+    }
+}
+
 /// Values given together are summarised in batches from this many.
 ///
 /// A batch is summarised in two passes and merged in once. The passes have
@@ -189,7 +208,7 @@ impl Moments {
         if self.count < 2 {
             return f64::NAN;
         }
-        self.m2.max(0.0) / (self.count - 1) as f64
+        at_least_zero(self.m2) / (self.count - 1) as f64
     }
 
     /// SciPy's default skewness: the biased estimate, g1.
@@ -362,7 +381,10 @@ impl Window {
         };
         self.m2 += term;
         self.drift += term.abs() + self.m2.abs();
-        if self.until_refresh == 0 || self.drift * f64::EPSILON > DRIFT_LIMIT * self.m2 {
+        // Values too large to square overflow `m2`, and leaving then turns
+        // it to NaN, which no comparison with the drift would catch.
+        let stale = self.m2.is_nan() || self.drift * f64::EPSILON > DRIFT_LIMIT * self.m2;
+        if self.until_refresh == 0 || stale {
             self.refresh();
         }
         let number = self.taken;
@@ -392,18 +414,16 @@ impl Window {
         // Only the last `size` values stay, so the window is rebuilt from
         // them rather than slid through every value.
         let taken = self.taken + values.len() as u64;
-        self.fill(&values[values.len() - self.size..]);
-        self.taken = taken;
-        self.number_extremes();
+        self.fill(&values[values.len() - self.size..], taken);
     }
 
     /// Replaces the window's values with these, oldest first, which must
-    /// number no more than its size.
-    fn fill(&mut self, values: &[f64]) {
+    /// number no more than its size, the newest being the `taken`th taken.
+    fn fill(&mut self, values: &[f64], taken: u64) {
         self.ring.clear();
         self.ring.extend_from_slice(values);
         self.head = 0;
-        self.taken = values.len() as u64;
+        self.taken = taken;
         self.refresh();
         self.number_extremes();
     }
@@ -556,7 +576,7 @@ impl Decayed {
         if self.count < 2 || room <= 0.0 {
             return f64::NAN;
         }
-        self.m2.max(0.0) * self.weight / room
+        at_least_zero(self.m2) * self.weight / room
     }
 }
 
@@ -634,41 +654,74 @@ pub enum State {
     },
 }
 
-/// Why a state cannot be a summary's.
+/// Why a state cannot be a summary's. Each carries the numbers at fault.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BadState {
-    /// A number that must be finite is not. Names the field.
-    NotFinite(&'static str),
-    /// A sum of squared or fourth-power deviations is negative. Names it.
-    Negative(&'static str),
-    /// The smallest value is above the largest.
-    MinAboveMax,
-    /// The mean is outside the smallest and largest values.
-    MeanOutside,
-    /// A window holds more values than its size.
-    TooManyValues,
-    /// A window's value lies outside the all-time extremes.
-    OutsideAllTime,
-    /// A half-life is not positive and finite.
-    BadHalfLife,
-    /// Weights that no stream of values gives.
-    BadWeights,
+    /// A number that must be finite is not: its field and value.
+    NotFinite(&'static str, f64),
+    /// One of a window's values is not finite: its index and value.
+    ValueNotFinite(usize, f64),
+    /// A sum of squared or fourth-power deviations is negative: its field
+    /// and value.
+    Negative(&'static str, f64),
+    /// The smallest value is above the largest: the two.
+    MinAboveMax(f64, f64),
+    /// The mean is outside the smallest and largest values: the mean, then
+    /// the two.
+    MeanOutside(f64, f64, f64),
+    /// A window holds more values than its size: the size and the number.
+    TooManyValues(usize, usize),
+    /// A window's values reach outside the all-time extremes: the smallest
+    /// and largest value, then the all-time two.
+    OutsideAllTime(f64, f64, f64, f64),
+    /// A half-life is not positive and finite: the half-life.
+    BadHalfLife(f64),
+    /// Weights that no stream of values gives: the sum of the weights and
+    /// of their squares.
+    BadWeights(f64, f64),
 }
 
 impl std::fmt::Display for BadState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotFinite(field) => write!(f, "{field} must be finite"),
-            Self::Negative(field) => write!(f, "{field} cannot be negative"),
-            Self::MinAboveMax => f.write_str("min cannot be above max"),
-            Self::MeanOutside => f.write_str("mean must lie between min and max"),
-            Self::TooManyValues => f.write_str("a window cannot hold more values than its size"),
-            Self::OutsideAllTime => {
-                f.write_str("every value must lie between all_time_min and all_time_max")
+        match *self {
+            Self::NotFinite(field, value) => write!(f, "{field} must be finite, but is {value:?}"),
+            Self::ValueNotFinite(index, value) => {
+                write!(
+                    f,
+                    "every value must be finite, but value {index} is {value:?}"
+                )
             }
-            Self::BadHalfLife => f.write_str("halflife must be positive and finite"),
-            Self::BadWeights => f.write_str(
-                "weight and weight_sq must be at least 1, with weight_sq no more than weight",
+            Self::Negative(field, value) => {
+                write!(f, "{field} cannot be negative, but is {value:?}")
+            }
+            Self::MinAboveMax(min, max) => {
+                write!(
+                    f,
+                    "min cannot be above max, but min is {min:?} and max is {max:?}"
+                )
+            }
+            Self::MeanOutside(mean, min, max) => write!(
+                f,
+                "mean must lie between min and max, but is {mean:?}, outside {min:?} to {max:?}"
+            ),
+            Self::TooManyValues(size, count) => {
+                write!(f, "a window of {size} cannot hold {count} values")
+            }
+            Self::OutsideAllTime(low, high, min, max) => write!(
+                f,
+                "every value must lie between all_time_min and all_time_max, but the values \
+                 run from {low:?} to {high:?}, outside {min:?} to {max:?}"
+            ),
+            Self::BadHalfLife(halflife) => {
+                write!(
+                    f,
+                    "halflife must be positive and finite, but is {halflife:?}"
+                )
+            }
+            Self::BadWeights(weight, weight_sq) => write!(
+                f,
+                "weight and weight_sq must be at least 1, with weight_sq no more than weight, \
+                 but weight is {weight:?} and weight_sq is {weight_sq:?}"
             ),
         }
     }
@@ -684,6 +737,17 @@ pub enum QuantileError {
     /// The fraction is outside 0 to 1, or NaN.
     OutOfRange,
 }
+
+impl std::fmt::Display for QuantileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoValues => f.write_str("only a window stores values to read a quantile from"),
+            Self::OutOfRange => f.write_str("a quantile's fraction must run from 0 to 1"),
+        }
+    }
+}
+
+impl std::error::Error for QuantileError {}
 
 #[derive(Clone, Debug)]
 enum Kind {
@@ -771,6 +835,7 @@ impl RunningStats {
             Kind::HalfLife(decayed) => decayed.push(value),
         }
         self.all_time.push(value);
+        self.tidy();
         Ok(())
     }
 
@@ -784,7 +849,28 @@ impl RunningStats {
             Kind::HalfLife(decayed) => values.iter().for_each(|&value| decayed.push(value)),
         }
         self.all_time.push_slice(values);
+        self.tidy();
         Ok(())
+    }
+
+    /// Puts back what rounding can leave where no stream of values could:
+    /// a mean just outside the extremes, or a sum of fourth powers or of
+    /// decayed squares just below zero. A state given out then always
+    /// rebuilds, and the mean of 0.1, 0.1 and 0.1 reads as 0.1.
+    fn tidy(&mut self) {
+        let extremes = self.all_time;
+        match &mut self.kind {
+            Kind::Whole(moments) => {
+                moments.mean = within(moments.mean, extremes);
+                moments.m2 = at_least_zero(moments.m2);
+                moments.m4 = at_least_zero(moments.m4);
+            }
+            Kind::HalfLife(decayed) => {
+                decayed.mean = within(decayed.mean, extremes);
+                decayed.m2 = at_least_zero(decayed.m2);
+            }
+            Kind::Window(_) => {}
+        }
     }
 
     /// The number of values summarised: in a window, those it holds.
@@ -801,7 +887,7 @@ impl RunningStats {
     fn raw_mean(&self) -> (f64, f64) {
         match &self.kind {
             Kind::Whole(moments) => (moments.mean, moments.count as f64),
-            Kind::Window(window) => (window.mean, window.len() as f64),
+            Kind::Window(window) => (within(window.mean, window.extremes()), window.len() as f64),
             Kind::HalfLife(decayed) => (decayed.mean, decayed.weight),
         }
     }
@@ -973,6 +1059,7 @@ impl RunningStats {
         };
         mine.merge(&theirs);
         self.all_time.merge(&other.all_time);
+        self.tidy();
         Ok(())
     }
 
@@ -1054,20 +1141,20 @@ impl RunningStats {
                     ("max", max),
                 ] {
                     if !number.is_finite() {
-                        return Err(BadState::NotFinite(name));
+                        return Err(BadState::NotFinite(name, number));
                     }
                 }
                 if m2 < 0.0 {
-                    return Err(BadState::Negative("m2"));
+                    return Err(BadState::Negative("m2", m2));
                 }
                 if m4 < 0.0 {
-                    return Err(BadState::Negative("m4"));
+                    return Err(BadState::Negative("m4", m4));
                 }
                 if min > max {
-                    return Err(BadState::MinAboveMax);
+                    return Err(BadState::MinAboveMax(min, max));
                 }
                 if mean < min || mean > max {
-                    return Err(BadState::MeanOutside);
+                    return Err(BadState::MeanOutside(mean, min, max));
                 }
                 Ok(Self {
                     kind: Kind::Whole(Moments {
@@ -1091,27 +1178,31 @@ impl RunningStats {
                     return Ok(stats);
                 }
                 if values.len() > size.get() {
-                    return Err(BadState::TooManyValues);
+                    return Err(BadState::TooManyValues(size.get(), values.len()));
                 }
                 if let Err(refused) = check_finite(&values) {
-                    let _ = refused;
-                    return Err(BadState::NotFinite("every value"));
+                    return Err(BadState::ValueNotFinite(refused.index, refused.value));
                 }
                 for (name, number) in [
                     ("all_time_min", all_time_min),
                     ("all_time_max", all_time_max),
                 ] {
                     if !number.is_finite() {
-                        return Err(BadState::NotFinite(name));
+                        return Err(BadState::NotFinite(name, number));
                     }
                 }
                 let mut held = Extremes::default();
                 held.push_slice(&values);
                 if held.min < all_time_min || held.max > all_time_max {
-                    return Err(BadState::OutsideAllTime);
+                    return Err(BadState::OutsideAllTime(
+                        held.min,
+                        held.max,
+                        all_time_min,
+                        all_time_max,
+                    ));
                 }
                 if let Kind::Window(window) = &mut stats.kind {
-                    window.fill(&values);
+                    window.fill(&values, values.len() as u64);
                 }
                 stats.all_time = Extremes {
                     min: all_time_min,
@@ -1130,7 +1221,7 @@ impl RunningStats {
                 max,
             } => {
                 if !(halflife > 0.0 && halflife.is_finite()) {
-                    return Err(BadState::BadHalfLife);
+                    return Err(BadState::BadHalfLife(halflife));
                 }
                 let mut decayed = Decayed::new(halflife);
                 if count == 0 {
@@ -1148,20 +1239,20 @@ impl RunningStats {
                     ("max", max),
                 ] {
                     if !number.is_finite() {
-                        return Err(BadState::NotFinite(name));
+                        return Err(BadState::NotFinite(name, number));
                     }
                 }
                 if weight < 1.0 || weight_sq < 1.0 || weight_sq > weight {
-                    return Err(BadState::BadWeights);
+                    return Err(BadState::BadWeights(weight, weight_sq));
                 }
                 if m2 < 0.0 {
-                    return Err(BadState::Negative("m2"));
+                    return Err(BadState::Negative("m2", m2));
                 }
                 if min > max {
-                    return Err(BadState::MinAboveMax);
+                    return Err(BadState::MinAboveMax(min, max));
                 }
                 if mean < min || mean > max {
-                    return Err(BadState::MeanOutside);
+                    return Err(BadState::MeanOutside(mean, min, max));
                 }
                 decayed.count = count;
                 decayed.weight = weight;
@@ -1350,18 +1441,39 @@ mod tests {
     #[test]
     fn a_state_with_impossible_numbers_is_refused() {
         assert!(RunningStats::from_state(whole_state(1.5, 0.5, 1.0, 2.0)).is_ok());
+        // Compared as messages, since a NaN in the error is unequal to itself.
         let cases = [
             (
                 whole_state(f64::NAN, 0.5, 1.0, 2.0),
-                BadState::NotFinite("mean"),
+                "mean must be finite, but is NaN",
             ),
-            (whole_state(1.5, -1.0, 1.0, 2.0), BadState::Negative("m2")),
-            (whole_state(1.5, 0.5, 3.0, 2.0), BadState::MinAboveMax),
-            (whole_state(5.0, 0.5, 1.0, 4.0), BadState::MeanOutside),
+            (
+                whole_state(1.5, -1.0, 1.0, 2.0),
+                "m2 cannot be negative, but is -1.0",
+            ),
+            (
+                whole_state(1.5, 0.5, 3.0, 2.0),
+                "min cannot be above max, but min is 3.0 and max is 2.0",
+            ),
+            (
+                whole_state(5.0, 0.5, 1.0, 4.0),
+                "mean must lie between min and max, but is 5.0, outside 1.0 to 4.0",
+            ),
         ];
         for (state, expected) in cases {
-            assert_eq!(RunningStats::from_state(state).unwrap_err(), expected);
+            assert_eq!(
+                RunningStats::from_state(state).unwrap_err().to_string(),
+                expected
+            );
         }
+        let mut negative = whole_state(1.5, 0.5, 1.0, 2.0);
+        if let State::Whole { m4, .. } = &mut negative {
+            *m4 = -0.25;
+        }
+        assert_eq!(
+            RunningStats::from_state(negative).unwrap_err(),
+            BadState::Negative("m4", -0.25)
+        );
     }
 
     fn window(size: usize, values: &[f64]) -> RunningStats {
@@ -1551,20 +1663,27 @@ mod tests {
         let cases = [
             (
                 state(vec![1.0, 2.0, 3.0], 0.0, 5.0),
-                BadState::TooManyValues,
+                "a window of 2 cannot hold 3 values",
             ),
             (
                 state(vec![1.0, f64::NAN], 0.0, 5.0),
-                BadState::NotFinite("every value"),
+                "every value must be finite, but value 1 is NaN",
             ),
             (
                 state(vec![1.0], f64::NEG_INFINITY, 5.0),
-                BadState::NotFinite("all_time_min"),
+                "all_time_min must be finite, but is -inf",
             ),
-            (state(vec![1.0, 6.0], 0.0, 5.0), BadState::OutsideAllTime),
+            (
+                state(vec![1.0, 6.0], 0.0, 5.0),
+                "every value must lie between all_time_min and all_time_max, but the values \
+                 run from 1.0 to 6.0, outside 0.0 to 5.0",
+            ),
         ];
         for (state, expected) in cases {
-            assert_eq!(RunningStats::from_state(state).unwrap_err(), expected);
+            assert_eq!(
+                RunningStats::from_state(state).unwrap_err().to_string(),
+                expected
+            );
         }
     }
 
@@ -1669,15 +1788,90 @@ mod tests {
         };
         assert!(RunningStats::from_state(state(2.0, 1.7, 1.5)).is_ok());
         let cases = [
-            (state(0.0, 1.7, 1.5), BadState::BadHalfLife),
-            (state(f64::INFINITY, 1.7, 1.5), BadState::BadHalfLife),
-            (state(2.0, 0.5, 0.5), BadState::BadWeights),
-            (state(2.0, 1.5, 1.7), BadState::BadWeights),
-            (state(2.0, f64::NAN, 1.5), BadState::NotFinite("weight")),
+            (
+                state(0.0, 1.7, 1.5),
+                "halflife must be positive and finite, but is 0.0",
+            ),
+            (
+                state(f64::INFINITY, 1.7, 1.5),
+                "halflife must be positive and finite, but is inf",
+            ),
+            (
+                state(2.0, 0.5, 0.5),
+                "weight and weight_sq must be at least 1, with weight_sq no more than weight, \
+                 but weight is 0.5 and weight_sq is 0.5",
+            ),
+            (
+                state(2.0, 1.5, 1.7),
+                "weight and weight_sq must be at least 1, with weight_sq no more than weight, \
+                 but weight is 1.5 and weight_sq is 1.7",
+            ),
+            (
+                state(2.0, f64::NAN, 1.5),
+                "weight must be finite, but is NaN",
+            ),
         ];
         for (state, expected) in cases {
-            assert_eq!(RunningStats::from_state(state).unwrap_err(), expected);
+            assert_eq!(
+                RunningStats::from_state(state).unwrap_err().to_string(),
+                expected
+            );
         }
+    }
+
+    #[test]
+    fn a_mean_that_rounding_pushes_outside_the_values_is_put_back() {
+        // 0.1 + 0.1 + 0.1 is 0.30000000000000004, a third of which is above 0.1.
+        for stats in [
+            whole(&[0.1, 0.1, 0.1]),
+            window(3, &[0.1, 0.1, 0.1]),
+            window(2, &[5.0, 0.1, 0.1]),
+        ] {
+            assert_eq!(stats.mean(), 0.1);
+            assert_eq!(RunningStats::from_state(stats.state()).unwrap(), stats);
+        }
+        let mut merged = whole(&[0.1, 0.1, 0.1]);
+        merged.merge(&whole(&[0.1, 0.1])).unwrap();
+        assert_eq!(merged.mean(), 0.1);
+        assert_eq!(RunningStats::from_state(merged.state()).unwrap(), merged);
+    }
+
+    #[test]
+    fn a_tiny_half_life_rebuilds_from_its_state() {
+        // Each value outweighs the last by 2^100, so the weights round to 1
+        // and the decayed squares can round below zero.
+        let values: Vec<f64> = (0..50).map(|i| f64::from(i * 37 % 11) / 7.0).collect();
+        let mut stats = RunningStats::new(Mode::HalfLife(0.01));
+        for &value in &values {
+            stats.push(value).unwrap();
+            assert_eq!(RunningStats::from_state(stats.state()).unwrap(), stats);
+            assert!(stats.min() <= stats.mean() && stats.mean() <= stats.max());
+        }
+    }
+
+    #[test]
+    fn a_window_recovers_once_values_too_large_to_square_leave() {
+        let mut stats = window(100, &[1e160, -1e160]);
+        assert_eq!(stats.variance(), f64::INFINITY);
+        let quiet: Vec<f64> = (0..150).map(|i| f64::from(i % 3)).collect();
+        for &value in &quiet {
+            stats.push(value).unwrap();
+        }
+        let exact = window(100, &quiet[50..]);
+        assert!((stats.mean() - exact.mean()).abs() < 1e-12);
+        assert!((stats.variance() - exact.variance()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_quantile_error_says_what_is_wrong() {
+        assert_eq!(
+            QuantileError::NoValues.to_string(),
+            "only a window stores values to read a quantile from"
+        );
+        assert_eq!(
+            QuantileError::OutOfRange.to_string(),
+            "a quantile's fraction must run from 0 to 1"
+        );
     }
 
     #[test]

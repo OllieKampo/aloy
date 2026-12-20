@@ -54,7 +54,7 @@ On Python 3.12 ([figures](benches/README.md)), `PriorityQueue` is 1.8x to
 19x faster than the `heapq` idiom, rheaps, pqdict and heapdict; `DisjointSet`
 1.6x to 6.9x faster than SciPy's and hand-written code; `IntervalTree` 10x
 to 91x faster than intervaltree; `Trie` 3.9x to 17x faster than pygtrie;
-`RunningStats` 4.5x to 28x faster than rolling and runstats.
+`RunningStats` 4.5x to 27x faster than rolling and runstats.
 
 [Why it is designed this way](../../docs/structures.md), with examples.
 [Every public name](API.txt), and [every change](CHANGELOG.md).

@@ -333,6 +333,56 @@ proptest! {
     }
 }
 
+/// Values that are not binary fractions, most of them repeated, where
+/// rounding can leave a mean just outside the values or a sum of squares
+/// just below zero.
+fn rough_value() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        2 => prop_oneof![Just(0.1), Just(0.3), Just(1.7), Just(1e6 + 0.1)],
+        1 => -1e6..1e6_f64,
+    ]
+}
+
+fn any_mode() -> impl Strategy<Value = Mode> {
+    prop_oneof![
+        Just(Mode::Whole),
+        (1_usize..12).prop_map(|size| Mode::Window(NonZeroUsize::new(size).unwrap())),
+        prop_oneof![Just(0.01), Just(0.1), Just(0.5), Just(3.0)].prop_map(Mode::HalfLife),
+    ]
+}
+
+proptest! {
+    #![proptest_config(Config {
+        cases: 300,
+        rng_seed: RngSeed::Fixed(0x5EED_57A8),
+        failure_persistence: None,
+        ..Config::default()
+    })]
+
+    #[test]
+    fn every_state_given_out_rebuilds_the_summary(
+        mode in any_mode(),
+        batches in prop::collection::vec(prop::collection::vec(rough_value(), 1..20), 1..20),
+    ) {
+        let mut stats = RunningStats::new(mode);
+        for (index, batch) in batches.iter().enumerate() {
+            match index % 3 {
+                0 => batch.iter().for_each(|&value| stats.push(value).unwrap()),
+                1 if mode == Mode::Whole => {
+                    let mut other = RunningStats::whole();
+                    other.push_slice(batch).unwrap();
+                    stats.merge(&other).unwrap();
+                }
+                _ => stats.push_slice(batch).unwrap(),
+            }
+            let rebuilt = RunningStats::from_state(stats.state());
+            prop_assert!(rebuilt.is_ok(), "{:?} from {:?}", rebuilt, stats.state());
+            prop_assert_eq!(rebuilt.unwrap(), stats.clone());
+            prop_assert!(stats.min() <= stats.mean() && stats.mean() <= stats.max());
+        }
+    }
+}
+
 fn run(mode: Mode, window: Option<usize>, ops: Vec<Op>) -> Result<(), TestCaseError> {
     let mut stats = RunningStats::new(mode);
     let mut model = Model {

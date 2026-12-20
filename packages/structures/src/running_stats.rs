@@ -11,7 +11,7 @@ use std::num::NonZeroUsize;
 use aloy_structures_core::running_stats::{
     self as core, BadState, Mode, NotFinite, QuantileError, State,
 };
-use pyo3::buffer::PyBuffer;
+use pyo3::buffer::{Element, PyBuffer};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
@@ -83,26 +83,43 @@ fn float_source(value: f64) -> &'static str {
     }
 }
 
+/// A buffer of numbers of type `T`, if the object exposes one in a single
+/// dimension and in this machine's byte order. PyO3 takes a format of
+/// either byte order as `T`, which would read a big-endian array as
+/// garbage, so those, and arrays of more dimensions, are left to be read
+/// one element at a time.
+fn native_buffer<T: Element>(object: &Bound<'_, PyAny>) -> Option<PyBuffer<T>> {
+    let buffer = PyBuffer::<T>::get(object).ok()?;
+    let foreign: &[u8] = if cfg!(target_endian = "little") {
+        b">!"
+    } else {
+        b"<"
+    };
+    let order = buffer.format().to_bytes().first().copied();
+    let native = !order.is_some_and(|order| foreign.contains(&order));
+    (native && buffer.dimensions() == 1).then_some(buffer)
+}
+
 /// Reads a block of numbers in one copy, without converting each element,
-/// if the object exposes one through the buffer protocol.
+/// if the object exposes one of 32- or 64-bit floats or ints.
 fn values_from_buffer(object: &Bound<'_, PyAny>) -> Option<Vec<f64>> {
     let py = object.py();
-    if let Ok(buffer) = PyBuffer::<f64>::get(object) {
+    if let Some(buffer) = native_buffer::<f64>(object) {
         return buffer.to_vec(py).ok();
     }
-    if let Ok(buffer) = PyBuffer::<f32>::get(object) {
+    if let Some(buffer) = native_buffer::<f32>(object) {
         return buffer
             .to_vec(py)
             .ok()
             .map(|values| values.into_iter().map(f64::from).collect());
     }
-    if let Ok(buffer) = PyBuffer::<i64>::get(object) {
+    if let Some(buffer) = native_buffer::<i64>(object) {
         return buffer
             .to_vec(py)
             .ok()
             .map(|values| values.into_iter().map(|value| value as f64).collect());
     }
-    if let Ok(buffer) = PyBuffer::<i32>::get(object) {
+    if let Some(buffer) = native_buffer::<i32>(object) {
         return buffer
             .to_vec(py)
             .ok()
@@ -111,9 +128,18 @@ fn values_from_buffer(object: &Bound<'_, PyAny>) -> Option<Vec<f64>> {
     None
 }
 
+/// What a bulk call does with its numbers, which its errors name.
+#[derive(Clone, Copy)]
+enum Bulk {
+    /// Adds them. A window may be the source of the values.
+    Push,
+    /// Asks about each, as the single call it names asks about one.
+    Ask(&'static str),
+}
+
 /// Reads the values a bulk call was given: a buffer of numbers, a window's
-/// stored values, or any iterable of numbers.
-fn values_from(object: &Bound<'_, PyAny>, call: &str) -> PyResult<Vec<f64>> {
+/// stored values when it pushes them, or any iterable of numbers.
+fn values_from(object: &Bound<'_, PyAny>, call: &str, bulk: Bulk) -> PyResult<Vec<f64>> {
     if object.is_instance_of::<PyString>() {
         return Err(PyTypeError::new_err(format!(
             "{call} takes an iterable of numbers, but got one str, {}; convert the \
@@ -121,7 +147,7 @@ fn values_from(object: &Bound<'_, PyAny>, call: &str) -> PyResult<Vec<f64>> {
             describe(object)
         )));
     }
-    if let Ok(other) = object.cast::<RunningStats>() {
+    if let (Bulk::Push, Ok(other)) = (bulk, object.cast::<RunningStats>()) {
         let (values, mode) = other
             .get()
             .with(object.py(), |stats| (stats.values(), stats.mode()));
@@ -139,16 +165,22 @@ fn values_from(object: &Bound<'_, PyAny>, call: &str) -> PyResult<Vec<f64>> {
         return Ok(values);
     }
     let iterator = object.try_iter().map_err(|_| {
-        let hint = if value_from(object, call).is_ok() {
-            format!("; to add one number, call push({})", repr_of(object))
-        } else {
-            String::new()
+        let hint = match (bulk, value_from(object, call)) {
+            (Bulk::Push, Ok(_)) => format!("; to add one number, call push({})", repr_of(object)),
+            (Bulk::Ask(single), Ok(_)) => {
+                format!("; for one number, call {single}({})", repr_of(object))
+            }
+            (_, Err(_)) => String::new(),
         };
         PyTypeError::new_err(format!(
             "{call} takes an iterable of numbers, but got {}{hint}",
             describe(object)
         ))
     })?;
+    let outcome = match bulk {
+        Bulk::Push => "; nothing was pushed",
+        Bulk::Ask(_) => "",
+    };
     let mut values = Vec::with_capacity(object.len().unwrap_or(0));
     for (index, element) in iterator.enumerate() {
         let element = element?;
@@ -156,13 +188,13 @@ fn values_from(object: &Bound<'_, PyAny>, call: &str) -> PyResult<Vec<f64>> {
             let py = object.py();
             if error.is_instance_of::<PyTypeError>(py) {
                 PyTypeError::new_err(format!(
-                    "{call} takes numbers, but element {index} is {}; nothing was pushed",
+                    "{call} takes numbers, but element {index} is {}{outcome}",
                     describe(&element)
                 ))
             } else if error.is_instance_of::<PyOverflowError>(py) {
                 PyOverflowError::new_err(format!(
                     "{call} takes numbers that fit in a float, at most about 1.8e308, \
-                     but element {index} is {}; nothing was pushed",
+                     but element {index} is {}{outcome}",
                     describe(&element)
                 ))
             } else {
@@ -273,7 +305,25 @@ fn state_number(dict: &Bound<'_, PyDict>, key: &str, when: &str) -> PyResult<f64
             describe(&value)
         )));
     }
-    value.extract()
+    state_float(&value, &format!("'{key}'"))
+}
+
+/// A number of a state as a float, or an error naming what it is, such as
+/// `'mean'`, when it is too large for one.
+fn state_float(value: &Bound<'_, PyAny>, what: &str) -> PyResult<f64> {
+    value.extract().map_err(|error: PyErr| {
+        let py = value.py();
+        if !error.is_instance_of::<PyOverflowError>(py) {
+            return error;
+        }
+        let ours = PyOverflowError::new_err(format!(
+            "from_state needs {what} to fit in a float, at most about 1.8e308, but got \
+             {}; {STATE_FIX}",
+            describe(value)
+        ));
+        ours.set_cause(py, Some(error));
+        ours
+    })
 }
 
 /// Reads a state dict back, checking its keys and the type of each value.
@@ -368,7 +418,7 @@ fn state_from_dict(state: &Bound<'_, PyAny>) -> PyResult<State> {
 fn window_state_from_dict(dict: &Bound<'_, PyDict>) -> PyResult<State> {
     let size = dict
         .get_item("window")?
-        .map(|size| window_from(&size, "from_state"))
+        .map(|size| window_from(&size, "from_state", STATE_FIX))
         .transpose()?
         .flatten()
         .ok_or_else(|| {
@@ -398,7 +448,10 @@ fn window_state_from_dict(dict: &Bound<'_, PyDict>) -> PyResult<State> {
                 describe(&value)
             )));
         }
-        values.push(value.extract()?);
+        values.push(state_float(
+            &value,
+            &format!("element {index} of 'values'"),
+        )?);
     }
     if values.is_empty() {
         return Ok(State::Window {
@@ -433,28 +486,28 @@ fn count_from(count: &Bound<'_, PyAny>) -> PyResult<u64> {
 }
 
 /// Reads a window size for `call`: an int of 1 or more, or None.
-fn window_from(window: &Bound<'_, PyAny>, call: &str) -> PyResult<Option<NonZeroUsize>> {
+fn window_from(window: &Bound<'_, PyAny>, call: &str, fix: &str) -> PyResult<Option<NonZeroUsize>> {
     if window.is_none() {
         return Ok(None);
     }
-    let fix = "pass the number of values to keep, such as window=200";
     if window.is_instance_of::<PyBool>() || !window.is_instance_of::<PyInt>() {
         return Err(PyTypeError::new_err(format!(
             "{call} needs window to be an int, but got {}; {fix}",
             describe(window)
         )));
     }
-    window
-        .extract::<usize>()
-        .ok()
-        .and_then(NonZeroUsize::new)
-        .map(Some)
-        .ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "{call} needs window to be 1 or more, but got {}; {fix}",
-                repr_of(window)
-            ))
-        })
+    if let Some(size) = window.extract::<usize>().ok().and_then(NonZeroUsize::new) {
+        return Ok(Some(size));
+    }
+    let valid = if window.lt(1)? {
+        "1 or more".to_string()
+    } else {
+        format!("at most {}", usize::MAX)
+    };
+    Err(PyValueError::new_err(format!(
+        "{call} needs window to be {valid}, but got {}; {fix}",
+        repr_of(window)
+    )))
 }
 
 /// Reads a half-life for `call`: a positive, finite number of pushes.
@@ -613,7 +666,13 @@ impl RunningStats {
         halflife: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let window = window
-            .map(|window| window_from(window, "RunningStats"))
+            .map(|window| {
+                window_from(
+                    window,
+                    "RunningStats",
+                    "pass the number of values to keep, such as window=200",
+                )
+            })
             .transpose()?
             .flatten();
         let halflife = halflife
@@ -640,7 +699,7 @@ impl RunningStats {
         let mode = mode.unwrap_or(Mode::Whole);
         let stats = Self::wrap(core::RunningStats::new(mode));
         if let Some(values) = values {
-            let values = values_from(values, "RunningStats")?;
+            let values = values_from(values, "RunningStats", Bulk::Push)?;
             stats.push_values(py, &values, "RunningStats")?;
         }
         Ok(stats)
@@ -677,12 +736,13 @@ impl RunningStats {
     }
 
     /// Add many values in order, in one call: any iterable of numbers. A
-    /// NumPy array or an array.array of numbers is read as one block,
-    /// without converting each element. All or nothing.
+    /// one-dimensional NumPy array or array.array of 32- or 64-bit floats
+    /// or ints is read as one block, without converting each element. All
+    /// or nothing.
     ///
     /// Cost: O(1) per value.
     fn push_many(&self, py: Python<'_>, values: &Bound<'_, PyAny>) -> PyResult<()> {
-        let values = values_from(values, "push_many")?;
+        let values = values_from(values, "push_many", Bulk::Push)?;
         self.push_values(py, &values, "push_many")
     }
 
@@ -798,7 +858,7 @@ impl RunningStats {
     ///
     /// Cost: as one quantile, then O(1) per fraction.
     fn quantile_many(&self, py: Python<'_>, qs: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
-        let qs = values_from(qs, "quantile_many")?;
+        let qs = values_from(qs, "quantile_many", Bulk::Ask("quantile"))?;
         let (results, mode) = self.with(py, |stats| {
             let results: Vec<_> = qs.iter().map(|&q| (q, stats.quantile(q))).collect();
             (results, stats.mode())
@@ -842,7 +902,7 @@ impl RunningStats {
     ///
     /// Cost: O(1) per value.
     fn zscore_many(&self, py: Python<'_>, values: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
-        let values = values_from(values, "zscore_many")?;
+        let values = values_from(values, "zscore_many", Bulk::Ask("zscore"))?;
         Ok(self.with(py, |stats| {
             values.iter().map(|&value| stats.zscore(value)).collect()
         }))
@@ -864,10 +924,17 @@ impl RunningStats {
         let theirs = other.get().snapshot(py);
         let merged = self.lock(py).merge(&theirs);
         merged.map_err(|mode| {
+            // The core names the first summary that is not a whole stream,
+            // the argument before this one.
+            let which = if theirs.mode() == mode {
+                "but got one"
+            } else {
+                "but was called on one"
+            };
             PyTypeError::new_err(format!(
                 "merge combines whole-stream summaries only, made with RunningStats(), \
-                 but got one made with {}, and summaries that let old values go cannot \
-                 be combined meaningfully; to summarise several streams together, push \
+                 {which} made with {}; summaries that let old values go cannot be \
+                 combined meaningfully, so to summarise several streams together, push \
                  every value into one summary",
                 mode_source(mode)
             ))
@@ -884,7 +951,7 @@ impl RunningStats {
     /// The summary as a dict of plain numbers, which JSON can store and
     /// RunningStats.from_state rebuilds.
     ///
-    /// Cost: O(1).
+    /// Cost: O(1), or O(n) for a window of n values.
     fn state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let state = self.with(py, |stats| stats.state());
         state_to_dict(py, &state)
@@ -892,7 +959,7 @@ impl RunningStats {
 
     /// Rebuild a summary from the dict that state() returned.
     ///
-    /// Cost: O(1).
+    /// Cost: O(1), or O(n) for a window of n values.
     #[classmethod]
     fn from_state<'py>(
         cls: &Bound<'py, PyType>,
