@@ -37,12 +37,12 @@ last n values and a half-life. The time window follows in its own branch.
 - [x] `docs: plan runningstats whole stream, count window and half-life`
 - [x] `feat(structures): add RunningStats for whole streams`, with the
       moment cost measured: none, so always carried
-- [ ] `feat(structures): add the count window to RunningStats`
+- [x] `feat(structures): add the count window to RunningStats`
 - [ ] `feat(structures): add the half-life to RunningStats`
 - [ ] `test(structures): race RunningStats against rolling and runstats`
 - [ ] `test(structures): add a first-use task for RunningStats`
 
 ## Next step
 
-Add the count window to the core: a ring, sliding mean and variance,
-and monotonic queues for the extremes.
+Add the half-life to the core: decayed weights normalised as pandas'
+`ewm(halflife=n)` does, with its weighted variance.

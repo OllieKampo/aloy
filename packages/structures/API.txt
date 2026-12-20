@@ -80,7 +80,9 @@ class aloy.structures.PriorityQueue(items=None, *, reverse=None, ties=None)
     def push(self, /, item, priority)
     def push_many(self, /, items)
     def remove(self, /, item)
-class aloy.structures.RunningStats(values=None)
+class aloy.structures.RunningStats(values=None, *, window=None)
+    def __copy__(self, /)
+    def __deepcopy__(self, memo, /)
     def __eq__(self, value, /)
     def __ge__(self, value, /)
     def __gt__(self, value, /)
@@ -105,11 +107,16 @@ class aloy.structures.RunningStats(values=None)
     min: getset_descriptor
     def push(self, /, value)
     def push_many(self, /, values)
+    def quantile(self, /, q)
+    def quantile_many(self, /, qs)
     skewness: getset_descriptor
+    slope: getset_descriptor
     def state(self, /)
     stdev: getset_descriptor
     sum: getset_descriptor
+    def values(self, /)
     variance: getset_descriptor
+    window: getset_descriptor
     def zscore(self, /, value)
     def zscore_many(self, /, values)
 class aloy.structures.Trie(items=None, /, **kwargs)

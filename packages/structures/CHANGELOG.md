@@ -7,7 +7,7 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 
 ### Added
 
-- `RunningStats`, a stream of numbers summarised as it arrives: count, mean, variance, extremes, skewness, kurtosis and z-scores, with summaries that merge.
+- `RunningStats`, a stream of numbers summarised as it arrives, whole or over its last n values: count, mean, variance, extremes, percentiles, trend, skewness, kurtosis and z-scores, with whole-stream summaries that merge.
 - `Trie`, a dict with str keys that answers questions about prefixes, such as autocomplete and the longest match.
 - `IntervalTree`, ranges each with a value, that answers what overlaps a range or covers a point.
 - `DisjointSet`, groups that merge, with a fast answer to whether two items share a group.

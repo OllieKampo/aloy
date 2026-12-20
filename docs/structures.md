@@ -367,10 +367,11 @@ total.mean, total.stdev, total.skewness
 | `all_time_min`, `all_time_max` | The extremes of everything ever pushed | Every mode |
 | `skewness`, `kurtosis` | The shape of the distribution | Whole stream and both windows |
 | `slope` | The least-squares trend, per sample or per second | Both windows |
-| `quantile(q)` | An exact percentile | Both windows |
+| `quantile(q)`, `quantile_many(qs)` | An exact percentile | Both windows |
 | `values()` | The stored window, oldest first, as a block of floats that NumPy can wrap without converting each element | Both windows |
 | `merge(other)` | Combines two summaries | Whole stream |
 | `clear()` | Empties the summary and keeps its settings | Every mode |
+| `window` | The count window's size, or `None` | Every mode |
 | `state()`, `RunningStats.from_state(state)` | The summary as a dict of plain numbers, and the summary rebuilt from one | Every mode |
 
 - **One type, four modes.** The mode is chosen when the object is made, and the reads are the same in each. A read that a mode cannot support raises `TypeError`, whose message names a mode that can.
@@ -386,8 +387,9 @@ total.mean, total.stdev, total.skewness
 - **`values()` is a copy.** It returns an `array.array('d')`, which NumPy wraps without converting each element and which later pushes leave unchanged.
 - **`slope` is a fitted trend.** It is the least-squares line through the window: per sample in a count window and per second in a time window.
 - **`merge` works on whole-stream summaries only.** Two windows cannot be combined meaningfully.
+- **A window stays accurate.** Its mean and variance slide as values come and go, and sliding rounds a little each time. They are recomputed from the stored values once every n pushes, which costs two reads a push, and at once when their rounding could show, as when a burst of large values leaves a quiet window. Its extremes are kept in monotonic queues, so `min` and `max` cost O(1).
 - **Starting values and copies.** `RunningStats(values, window=200)` pushes the values first. `RunningStats(other)` copies another summary, settings included, unless settings are passed with it.
-- **The `repr` rebuilds it.** Outside a window a summary keeps none of its values, so the `repr` cannot list them. `state()` gives the summary as a dict of numbers that JSON can store, `RunningStats.from_state(state)` rebuilds it, and the `repr` is `RunningStats.from_state({...})` in every mode, or the plain constructor for an empty summary. A whole stream's state holds `count`, `mean`, `m2`, `m3`, `m4`, `min` and `max`, where `m2` to `m4` are the sums of the deviations from the mean raised to those powers. An empty one holds only `count`. A summary pickles and copies. Two are equal when their mode, setting and state are equal. A summary changes, so it cannot be hashed.
+- **The `repr` rebuilds it.** Outside a window a summary keeps none of its values, so the `repr` cannot list them. `state()` gives the summary as a dict of numbers that JSON can store, `RunningStats.from_state(state)` rebuilds it, and the `repr` is `RunningStats.from_state({...})` in every mode, or the plain constructor for an empty summary. A whole stream's state holds `count`, `mean`, `m2`, `m3`, `m4`, `min` and `max`, where `m2` to `m4` are the sums of the deviations from the mean raised to those powers. An empty one holds only `count`. A count window's state holds `window`, its `values`, oldest first, and `all_time_min` and `all_time_max`; its mean and variance are recomputed from the values, so a rebuilt window can differ from the original in the last digit. `copy.copy` and `RunningStats(other)` copy exactly. A summary pickles and copies. Two are equal when their mode, setting and state are equal. A summary changes, so it cannot be hashed.
 - **`push_many` reads a buffer as one block.** A NumPy array or an `array.array` of numbers is copied once, without converting each element, and two or more values are summarised in a batch: two passes over them, merged in once. That is faster than pushing them one at a time, and more accurate: the variance of 11, 12, 13, 14 and 15 comes out as the 2.5 that `statistics.variance` gives, where single pushes give 2.5000000000000004.
 - **Every call is atomic, reads included,** on free-threaded builds too.
 

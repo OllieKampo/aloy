@@ -3,7 +3,9 @@
 //! operations from a fixed seed, so every run is the same, and shrinks any
 //! failure to the shortest sequence that fails.
 
-use aloy_structures_core::running_stats::RunningStats;
+use std::num::NonZeroUsize;
+
+use aloy_structures_core::running_stats::{Mode, QuantileError, RunningStats};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 
@@ -38,13 +40,56 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-/// The reference: every value, and the textbook formulas over them.
+/// The reference: every value, and the textbook formulas over the last
+/// `window` of them, or all of them.
 #[derive(Default)]
 struct Model {
+    all: Vec<f64>,
     values: Vec<f64>,
+    window: Option<usize>,
 }
 
 impl Model {
+    fn extend(&mut self, values: impl IntoIterator<Item = f64>) {
+        for value in values {
+            self.all.push(value);
+            self.values.push(value);
+            if let Some(size) = self.window
+                && self.values.len() > size
+            {
+                self.values.remove(0);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.all.clear();
+        self.values.clear();
+    }
+
+    /// The least-squares slope of the values against their positions.
+    fn slope(&self) -> f64 {
+        let n = self.values.len() as f64;
+        let x_mean = (n - 1.0) / 2.0;
+        let y_mean = self.mean();
+        let (mut sxy, mut sxx) = (0.0, 0.0);
+        for (i, y) in self.values.iter().enumerate() {
+            sxy += (i as f64 - x_mean) * (y - y_mean);
+            sxx += (i as f64 - x_mean).powi(2);
+        }
+        sxy / sxx
+    }
+
+    /// numpy.quantile's default: linear between the neighbours.
+    fn quantile(&self, q: f64) -> f64 {
+        let mut sorted = self.values.clone();
+        sorted.sort_by(f64::total_cmp);
+        let position = q * (sorted.len() - 1) as f64;
+        let low = position.floor() as usize;
+        let high = (low + 1).min(sorted.len() - 1);
+        sorted[low] + (sorted[high] - sorted[low]) * (position - low as f64)
+    }
+
     fn mean(&self) -> f64 {
         self.values.iter().sum::<f64>() / self.values.len() as f64
     }
@@ -72,10 +117,24 @@ fn agree(actual: f64, expected: f64, scale: f64, tolerance: f64) -> bool {
     (actual - expected).abs() <= tolerance * scale.max(1.0)
 }
 
-fn check(stats: &RunningStats, model: &Model) -> Result<(), TestCaseError> {
+fn check(stats: &mut RunningStats, model: &Model) -> Result<(), TestCaseError> {
     let n = model.values.len();
     prop_assert_eq!(stats.count(), n as u64);
-    let size = model.values.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+    if model.window.is_some() {
+        prop_assert_eq!(stats.values(), Some(model.values.clone()));
+    }
+    let size = model.all.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+    if let (Some(&first), Some(&last)) = (model.all.first(), model.all.last()) {
+        let _ = (first, last);
+        let all_min = model.all.iter().copied().fold(f64::INFINITY, f64::min);
+        let all_max = model.all.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        prop_assert_eq!(
+            (stats.all_time_min(), stats.all_time_max()),
+            (all_min, all_max)
+        );
+    } else {
+        prop_assert!(stats.all_time_min().is_nan());
+    }
     if n == 0 {
         prop_assert!(stats.mean().is_nan() && stats.min().is_nan());
         prop_assert_eq!(stats.sum(), 0.0);
@@ -101,7 +160,24 @@ fn check(stats: &RunningStats, model: &Model) -> Result<(), TestCaseError> {
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
     prop_assert_eq!((stats.min(), stats.max()), (min, max));
-    prop_assert_eq!((stats.all_time_min(), stats.all_time_max()), (min, max));
+    if model.window.is_some() {
+        for q in [0.0, 0.1, 0.5, 0.95, 1.0] {
+            let expected = model.quantile(q);
+            let actual = stats.quantile(q).unwrap();
+            prop_assert!(
+                agree(actual, expected, size, 1e-12),
+                "quantile {} {} against {}",
+                q,
+                actual,
+                expected
+            );
+            prop_assert!(min <= actual && actual <= max);
+        }
+        prop_assert_eq!(stats.quantile(1.5), Err(QuantileError::OutOfRange));
+    } else {
+        prop_assert_eq!(stats.quantile(0.5), Err(QuantileError::NoValues));
+        prop_assert_eq!(stats.slope(), None);
+    }
     if n < 2 {
         prop_assert!(stats.variance().is_nan());
         return Ok(());
@@ -115,6 +191,20 @@ fn check(stats: &RunningStats, model: &Model) -> Result<(), TestCaseError> {
         stats.variance(),
         variance
     );
+    if model.window.is_some() {
+        let slope = model.slope();
+        prop_assert!(
+            agree(
+                stats.slope().unwrap(),
+                slope,
+                (max - min).max(slope.abs()),
+                1e-9
+            ),
+            "slope {:?} against {}",
+            stats.slope(),
+            slope
+        );
+    }
     if model.all_equal() {
         prop_assert_eq!(stats.variance(), 0.0);
         prop_assert!(stats.skewness().unwrap().is_nan());
@@ -151,44 +241,66 @@ proptest! {
     })]
 
     #[test]
-    fn matches_a_model_that_keeps_every_value(ops in prop::collection::vec(op(), 0..60)) {
-        let mut stats = RunningStats::whole();
-        let mut model = Model::default();
-        for op in ops {
-            match op {
-                Op::Push(value) => {
-                    stats.push(value).unwrap();
-                    model.values.push(value);
+    fn a_whole_stream_matches_a_model_that_keeps_every_value(
+        ops in prop::collection::vec(op(), 0..60),
+    ) {
+        run(Mode::Whole, None, ops)?;
+    }
+
+    #[test]
+    fn a_window_matches_a_model_that_keeps_every_value(
+        size in 1_usize..12,
+        ops in prop::collection::vec(op(), 0..60),
+    ) {
+        run(Mode::Window(NonZeroUsize::new(size).unwrap()), Some(size), ops)?;
+    }
+}
+
+fn run(mode: Mode, window: Option<usize>, ops: Vec<Op>) -> Result<(), TestCaseError> {
+    let mut stats = RunningStats::new(mode);
+    let mut model = Model {
+        window,
+        ..Model::default()
+    };
+    for op in ops {
+        match op {
+            Op::Push(value) => {
+                stats.push(value).unwrap();
+                model.extend([value]);
+            }
+            Op::PushSlice(values) => {
+                stats.push_slice(&values).unwrap();
+                model.extend(values);
+            }
+            Op::Merge(values) => {
+                let mut other = RunningStats::whole();
+                for &value in &values {
+                    other.push(value).unwrap();
                 }
-                Op::PushSlice(values) => {
-                    stats.push_slice(&values).unwrap();
-                    model.values.extend(values);
-                }
-                Op::Merge(values) => {
-                    let mut other = RunningStats::whole();
-                    for &value in &values {
-                        other.push(value).unwrap();
-                    }
+                if window.is_some() {
+                    prop_assert_eq!(stats.merge(&other), Err(mode));
+                } else {
                     stats.merge(&other).unwrap();
-                    model.values.extend(values);
-                }
-                Op::PushSliceWithNan(mut values) => {
-                    let before = stats.state();
-                    values.push(f64::NAN);
-                    prop_assert!(stats.push_slice(&values).is_err());
-                    prop_assert_eq!(stats.state(), before);
-                }
-                Op::Clear => {
-                    stats.clear();
-                    model.values.clear();
-                }
-                Op::Rebuild => {
-                    let rebuilt = RunningStats::from_state(stats.state()).unwrap();
-                    prop_assert_eq!(&rebuilt, &stats);
-                    stats = rebuilt;
+                    model.extend(values);
                 }
             }
-            check(&stats, &model)?;
+            Op::PushSliceWithNan(mut values) => {
+                let before = stats.state();
+                values.push(f64::NAN);
+                prop_assert!(stats.push_slice(&values).is_err());
+                prop_assert_eq!(stats.state(), before);
+            }
+            Op::Clear => {
+                stats.clear();
+                model.clear();
+            }
+            Op::Rebuild => {
+                let rebuilt = RunningStats::from_state(stats.state()).unwrap();
+                prop_assert_eq!(&rebuilt, &stats);
+                stats = rebuilt;
+            }
         }
+        check(&mut stats, &model)?;
     }
+    Ok(())
 }

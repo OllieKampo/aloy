@@ -8,6 +8,7 @@ import pickle
 import re
 import statistics
 import threading
+from collections import deque
 from decimal import Decimal
 from fractions import Fraction
 
@@ -56,6 +57,26 @@ def test_the_outlier_example_reports_only_the_outlier() -> None:
         latency.push(sample)
     assert outliers == [40.0]
     assert latency.all_time_max == 40.0
+
+
+def test_the_latency_example_reads_its_window() -> None:
+    latency = RunningStats(window=200)
+    samples = [20.0 + (i * 7) % 13 for i in range(1_000)]
+    samples[500] = 400.0
+    outliers = []
+    for sample in samples:
+        if latency.count >= 30 and abs(latency.zscore(sample)) > 3:
+            outliers.append(sample)
+        latency.push(sample)
+    window = samples[-200:]
+    assert outliers == [400.0]
+    assert latency.count == 200
+    assert (
+        latency.quantile(0.95)
+        == statistics.quantiles(window, n=20, method="inclusive")[18]
+    )
+    assert (latency.min, latency.max) == (min(window), max(window))
+    assert latency.all_time_max == 400.0
 
 
 # Behaviour.
@@ -355,6 +376,219 @@ def test_from_state_refuses_what_state_never_gives(
     assert str(caught.value).endswith("; pass a dict that state() returned")
 
 
+# Windows.
+
+
+def test_a_window_summarises_only_its_last_values() -> None:
+    stats = RunningStats([100.0, -50.0, 1.0, 2.0, 6.0], window=3)
+    assert stats.window == 3
+    assert RunningStats().window is None
+    assert stats.count == 3
+    assert stats.values() == array.array("d", [1.0, 2.0, 6.0])
+    assert close(stats.mean, 3.0)
+    assert close(stats.sum, 9.0)
+    assert close(stats.variance, statistics.variance([1.0, 2.0, 6.0]))
+    assert (stats.min, stats.max) == (1.0, 6.0)
+    assert (stats.all_time_min, stats.all_time_max) == (-50.0, 100.0)
+    fresh = RunningStats([1.0, 2.0, 6.0])
+    assert close(stats.skewness, fresh.skewness)
+    assert close(stats.kurtosis, fresh.kurtosis)
+
+
+def test_values_are_a_copy_that_later_pushes_leave_alone() -> None:
+    stats = RunningStats([1, 2], window=2)
+    values = stats.values()
+    stats.push(3)
+    assert values == array.array("d", [1.0, 2.0])
+    assert stats.values() == array.array("d", [2.0, 3.0])
+    assert memoryview(values).format == "d"
+    assert RunningStats(window=2).values() == array.array("d")
+
+
+def test_quantiles_interpolate_as_numpy_does() -> None:
+    stats = RunningStats([4, 1, 3, 2], window=10)
+    # numpy.quantile([4, 1, 3, 2], q) for each q.
+    expected = {0: 1.0, 0.25: 1.75, 0.5: 2.5, 0.9: 3.7, 1: 4.0}
+    for q, value in expected.items():
+        assert close(stats.quantile(q), value), q
+    assert stats.quantile_many(list(expected)) == [
+        pytest.approx(value) for value in expected.values()
+    ]
+    assert stats.quantile_many(array.array("d", [0.5])) == [2.5]
+    assert math.isnan(RunningStats(window=3).quantile(0.5))
+
+
+def test_slope_is_the_least_squares_trend_per_value() -> None:
+    battery = RunningStats([90.0, 81.4, 81.1, 80.9, 80.2], window=4)
+    fitted = statistics.linear_regression(range(4), [81.4, 81.1, 80.9, 80.2])
+    assert close(battery.slope, fitted.slope)
+    assert battery.slope < 0
+    assert RunningStats([5, 5, 5], window=3).slope == 0.0
+    assert math.isnan(RunningStats([5], window=3).slope)
+
+
+def test_a_window_that_falls_quiet_after_a_burst_reads_exactly() -> None:
+    stats = RunningStats([999_998.375, 0.0, 0.0, 0.125], window=3)
+    assert close(stats.variance, statistics.variance([0.0, 0.0, 0.125]), 1e-15)
+    stats = RunningStats([1e12, -3e11, 7e12, 0.1, 0.1, 0.1], window=3)
+    assert stats.variance == 0.0
+    assert stats.zscore(0.1) == 0.0
+
+
+def test_a_window_is_a_source_of_values() -> None:
+    recent = RunningStats([9, 1, 2, 3], window=3)
+    assert RunningStats(recent) == recent
+    narrower = RunningStats(recent, window=2)
+    assert narrower.values() == array.array("d", [2.0, 3.0])
+    assert narrower.all_time_max == 3.0
+    total = RunningStats()
+    total.push_many(recent)
+    assert total == RunningStats([1, 2, 3])
+
+
+def test_reads_a_whole_stream_cannot_give_name_a_window() -> None:
+    stats = RunningStats([1, 2, 3])
+    pattern = (
+        r"needs stored values, which a summary made with RunningStats\(\) does not "
+        r"keep, .*; make it with RunningStats\(window=n\)"
+    )
+    with pytest.raises(TypeError, match=r"^slope " + pattern):
+        _ = stats.slope
+    with pytest.raises(TypeError, match=r"^quantile " + pattern):
+        stats.quantile(0.5)
+    with pytest.raises(TypeError, match=r"^quantile_many " + pattern):
+        stats.quantile_many([0.5])
+    with pytest.raises(TypeError, match=r"^values " + pattern):
+        stats.values()
+
+
+@pytest.mark.parametrize(
+    ("q", "error", "pattern"),
+    [
+        (
+            95,
+            ValueError,
+            r"quantile takes q from 0 to 1, but got 95; for the 95th "
+            r"percentile, pass 0\.95",
+        ),
+        (-0.5, ValueError, r"quantile takes q from 0 to 1, but got -0\.5$"),
+        (nan, ValueError, r"quantile takes q from 0 to 1, but got NaN$"),
+        ("0.5", TypeError, r"quantile takes a number, but got '0\.5' \(str\)"),
+    ],
+)
+def test_quantile_refuses_a_fraction_outside_0_to_1(
+    q: object, error: type[Exception], pattern: str
+) -> None:
+    with pytest.raises(error, match=pattern):
+        RunningStats([1, 2], window=2).quantile(q)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("window", "error", "pattern"),
+    [
+        (0, ValueError, r"needs window to be 1 or more, but got 0"),
+        (-3, ValueError, r"needs window to be 1 or more, but got -3"),
+        (2.5, TypeError, r"needs window to be an int, but got 2\.5 \(float\)"),
+        (True, TypeError, r"needs window to be an int, but got True \(bool\)"),
+        ("3", TypeError, r"needs window to be an int, but got '3' \(str\)"),
+    ],
+)
+def test_a_window_must_be_a_positive_int(
+    window: object, error: type[Exception], pattern: str
+) -> None:
+    with pytest.raises(error, match=r"^RunningStats " + pattern + r"; pass the"):
+        RunningStats(window=window)  # type: ignore[arg-type]
+
+
+def test_windows_do_not_merge() -> None:
+    window = RunningStats([1], window=3)
+    pattern = (
+        r"merge combines whole-stream summaries only, made with RunningStats\(\), "
+        r"but got one made with RunningStats\(window=3\)"
+    )
+    with pytest.raises(TypeError, match=pattern):
+        window.merge(RunningStats([1]))
+    total = RunningStats([2])
+    with pytest.raises(TypeError, match=pattern):
+        total.merge(window)
+    assert total == RunningStats([2])
+
+
+def test_a_whole_stream_is_not_a_source_of_values() -> None:
+    with pytest.raises(TypeError, match=r"whole-stream RunningStats, which keeps no"):
+        RunningStats(RunningStats([1]), window=2)
+
+
+def test_a_window_state_lists_its_values_and_round_trips() -> None:
+    stats = RunningStats([9, 1, 2, 4], window=3)
+    state = stats.state()
+    assert state == {
+        "window": 3,
+        "values": [1.0, 2.0, 4.0],
+        "all_time_min": 1.0,
+        "all_time_max": 9.0,
+    }
+    assert RunningStats.from_state(json.loads(json.dumps(state))) == stats
+    assert RunningStats(window=3).state() == {"window": 3, "values": []}
+    assert RunningStats.from_state({"window": 3, "values": []}) == RunningStats(
+        window=3
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "error", "pattern"),
+    [
+        ({"window": 2, "count": 1}, ValueError, r"the key 'count', but a window's"),
+        ({"window": 0, "values": []}, ValueError, r"window to be 1 or more"),
+        ({"window": 2}, ValueError, r"needs the key 'values' in a window's"),
+        ({"window": 2, "values": (1, 2)}, TypeError, r"'values' to be a list"),
+        ({"window": 2, "values": [1, "2"]}, TypeError, r"element 1 is '2' \(str\)"),
+        ({"window": 2, "values": [1]}, ValueError, r"the key 'all_time_min' when"),
+        (
+            {"window": 1, "values": [1, 2], "all_time_min": 1, "all_time_max": 2},
+            ValueError,
+            r"a window cannot hold more values than its size",
+        ),
+        (
+            {"window": 2, "values": [1, 5], "all_time_min": 1, "all_time_max": 2},
+            ValueError,
+            r"every value must lie between all_time_min and all_time_max",
+        ),
+    ],
+)
+def test_from_state_refuses_a_window_state_that_state_never_gives(
+    state: object, error: type[Exception], pattern: str
+) -> None:
+    with pytest.raises(error, match=pattern):
+        RunningStats.from_state(state)  # type: ignore[arg-type]
+
+
+def test_a_window_prints_as_code_that_rebuilds_it() -> None:
+    assert repr(RunningStats(window=3)) == "RunningStats(window=3)"
+    stats = RunningStats([9, 1, 2.5], window=2)
+    assert repr(stats) == (
+        "RunningStats.from_state({'window': 2, 'values': [1.0, 2.5], "
+        "'all_time_min': 1.0, 'all_time_max': 9.0})"
+    )
+    assert eval(repr(stats)) == stats
+    assert eval(repr(RunningStats(window=3))) == RunningStats(window=3)
+
+
+def test_a_copy_of_a_window_is_exact_and_independent() -> None:
+    stats = RunningStats(window=5)
+    for i in range(23):
+        stats.push(i * 0.1)
+    for duplicate in (copy.copy(stats), copy.deepcopy(stats), RunningStats(stats)):
+        assert duplicate.window == 5
+        assert duplicate.mean.hex() == stats.mean.hex()
+        assert duplicate.variance.hex() == stats.variance.hex()
+        duplicate.push(100)
+        assert stats.max < 100
+    restored = pickle.loads(pickle.dumps(stats))
+    assert restored == stats
+    assert close(restored.variance, stats.variance)
+
+
 # Protocols.
 
 
@@ -480,6 +714,44 @@ def test_matches_the_statistics_module(steps: list[tuple[str, list[float]]]) -> 
     assert RunningStats.from_state(stats.state()) == stats
 
 
+@settings(derandomize=True, max_examples=300, deadline=None)
+@given(
+    st.integers(min_value=1, max_value=12),
+    st.lists(
+        st.one_of(
+            finite.map(lambda v: [v]),
+            st.lists(finite, max_size=20),
+        ),
+        max_size=20,
+    ),
+)
+def test_a_window_matches_a_deque_and_the_statistics_module(
+    size: int, batches: list[list[float]]
+) -> None:
+    stats = RunningStats(window=size)
+    model: deque[float] = deque(maxlen=size)
+    for batch in batches:
+        if len(batch) == 1:
+            stats.push(batch[0])
+        else:
+            stats.push_many(batch)
+        model.extend(batch)
+    assert list(stats.values()) == list(model)
+    assert stats.count == len(model)
+    if not model:
+        return
+    scale = max(abs(v) for v in model)
+    assert math.isclose(stats.mean, statistics.fmean(model), abs_tol=1e-9 * scale)
+    assert (stats.min, stats.max) == (min(model), max(model))
+    if len(model) >= 2:
+        spread = (max(model) - min(model)) ** 2
+        variance = statistics.variance(model)
+        assert math.isclose(stats.variance, variance, abs_tol=1e-9 * max(spread, 1))
+        median = statistics.quantiles(model, n=2, method="inclusive")[0]
+        assert math.isclose(stats.quantile(0.5), median, abs_tol=1e-9 * scale)
+    assert RunningStats.from_state(stats.state()) == stats
+
+
 # Threads: on free-threaded builds these run truly in parallel.
 
 
@@ -556,3 +828,22 @@ def test_threads_pushing_large_batches_and_merging_lose_nothing() -> None:
     assert stats.count == threads * (2 * batch + 1)
     assert stats.min == 0.0
     assert stats.max == 9.0
+
+
+def test_threads_sharing_a_window_keep_it_whole() -> None:
+    stats = RunningStats(window=100)
+    threads, each = 6, 3_000
+
+    def work(index: int) -> None:
+        for n in range(each):
+            stats.push_many([float(index), float(index)])
+            if n % 25 == 0:
+                # Values arrive in equal pairs and the window is even, so a
+                # read that saw half a bulk push would find a broken pair.
+                values = stats.values().tolist()
+                assert values[0::2] == values[1::2]
+                assert 0.0 <= stats.quantile(0.5) <= threads - 1
+
+    run_threads(threads, work)
+    assert stats.count == 100
+    assert stats.all_time_max == threads - 1

@@ -6,12 +6,17 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use aloy_structures_core::running_stats::{self as core, BadState, NotFinite, State};
+use std::num::NonZeroUsize;
+
+use aloy_structures_core::running_stats::{
+    self as core, BadState, Mode, NotFinite, QuantileError, State,
+};
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString, PyTuple, PyType};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 
 use crate::shared::{DETACH_AT, describe, repr_of};
 
@@ -109,10 +114,13 @@ fn values_from(object: &Bound<'_, PyAny>, call: &str) -> PyResult<Vec<f64>> {
         )));
     }
     if let Ok(other) = object.cast::<RunningStats>() {
+        if let Some(values) = other.get().with(object.py(), |stats| stats.values()) {
+            return Ok(values);
+        }
         return Err(PyTypeError::new_err(format!(
-            "{call} takes numbers, but got a RunningStats, which keeps no values to \
-             push; combine whole-stream summaries with merge, as in total.merge({})",
-            other.repr()?
+            "{call} takes numbers, but got a whole-stream RunningStats, which keeps no \
+             values to push; combine whole-stream summaries with merge, as in \
+             total.merge(other)"
         )));
     }
     if let Some(values) = values_from_buffer(object) {
@@ -171,6 +179,19 @@ fn state_to_dict<'py>(py: Python<'py>, state: &State) -> PyResult<Bound<'py, PyD
                 dict.set_item("max", max)?;
             }
         }
+        State::Window {
+            size,
+            ref values,
+            all_time_min,
+            all_time_max,
+        } => {
+            dict.set_item("window", size.get())?;
+            dict.set_item("values", PyList::new(py, values)?)?;
+            if !values.is_empty() {
+                dict.set_item("all_time_min", all_time_min)?;
+                dict.set_item("all_time_max", all_time_max)?;
+            }
+        }
     }
     Ok(dict)
 }
@@ -178,10 +199,32 @@ fn state_to_dict<'py>(py: Python<'py>, state: &State) -> PyResult<Bound<'py, PyD
 /// The keys of a whole stream's state, in the order `state()` gives them.
 const WHOLE_KEYS: [&str; 7] = ["count", "mean", "m2", "m3", "m4", "min", "max"];
 
+/// The keys of a window's state, in the order `state()` gives them.
+const WINDOW_KEYS: [&str; 4] = ["window", "values", "all_time_min", "all_time_max"];
+
 /// How to get a state that `from_state` accepts, for its messages.
 const STATE_FIX: &str = "pass a dict that state() returned";
 
+/// A float in a state, which may be written as an int, as JSON may.
+fn state_number(dict: &Bound<'_, PyDict>, key: &str, when: &str) -> PyResult<f64> {
+    let value = dict.get_item(key)?.ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "from_state needs the key '{key}'{when}; {STATE_FIX}"
+        ))
+    })?;
+    if value.is_instance_of::<PyBool>()
+        || !(value.is_instance_of::<PyFloat>() || value.is_instance_of::<PyInt>())
+    {
+        return Err(PyTypeError::new_err(format!(
+            "from_state needs '{key}' to be a float, but got {}; {STATE_FIX}",
+            describe(&value)
+        )));
+    }
+    value.extract()
+}
+
 /// Reads a state dict back, checking its keys and the type of each value.
+/// The keys say the mode: a window's state has `window`.
 fn state_from_dict(state: &Bound<'_, PyAny>) -> PyResult<State> {
     let dict = state.cast::<PyDict>().map_err(|_| {
         PyTypeError::new_err(format!(
@@ -189,23 +232,32 @@ fn state_from_dict(state: &Bound<'_, PyAny>) -> PyResult<State> {
             describe(state)
         ))
     })?;
+    let (keys, mode): (&[&str], &str) = if dict.contains("window")? {
+        (&WINDOW_KEYS, "a window's")
+    } else {
+        (&WHOLE_KEYS, "a whole stream's")
+    };
     for key in dict.keys() {
         let known = key
             .extract::<String>()
-            .is_ok_and(|key| WHOLE_KEYS.contains(&key.as_str()));
+            .is_ok_and(|key| keys.contains(&key.as_str()));
         if !known {
             return Err(PyValueError::new_err(format!(
-                "from_state got the key {}, but a state's keys are {}; {STATE_FIX}",
+                "from_state got the key {}, but {mode} state has the keys {}; {STATE_FIX}",
                 repr_of(&key),
-                WHOLE_KEYS.join(", ")
+                keys.join(", ")
             )));
         }
+    }
+    if dict.contains("window")? {
+        return window_state_from_dict(dict);
     }
     let count = match dict.get_item("count")? {
         Some(count) => count_from(&count)?,
         None => {
             return Err(PyValueError::new_err(format!(
-                "from_state needs the key 'count', which every state has; {STATE_FIX}"
+                "from_state needs the key 'count' in a whole stream's state, or 'window' \
+                 in a window's; {STATE_FIX}"
             )));
         }
     };
@@ -220,30 +272,67 @@ fn state_from_dict(state: &Bound<'_, PyAny>) -> PyResult<State> {
             max: 0.0,
         });
     }
-    let number = |key: &str| -> PyResult<f64> {
-        let value = dict.get_item(key)?.ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "from_state needs the key '{key}' when count is above 0; {STATE_FIX}"
+    let when = " when count is above 0";
+    Ok(State::Whole {
+        count,
+        mean: state_number(dict, "mean", when)?,
+        m2: state_number(dict, "m2", when)?,
+        m3: state_number(dict, "m3", when)?,
+        m4: state_number(dict, "m4", when)?,
+        min: state_number(dict, "min", when)?,
+        max: state_number(dict, "max", when)?,
+    })
+}
+
+fn window_state_from_dict(dict: &Bound<'_, PyDict>) -> PyResult<State> {
+    let size = dict
+        .get_item("window")?
+        .map(|size| window_from(&size, "from_state"))
+        .transpose()?
+        .flatten()
+        .ok_or_else(|| {
+            PyTypeError::new_err(format!(
+                "from_state needs 'window' to be an int of 1 or more, but got None; {STATE_FIX}"
             ))
         })?;
+    let listed = dict.get_item("values")?.ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "from_state needs the key 'values' in a window's state; {STATE_FIX}"
+        ))
+    })?;
+    let list = listed.cast::<PyList>().map_err(|_| {
+        PyTypeError::new_err(format!(
+            "from_state needs 'values' to be a list of floats, but got {}; {STATE_FIX}",
+            describe(&listed)
+        ))
+    })?;
+    let mut values = Vec::with_capacity(list.len());
+    for (index, value) in list.iter().enumerate() {
         if value.is_instance_of::<PyBool>()
             || !(value.is_instance_of::<PyFloat>() || value.is_instance_of::<PyInt>())
         {
             return Err(PyTypeError::new_err(format!(
-                "from_state needs '{key}' to be a float, but got {}; {STATE_FIX}",
+                "from_state needs 'values' to hold floats, but element {index} is {}; \
+                 {STATE_FIX}",
                 describe(&value)
             )));
         }
-        value.extract()
-    };
-    Ok(State::Whole {
-        count,
-        mean: number("mean")?,
-        m2: number("m2")?,
-        m3: number("m3")?,
-        m4: number("m4")?,
-        min: number("min")?,
-        max: number("max")?,
+        values.push(value.extract()?);
+    }
+    if values.is_empty() {
+        return Ok(State::Window {
+            size,
+            values,
+            all_time_min: 0.0,
+            all_time_max: 0.0,
+        });
+    }
+    let when = " when 'values' is not empty";
+    Ok(State::Window {
+        size,
+        values,
+        all_time_min: state_number(dict, "all_time_min", when)?,
+        all_time_max: state_number(dict, "all_time_max", when)?,
     })
 }
 
@@ -260,6 +349,78 @@ fn count_from(count: &Bound<'_, PyAny>) -> PyResult<u64> {
             repr_of(count)
         ))
     })
+}
+
+/// Reads a window size for `call`: an int of 1 or more, or None.
+fn window_from(window: &Bound<'_, PyAny>, call: &str) -> PyResult<Option<NonZeroUsize>> {
+    if window.is_none() {
+        return Ok(None);
+    }
+    let fix = "pass the number of values to keep, such as window=200";
+    if window.is_instance_of::<PyBool>() || !window.is_instance_of::<PyInt>() {
+        return Err(PyTypeError::new_err(format!(
+            "{call} needs window to be an int, but got {}; {fix}",
+            describe(window)
+        )));
+    }
+    window
+        .extract::<usize>()
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .map(Some)
+        .ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "{call} needs window to be 1 or more, but got {}; {fix}",
+                repr_of(window)
+            ))
+        })
+}
+
+/// How a summary of this mode is made, as Python source.
+fn mode_source(mode: Mode) -> String {
+    match mode {
+        Mode::Whole => String::from("RunningStats()"),
+        Mode::Window(size) => format!("RunningStats(window={size})"),
+    }
+}
+
+/// The error for a read that the summary's mode cannot give.
+fn unsupported(read: &str, mode: Mode, reason: &str) -> PyErr {
+    PyTypeError::new_err(format!(
+        "{read} needs stored values, which a summary made with {} does not keep, \
+         because {reason}; make it with RunningStats(window=n) to keep the last n values",
+        mode_source(mode)
+    ))
+}
+
+/// Wraps floats as an `array.array('d')`, which NumPy reads without
+/// converting each element.
+fn float_array<'py>(py: Python<'py>, values: &[f64]) -> PyResult<Bound<'py, PyAny>> {
+    static ARRAY: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    let array = ARRAY.import(py, "array", "array")?.call1(("d",))?;
+    let bytes: Vec<u8> = values
+        .iter()
+        .flat_map(|value| value.to_ne_bytes())
+        .collect();
+    array.call_method1("frombytes", (PyBytes::new(py, &bytes),))?;
+    Ok(array)
+}
+
+/// The error for a quantile that cannot be read.
+fn quantile_error(refused: QuantileError, q: f64, mode: Mode, call: &str) -> PyErr {
+    match refused {
+        QuantileError::NoValues => {
+            unsupported(call, mode, "a quantile is read from the values themselves")
+        }
+        QuantileError::OutOfRange => {
+            let hint = if (1.0..=100.0).contains(&q) {
+                format!("; for the {q}th percentile, pass {}", q / 100.0)
+            } else {
+                String::new()
+            };
+            PyValueError::new_err(format!("{call} takes q from 0 to 1, but got {q}{hint}"))
+        }
+    }
 }
 
 fn bad_state(refused: BadState) -> PyErr {
@@ -291,8 +452,19 @@ impl RunningStats {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn read<R>(&self, py: Python<'_>, read: impl FnOnce(&core::RunningStats) -> R) -> R {
-        read(&self.lock(py))
+    /// Runs `work` under the lock. Reads take the summary mutably too: a
+    /// window keeps what it computes on reading until the next push.
+    fn with<R>(&self, py: Python<'_>, work: impl FnOnce(&mut core::RunningStats) -> R) -> R {
+        work(&mut self.lock(py))
+    }
+
+    /// A copy of the same class holding a copy of this summary.
+    fn duplicate<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let copy = slf.get().snapshot(py);
+        let made = slf.get_type().call0()?;
+        *made.cast::<RunningStats>()?.get().lock(py) = copy;
+        Ok(made)
     }
 
     /// A copy of the summary, taken under its lock and released at once.
@@ -315,18 +487,40 @@ impl RunningStats {
 #[pymethods]
 impl RunningStats {
     #[new]
-    #[pyo3(signature = (values=None), text_signature = "(values=None)")]
-    fn new(py: Python<'_>, values: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
-        let Some(values) = values else {
-            return Ok(Self::wrap(core::RunningStats::whole()));
-        };
-        if let Ok(other) = values.cast::<RunningStats>() {
+    #[pyo3(
+        signature = (values=None, *, window=None),
+        text_signature = "(values=None, *, window=None)"
+    )]
+    fn new(
+        py: Python<'_>,
+        values: Option<&Bound<'_, PyAny>>,
+        window: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let window = window
+            .map(|window| window_from(window, "RunningStats"))
+            .transpose()?
+            .flatten();
+        if let Some(other) = values.and_then(|values| values.cast::<RunningStats>().ok())
+            && window.is_none()
+        {
             return Ok(Self::wrap(other.get().snapshot(py)));
         }
-        let values = values_from(values, "RunningStats")?;
-        let stats = Self::wrap(core::RunningStats::whole());
-        stats.push_values(py, &values, "RunningStats")?;
+        let mode = window.map_or(Mode::Whole, Mode::Window);
+        let stats = Self::wrap(core::RunningStats::new(mode));
+        if let Some(values) = values {
+            let values = values_from(values, "RunningStats")?;
+            stats.push_values(py, &values, "RunningStats")?;
+        }
         Ok(stats)
+    }
+
+    /// The number of values a window keeps, or None for a whole stream.
+    #[getter]
+    fn window(&self, py: Python<'_>) -> Option<usize> {
+        match self.with(py, |stats| stats.mode()) {
+            Mode::Window(size) => Some(size.get()),
+            Mode::Whole => None,
+        }
     }
 
     /// Add a value. A value that is not finite raises ValueError and
@@ -353,71 +547,71 @@ impl RunningStats {
     /// The number of values summarised.
     #[getter]
     fn count(&self, py: Python<'_>) -> u64 {
-        self.read(py, core::RunningStats::count)
+        self.with(py, |stats| stats.count())
     }
 
     /// The sum of the values summarised: 0.0 when there are none.
     #[getter]
     fn sum(&self, py: Python<'_>) -> f64 {
-        self.read(py, core::RunningStats::sum)
+        self.with(py, |stats| stats.sum())
     }
 
     /// The mean, or nan when there are no values.
     #[getter]
     fn mean(&self, py: Python<'_>) -> f64 {
-        self.read(py, core::RunningStats::mean)
+        self.with(py, |stats| stats.mean())
     }
 
     /// The variance, dividing by n - 1 as statistics.variance does. nan
     /// below two values.
     #[getter]
     fn variance(&self, py: Python<'_>) -> f64 {
-        self.read(py, core::RunningStats::variance)
+        self.with(py, |stats| stats.variance())
     }
 
     /// The standard deviation, the square root of the variance, as
     /// statistics.stdev gives it. nan below two values.
     #[getter]
     fn stdev(&self, py: Python<'_>) -> f64 {
-        self.read(py, core::RunningStats::stdev)
+        self.with(py, |stats| stats.stdev())
     }
 
     /// The smallest value summarised, or nan when there are none.
     #[getter]
     fn min(&self, py: Python<'_>) -> f64 {
-        self.read(py, core::RunningStats::min)
+        self.with(py, |stats| stats.min())
     }
 
     /// The largest value summarised, or nan when there are none.
     #[getter]
     fn max(&self, py: Python<'_>) -> f64 {
-        self.read(py, core::RunningStats::max)
+        self.with(py, |stats| stats.max())
     }
 
     /// The smallest value ever pushed, whatever the mode, or nan.
     #[getter]
     fn all_time_min(&self, py: Python<'_>) -> f64 {
-        self.read(py, core::RunningStats::all_time_min)
+        self.with(py, |stats| stats.all_time_min())
     }
 
     /// The largest value ever pushed, whatever the mode, or nan.
     #[getter]
     fn all_time_max(&self, py: Python<'_>) -> f64 {
-        self.read(py, core::RunningStats::all_time_max)
+        self.with(py, |stats| stats.all_time_max())
     }
 
     /// The standard deviation as a fraction of the mean's size:
     /// stdev / abs(mean).
     #[getter]
     fn coefficient_of_variation(&self, py: Python<'_>) -> f64 {
-        self.read(py, core::RunningStats::coefficient_of_variation)
+        self.with(py, |stats| stats.coefficient_of_variation())
     }
 
     /// The skewness, as scipy.stats.skew gives it by default. nan below two
     /// values and when every value is the same.
     #[getter]
     fn skewness(&self, py: Python<'_>) -> f64 {
-        self.read(py, |stats| stats.skewness().unwrap_or(f64::NAN))
+        self.with(py, |stats| stats.skewness().unwrap_or(f64::NAN))
     }
 
     /// The kurtosis, as scipy.stats.kurtosis gives it by default, so a
@@ -425,7 +619,64 @@ impl RunningStats {
     /// is the same.
     #[getter]
     fn kurtosis(&self, py: Python<'_>) -> f64 {
-        self.read(py, |stats| stats.kurtosis().unwrap_or(f64::NAN))
+        self.with(py, |stats| stats.kurtosis().unwrap_or(f64::NAN))
+    }
+
+    /// The least-squares trend of a window's values: the change per value,
+    /// fitted through the whole window. nan below two values.
+    ///
+    /// Cost: O(n) for a window of n values, then O(1) until the next push.
+    #[getter]
+    fn slope(&self, py: Python<'_>) -> PyResult<f64> {
+        let (slope, mode) = self.with(py, |stats| (stats.slope(), stats.mode()));
+        slope
+            .ok_or_else(|| unsupported("slope", mode, "a trend is fitted to the values themselves"))
+    }
+
+    /// The value below which a fraction q of a window's values lie, q
+    /// running from 0 to 1, interpolated between neighbours as
+    /// numpy.quantile does by default. nan for an empty window.
+    ///
+    /// Cost: O(n log n) for a window of n values, then O(1) until the next
+    /// push.
+    fn quantile(&self, py: Python<'_>, q: &Bound<'_, PyAny>) -> PyResult<f64> {
+        let q = value_from(q, "quantile")?;
+        let (result, mode) = self.with(py, |stats| (stats.quantile(q), stats.mode()));
+        result.map_err(|refused| quantile_error(refused, q, mode, "quantile"))
+    }
+
+    /// The quantile for each fraction, in one call.
+    ///
+    /// Cost: as one quantile, then O(1) per fraction.
+    fn quantile_many(&self, py: Python<'_>, qs: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+        let qs = values_from(qs, "quantile_many")?;
+        let (results, mode) = self.with(py, |stats| {
+            let results: Vec<_> = qs.iter().map(|&q| (q, stats.quantile(q))).collect();
+            (results, stats.mode())
+        });
+        results
+            .into_iter()
+            .map(|(q, result)| {
+                result.map_err(|refused| quantile_error(refused, q, mode, "quantile_many"))
+            })
+            .collect()
+    }
+
+    /// The values a window holds, oldest first, as an array.array of
+    /// floats, which NumPy wraps without converting each element. A copy:
+    /// later pushes leave it unchanged.
+    ///
+    /// Cost: O(n) for a window of n values.
+    fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let (values, mode) = self.with(py, |stats| (stats.values(), stats.mode()));
+        let values = values.ok_or_else(|| {
+            unsupported(
+                "values",
+                mode,
+                "it summarises its values without storing them",
+            )
+        })?;
+        float_array(py, &values)
     }
 
     /// How many standard deviations value lies from the mean. nan below two
@@ -435,7 +686,7 @@ impl RunningStats {
     /// Cost: O(1).
     fn zscore(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<f64> {
         let value = value_from(value, "zscore")?;
-        Ok(self.read(py, |stats| stats.zscore(value)))
+        Ok(self.with(py, |stats| stats.zscore(value)))
     }
 
     /// The z-score of each value, in one call.
@@ -443,7 +694,7 @@ impl RunningStats {
     /// Cost: O(1) per value.
     fn zscore_many(&self, py: Python<'_>, values: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
         let values = values_from(values, "zscore_many")?;
-        Ok(self.read(py, |stats| {
+        Ok(self.with(py, |stats| {
             values.iter().map(|&value| stats.zscore(value)).collect()
         }))
     }
@@ -463,11 +714,14 @@ impl RunningStats {
         // Copied first, so that merging a summary into itself takes one lock.
         let theirs = other.get().snapshot(py);
         let merged = self.lock(py).merge(&theirs);
-        merged.map_err(|_| {
-            PyTypeError::new_err(
+        merged.map_err(|mode| {
+            PyTypeError::new_err(format!(
                 "merge combines whole-stream summaries only, made with RunningStats(), \
-                 because two windows cannot be combined meaningfully",
-            )
+                 but got one made with {}, and two windows cannot be combined \
+                 meaningfully; for a window over several streams, push every value \
+                 into one window",
+                mode_source(mode)
+            ))
         })
     }
 
@@ -483,7 +737,7 @@ impl RunningStats {
     ///
     /// Cost: O(1).
     fn state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let state = self.read(py, core::RunningStats::state);
+        let state = self.with(py, |stats| stats.state());
         state_to_dict(py, &state)
     }
 
@@ -507,26 +761,46 @@ impl RunningStats {
         if std::ptr::eq(self, other) {
             return true;
         }
-        let mine = self.read(py, core::RunningStats::state);
-        other.read(py, |theirs| theirs.state() == mine)
+        let mine = self.with(py, |stats| stats.state());
+        other.with(py, |theirs| theirs.state() == mine)
     }
 
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         let py = slf.py();
         let name = slf.get_type().name()?;
-        let state = slf.get().read(py, core::RunningStats::state);
-        if matches!(state, State::Whole { count: 0, .. }) {
-            return Ok(format!("{name}()"));
+        let state = slf.get().with(py, |stats| stats.state());
+        match &state {
+            State::Whole { count: 0, .. } => return Ok(format!("{name}()")),
+            State::Window { size, values, .. } if values.is_empty() => {
+                return Ok(format!("{name}(window={size})"));
+            }
+            _ => {}
         }
         let dict = state_to_dict(py, &state)?;
         Ok(format!("{name}.from_state({})", dict.repr()?))
     }
 
-    /// How pickle and copy rebuild a summary: an empty one of the same
-    /// class, then its state.
+    /// An exact copy: a window's running sums too, which a state
+    /// recomputes.
+    fn __copy__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        Self::duplicate(slf)
+    }
+
+    /// As `__copy__`: a summary holds only numbers.
+    #[pyo3(signature = (memo, /))]
+    fn __deepcopy__<'py>(
+        slf: &Bound<'py, Self>,
+        memo: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let _ = memo;
+        Self::duplicate(slf)
+    }
+
+    /// How pickle rebuilds a summary: an empty one of the same class, then
+    /// its state.
     fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
         let py = slf.py();
-        let state = slf.get().read(py, core::RunningStats::state);
+        let state = slf.get().with(py, |stats| stats.state());
         let dict = state_to_dict(py, &state)?;
         (slf.get_type(), PyTuple::empty(py), dict).into_pyobject(py)
     }

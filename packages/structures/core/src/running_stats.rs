@@ -10,6 +10,14 @@
 //! third and fourth powers of the deviations from the mean, updated by the
 //! method of Welford, Terriberry and Pébay. Those stay accurate where the
 //! textbook sums of powers lose every digit to cancellation.
+//!
+//! A count window keeps its last n values in a ring, slides its mean and
+//! squared deviations as values come and go, and keeps its extremes in
+//! monotonic queues. Its shape, trend and quantiles are computed from the
+//! ring when read, and kept until the next push.
+
+use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 
 /// The error for a value that is NaN or infinite, which a summary refuses.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -244,20 +252,270 @@ impl Extremes {
     }
 }
 
+/// The most relative rounding a window's `m2` may carry before it is
+/// recomputed from the values. Steady streams reach it only after millions
+/// of pushes, so it costs nothing there; a stream that falls quiet after a
+/// burst reaches it as the burst leaves.
+const DRIFT_LIMIT: f64 = 1e-9;
+
+/// The window's own statistics that are computed from its values when
+/// read, kept until the next push.
+#[derive(Clone, Debug, Default)]
+struct Cache {
+    /// The window's moments from two fresh passes.
+    moments: Option<Moments>,
+    slope: Option<f64>,
+    /// The values in order, valid when `sorted_fresh` is set. The
+    /// allocation is kept between pushes.
+    sorted: Vec<f64>,
+    sorted_fresh: bool,
+}
+
+impl Cache {
+    fn clear(&mut self) {
+        self.moments = None;
+        self.slope = None;
+        self.sorted_fresh = false;
+    }
+}
+
+/// The last `size` values, in a ring, with their running mean and sum of
+/// squared deviations and queues that keep the extremes.
+#[derive(Clone, Debug)]
+struct Window {
+    size: usize,
+    /// The values; once full, the oldest is at `head`.
+    ring: Vec<f64>,
+    head: usize,
+    mean: f64,
+    m2: f64,
+    /// Pushes left before `mean` and `m2` are recomputed from the ring.
+    /// Sliding a value out and another in rounds a little each time, and
+    /// recomputing once per `size` pushes bounds the drift at an amortised
+    /// cost of two reads a push.
+    until_refresh: usize,
+    /// A bound on the rounding in `m2` since it was last recomputed, in
+    /// units of the machine epsilon. When a large value leaves, `m2` falls
+    /// by far more than its rounding does, and this says when what is left
+    /// can no longer be trusted.
+    drift: f64,
+    /// The number of values this window has taken, which numbers them.
+    taken: u64,
+    /// Candidates for the minimum, numbered, oldest first, increasing:
+    /// a value with a smaller one after it can never be the minimum.
+    mins: VecDeque<(u64, f64)>,
+    /// Candidates for the maximum, numbered, oldest first, decreasing.
+    maxs: VecDeque<(u64, f64)>,
+    cache: Cache,
+}
+
+impl Window {
+    fn new(size: NonZeroUsize) -> Self {
+        Self {
+            size: size.get(),
+            ring: Vec::new(),
+            head: 0,
+            mean: 0.0,
+            m2: 0.0,
+            until_refresh: size.get(),
+            drift: 0.0,
+            taken: 0,
+            mins: VecDeque::new(),
+            maxs: VecDeque::new(),
+            cache: Cache::default(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.ring.len()
+    }
+
+    /// The values, oldest first.
+    fn ordered(&self) -> impl Iterator<Item = f64> + '_ {
+        let (newer, older) = self.ring.split_at(self.head);
+        older.iter().chain(newer).copied()
+    }
+
+    fn push(&mut self, value: f64) {
+        self.cache.clear();
+        let term = if self.ring.len() < self.size {
+            self.ring.push(value);
+            let delta = value - self.mean;
+            self.mean += delta / self.ring.len() as f64;
+            delta * (value - self.mean)
+        } else {
+            let old = std::mem::replace(&mut self.ring[self.head], value);
+            // A compare, not `%`: an integer division costs more than the rest.
+            self.head += 1;
+            if self.head == self.size {
+                self.head = 0;
+            }
+            self.until_refresh -= 1;
+            let delta = value - old;
+            let old_mean = self.mean;
+            self.mean += delta / self.size as f64;
+            delta * (value - self.mean + old - old_mean)
+        };
+        self.m2 += term;
+        self.drift += term.abs() + self.m2.abs();
+        if self.until_refresh == 0 || self.drift * f64::EPSILON > DRIFT_LIMIT * self.m2 {
+            self.refresh();
+        }
+        let number = self.taken;
+        self.taken += 1;
+        while self.mins.back().is_some_and(|&(_, kept)| kept >= value) {
+            self.mins.pop_back();
+        }
+        self.mins.push_back((number, value));
+        while self.maxs.back().is_some_and(|&(_, kept)| kept <= value) {
+            self.maxs.pop_back();
+        }
+        self.maxs.push_back((number, value));
+        let oldest = self.taken.saturating_sub(self.size as u64);
+        while self.mins.front().is_some_and(|&(n, _)| n < oldest) {
+            self.mins.pop_front();
+        }
+        while self.maxs.front().is_some_and(|&(n, _)| n < oldest) {
+            self.maxs.pop_front();
+        }
+    }
+
+    fn push_slice(&mut self, values: &[f64]) {
+        if values.len() < self.size {
+            values.iter().for_each(|&value| self.push(value));
+            return;
+        }
+        // Only the last `size` values stay, so the window is rebuilt from
+        // them rather than slid through every value.
+        let taken = self.taken + values.len() as u64;
+        self.fill(&values[values.len() - self.size..]);
+        self.taken = taken;
+        self.number_extremes();
+    }
+
+    /// Replaces the window's values with these, oldest first, which must
+    /// number no more than its size.
+    fn fill(&mut self, values: &[f64]) {
+        self.ring.clear();
+        self.ring.extend_from_slice(values);
+        self.head = 0;
+        self.taken = values.len() as u64;
+        self.refresh();
+        self.number_extremes();
+    }
+
+    /// Rebuilds the queues of extremes from the ring.
+    fn number_extremes(&mut self) {
+        self.mins.clear();
+        self.maxs.clear();
+        let first = self.taken - self.ring.len() as u64;
+        let ordered: Vec<f64> = self.ordered().collect();
+        for (offset, value) in ordered.into_iter().enumerate() {
+            let number = first + offset as u64;
+            while self.mins.back().is_some_and(|&(_, kept)| kept >= value) {
+                self.mins.pop_back();
+            }
+            self.mins.push_back((number, value));
+            while self.maxs.back().is_some_and(|&(_, kept)| kept <= value) {
+                self.maxs.pop_back();
+            }
+            self.maxs.push_back((number, value));
+        }
+    }
+
+    /// Recomputes the mean and squared deviations from the ring.
+    fn refresh(&mut self) {
+        self.cache.clear();
+        self.until_refresh = self.size;
+        self.drift = 0.0;
+        if self.ring.is_empty() {
+            (self.mean, self.m2) = (0.0, 0.0);
+            return;
+        }
+        let moments = Moments::of_batch(&self.ring);
+        (self.mean, self.m2) = (moments.mean, moments.m2);
+    }
+
+    fn extremes(&self) -> Extremes {
+        match (self.mins.front(), self.maxs.front()) {
+            (Some(&(_, min)), Some(&(_, max))) => Extremes { min, max },
+            _ => Extremes::default(),
+        }
+    }
+
+    /// The moments of the values, from two fresh passes.
+    fn moments(&mut self) -> Moments {
+        if self.cache.moments.is_none() && !self.ring.is_empty() {
+            self.cache.moments = Some(Moments::of_batch(&self.ring));
+        }
+        self.cache.moments.unwrap_or_default()
+    }
+
+    /// The slope of the least-squares line through the values against
+    /// their positions, oldest at 0.
+    fn slope(&mut self) -> f64 {
+        if let Some(slope) = self.cache.slope {
+            return slope;
+        }
+        let count = self.ring.len();
+        let slope = if count < 2 {
+            f64::NAN
+        } else if self.extremes().all_equal() {
+            0.0
+        } else {
+            let n = count as f64;
+            let centre = (n - 1.0) / 2.0;
+            let mean = self.mean;
+            let products: f64 = self
+                .ordered()
+                .enumerate()
+                .map(|(i, value)| (i as f64 - centre) * (value - mean))
+                .sum();
+            // The sum of squared distances of 0..n from their centre.
+            products / (n * (n * n - 1.0) / 12.0)
+        };
+        self.cache.slope = Some(slope);
+        slope
+    }
+
+    fn sorted(&mut self) -> &[f64] {
+        if !self.cache.sorted_fresh {
+            self.cache.sorted.clear();
+            self.cache.sorted.extend_from_slice(&self.ring);
+            self.cache.sorted.sort_unstable_by(f64::total_cmp);
+            self.cache.sorted_fresh = true;
+        }
+        &self.cache.sorted
+    }
+}
+
+/// Interpolates between two values as NumPy does, which keeps the result
+/// within them and gives `b` exactly at `t` of 1.
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    let difference = b - a;
+    if t >= 0.5 {
+        b - difference * (1.0 - t)
+    } else {
+        a + difference * t
+    }
+}
+
 /// What a summary covers, chosen when it is made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     /// Every value pushed.
     Whole,
+    /// The last n values.
+    Window(NonZeroUsize),
 }
 
-/// The summary's numbers, enough to rebuild it exactly. Two summaries with
-/// the same state read the same and change the same way.
+/// The summary's numbers, enough to rebuild it. Two summaries with the
+/// same state read the same.
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     /// A whole stream: its count, mean, central moment sums and extremes.
     /// When `count` is 0 the rest are 0 in a state given out, and ignored
-    /// in one given back.
+    /// in one given back. It rebuilds the summary exactly.
     Whole {
         /// The number of values.
         count: u64,
@@ -274,6 +532,21 @@ pub enum State {
         /// The largest value.
         max: f64,
     },
+    /// A count window: its size, its values, oldest first, and the
+    /// extremes of everything it was ever given. When there are no values
+    /// the extremes are 0 in a state given out, and ignored in one given
+    /// back. Its mean and variance are recomputed from the values, so they
+    /// may differ from the original's in the last digit.
+    Window {
+        /// The most values it keeps.
+        size: NonZeroUsize,
+        /// The values it holds, oldest first.
+        values: Vec<f64>,
+        /// The smallest value ever pushed.
+        all_time_min: f64,
+        /// The largest value ever pushed.
+        all_time_max: f64,
+    },
 }
 
 /// Why a state cannot be a summary's.
@@ -287,6 +560,10 @@ pub enum BadState {
     MinAboveMax,
     /// The mean is outside the smallest and largest values.
     MeanOutside,
+    /// A window holds more values than its size.
+    TooManyValues,
+    /// A window's value lies outside the all-time extremes.
+    OutsideAllTime,
 }
 
 impl std::fmt::Display for BadState {
@@ -296,16 +573,37 @@ impl std::fmt::Display for BadState {
             Self::Negative(field) => write!(f, "{field} cannot be negative"),
             Self::MinAboveMax => f.write_str("min cannot be above max"),
             Self::MeanOutside => f.write_str("mean must lie between min and max"),
+            Self::TooManyValues => f.write_str("a window cannot hold more values than its size"),
+            Self::OutsideAllTime => {
+                f.write_str("every value must lie between all_time_min and all_time_max")
+            }
         }
     }
 }
 
 impl std::error::Error for BadState {}
 
+/// Why a quantile cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QuantileError {
+    /// The mode stores no values to read one from.
+    NoValues,
+    /// The fraction is outside 0 to 1, or NaN.
+    OutOfRange,
+}
+
+#[derive(Clone, Debug)]
+enum Kind {
+    Whole(Moments),
+    Window(Window),
+}
+
 /// A summary of a stream of numbers.
 ///
 /// ```
-/// use aloy_structures_core::running_stats::RunningStats;
+/// use std::num::NonZeroUsize;
+///
+/// use aloy_structures_core::running_stats::{Mode, RunningStats};
 ///
 /// let mut stats = RunningStats::whole();
 /// stats.push_slice(&[2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]).unwrap();
@@ -313,10 +611,16 @@ impl std::error::Error for BadState {}
 /// assert_eq!(stats.variance(), 32.0 / 7.0);
 /// assert!(stats.push(f64::NAN).is_err());
 /// assert_eq!(stats.count(), 8);
+///
+/// let mut last_three = RunningStats::new(Mode::Window(NonZeroUsize::new(3).unwrap()));
+/// last_three.push_slice(&[1.0, 9.0, 2.0, 3.0, 4.0]).unwrap();
+/// assert_eq!((last_three.mean(), last_three.max()), (3.0, 4.0));
+/// assert_eq!(last_three.all_time_max(), 9.0);
+/// assert_eq!(last_three.slope(), Some(1.0));
 /// ```
 #[derive(Clone, Debug)]
 pub struct RunningStats {
-    moments: Moments,
+    kind: Kind,
     /// Everything ever pushed, whatever the mode.
     all_time: Extremes,
 }
@@ -324,31 +628,41 @@ pub struct RunningStats {
 impl RunningStats {
     /// An empty summary of a whole stream.
     pub fn whole() -> Self {
-        Self {
-            moments: Moments::default(),
-            all_time: Extremes::default(),
-        }
+        Self::new(Mode::Whole)
     }
 
     /// An empty summary in the given mode.
     pub fn new(mode: Mode) -> Self {
-        match mode {
-            Mode::Whole => Self::whole(),
+        let kind = match mode {
+            Mode::Whole => Kind::Whole(Moments::default()),
+            Mode::Window(size) => Kind::Window(Window::new(size)),
+        };
+        Self {
+            kind,
+            all_time: Extremes::default(),
         }
     }
 
     /// The mode the summary was made in.
     pub fn mode(&self) -> Mode {
-        Mode::Whole
+        match &self.kind {
+            Kind::Whole(_) => Mode::Whole,
+            Kind::Window(window) => {
+                Mode::Window(NonZeroUsize::new(window.size).expect("a window is never empty"))
+            }
+        }
     }
 
     /// Adds a value, or refuses one that is not finite and changes nothing.
-    /// O(1).
+    /// O(1), amortised in a window.
     pub fn push(&mut self, value: f64) -> Result<(), NotFinite> {
         if !value.is_finite() {
             return Err(NotFinite { index: 0, value });
         }
-        self.moments.push(value);
+        match &mut self.kind {
+            Kind::Whole(moments) => moments.push(value),
+            Kind::Window(window) => window.push(value),
+        }
         self.all_time.push(value);
         Ok(())
     }
@@ -357,39 +671,65 @@ impl RunningStats {
     /// is not finite. O(n) for n values.
     pub fn push_slice(&mut self, values: &[f64]) -> Result<(), NotFinite> {
         check_finite(values)?;
-        self.moments.push_slice(values);
+        match &mut self.kind {
+            Kind::Whole(moments) => moments.push_slice(values),
+            Kind::Window(window) => window.push_slice(values),
+        }
         self.all_time.push_slice(values);
         Ok(())
     }
 
-    /// The number of values summarised.
+    /// The number of values summarised: in a window, those it holds.
     pub fn count(&self) -> u64 {
-        self.moments.count
+        match &self.kind {
+            Kind::Whole(moments) => moments.count,
+            Kind::Window(window) => window.len() as u64,
+        }
+    }
+
+    /// The mean, and the number it is an average of, before an empty
+    /// summary's mean is made NaN.
+    fn raw_mean(&self) -> (f64, f64) {
+        match &self.kind {
+            Kind::Whole(moments) => (moments.mean, moments.count as f64),
+            Kind::Window(window) => (window.mean, window.len() as f64),
+        }
     }
 
     /// The sum of the values summarised, 0 when there are none.
     pub fn sum(&self) -> f64 {
-        if self.moments.count == 0 {
-            return 0.0;
-        }
-        self.moments.mean * self.moments.count as f64
+        let (mean, count) = self.raw_mean();
+        if count == 0.0 { 0.0 } else { mean * count }
     }
 
     /// The mean.
     pub fn mean(&self) -> f64 {
-        if self.moments.count == 0 {
-            f64::NAN
-        } else {
-            self.moments.mean
+        let (mean, count) = self.raw_mean();
+        if count == 0.0 { f64::NAN } else { mean }
+    }
+
+    /// The extremes of the values summarised.
+    fn extremes(&self) -> Extremes {
+        match &self.kind {
+            Kind::Whole(_) => self.all_time,
+            Kind::Window(window) => window.extremes(),
         }
     }
 
     /// The variance, with n - 1 below the line. NaN below two values.
     pub fn variance(&self) -> f64 {
-        if self.moments.count >= 2 && self.all_time.all_equal() {
+        if self.count() >= 2 && self.extremes().all_equal() {
             return 0.0;
         }
-        self.moments.variance()
+        match &self.kind {
+            Kind::Whole(moments) => moments.variance(),
+            Kind::Window(window) => Moments {
+                count: window.len() as u64,
+                m2: window.m2,
+                ..Moments::default()
+            }
+            .variance(),
+        }
     }
 
     /// The standard deviation: the square root of the variance.
@@ -397,14 +737,14 @@ impl RunningStats {
         self.variance().sqrt()
     }
 
-    /// The smallest value summarised.
+    /// The smallest value summarised: in a window, of those it holds.
     pub fn min(&self) -> f64 {
-        self.all_time.min
+        self.extremes().min
     }
 
-    /// The largest value summarised.
+    /// The largest value summarised: in a window, of those it holds.
     pub fn max(&self) -> f64 {
-        self.all_time.max
+        self.extremes().max
     }
 
     /// The smallest value ever pushed, whatever the mode.
@@ -431,43 +771,94 @@ impl RunningStats {
         if self.count() < 2 || value.is_nan() {
             return f64::NAN;
         }
-        let mean = self.mean();
-        if self.all_time.all_equal() {
-            return if value == self.all_time.min {
+        let extremes = self.extremes();
+        if extremes.all_equal() {
+            return if value == extremes.min {
                 0.0
             } else {
-                f64::INFINITY.copysign(value - self.all_time.min)
+                f64::INFINITY.copysign(value - extremes.min)
             };
         }
-        (value - mean) / self.stdev()
+        (value - self.mean()) / self.stdev()
+    }
+
+    /// The moments the shape is read from, or `None` in a mode without
+    /// them. `None` inside when the shape is undefined: below two values,
+    /// or every value the same.
+    fn shape_moments(&mut self) -> Option<Option<Moments>> {
+        let undefined = self.count() < 2 || self.extremes().all_equal();
+        let moments = match &mut self.kind {
+            Kind::Whole(moments) => *moments,
+            Kind::Window(window) => window.moments(),
+        };
+        Some((!undefined).then_some(moments))
     }
 
     /// The skewness, as SciPy computes it by default. NaN below two values
     /// and when every value is the same. `None` in a mode without it.
-    pub fn skewness(&self) -> Option<f64> {
-        Some(if self.count() < 2 || self.all_time.all_equal() {
-            f64::NAN
-        } else {
-            self.moments.skewness()
-        })
+    pub fn skewness(&mut self) -> Option<f64> {
+        self.shape_moments()
+            .map(|moments| moments.map_or(f64::NAN, |m| m.skewness()))
     }
 
     /// The kurtosis, as SciPy computes it by default: Fisher's, so a normal
     /// distribution gives 0. NaN below two values and when every value is
     /// the same. `None` in a mode without it.
-    pub fn kurtosis(&self) -> Option<f64> {
-        Some(if self.count() < 2 || self.all_time.all_equal() {
-            f64::NAN
-        } else {
-            self.moments.kurtosis()
-        })
+    pub fn kurtosis(&mut self) -> Option<f64> {
+        self.shape_moments()
+            .map(|moments| moments.map_or(f64::NAN, |m| m.kurtosis()))
+    }
+
+    /// The least-squares trend of a window's values against their order,
+    /// per value. NaN below two values. `None` without a window.
+    pub fn slope(&mut self) -> Option<f64> {
+        match &mut self.kind {
+            Kind::Window(window) => Some(window.slope()),
+            Kind::Whole(_) => None,
+        }
+    }
+
+    /// The value below which a fraction `q` of a window's values lie,
+    /// interpolated linearly between neighbours as `numpy.quantile` does
+    /// by default. NaN for an empty window.
+    pub fn quantile(&mut self, q: f64) -> Result<f64, QuantileError> {
+        let Kind::Window(window) = &mut self.kind else {
+            return Err(QuantileError::NoValues);
+        };
+        if !(0.0..=1.0).contains(&q) {
+            return Err(QuantileError::OutOfRange);
+        }
+        let sorted = window.sorted();
+        let Some(last) = sorted.len().checked_sub(1) else {
+            return Ok(f64::NAN);
+        };
+        let position = q * last as f64;
+        let below = position.floor();
+        let low = below as usize;
+        let high = (low + 1).min(last);
+        Ok(lerp(sorted[low], sorted[high], position - below))
+    }
+
+    /// A window's values, oldest first, or `None` without a window.
+    pub fn values(&self) -> Option<Vec<f64>> {
+        match &self.kind {
+            Kind::Window(window) => Some(window.ordered().collect()),
+            Kind::Whole(_) => None,
+        }
     }
 
     /// Adds another whole-stream summary's values to this one's, as if
-    /// they had been pushed here. Fails, changing nothing, unless both
-    /// summarise whole streams.
+    /// they had been pushed here. Unless both summarise whole streams it
+    /// changes nothing and gives the mode of the first that does not.
     pub fn merge(&mut self, other: &Self) -> Result<(), Mode> {
-        self.moments.merge(&other.moments);
+        let theirs = match &other.kind {
+            Kind::Whole(moments) => *moments,
+            Kind::Window(_) => return Err(other.mode()),
+        };
+        let Kind::Whole(mine) = &mut self.kind else {
+            return Err(self.mode());
+        };
+        mine.merge(&theirs);
         self.all_time.merge(&other.all_time);
         Ok(())
     }
@@ -477,35 +868,37 @@ impl RunningStats {
         *self = Self::new(self.mode());
     }
 
-    /// The numbers that rebuild this summary exactly.
+    /// The numbers that rebuild this summary.
     pub fn state(&self) -> State {
-        if self.moments.count == 0 {
+        let all_time = if self.all_time.min.is_nan() {
             // Zeros, not the NaN extremes, so that empty states are equal.
-            return State::Whole {
-                count: 0,
-                mean: 0.0,
-                m2: 0.0,
-                m3: 0.0,
-                m4: 0.0,
-                min: 0.0,
-                max: 0.0,
-            };
-        }
-        let Moments {
-            count,
-            mean,
-            m2,
-            m3,
-            m4,
-        } = self.moments;
-        State::Whole {
-            count,
-            mean,
-            m2,
-            m3,
-            m4,
-            min: self.all_time.min,
-            max: self.all_time.max,
+            Extremes { min: 0.0, max: 0.0 }
+        } else {
+            self.all_time
+        };
+        match &self.kind {
+            Kind::Whole(moments) => {
+                let moments = if moments.count == 0 {
+                    Moments::default()
+                } else {
+                    *moments
+                };
+                State::Whole {
+                    count: moments.count,
+                    mean: moments.mean,
+                    m2: moments.m2,
+                    m3: moments.m3,
+                    m4: moments.m4,
+                    min: all_time.min,
+                    max: all_time.max,
+                }
+            }
+            Kind::Window(window) => State::Window {
+                size: NonZeroUsize::new(window.size).expect("a window is never empty"),
+                values: window.ordered().collect(),
+                all_time_min: all_time.min,
+                all_time_max: all_time.max,
+            },
         }
     }
 
@@ -550,15 +943,54 @@ impl RunningStats {
                     return Err(BadState::MeanOutside);
                 }
                 Ok(Self {
-                    moments: Moments {
+                    kind: Kind::Whole(Moments {
                         count,
                         mean,
                         m2,
                         m3,
                         m4,
-                    },
+                    }),
                     all_time: Extremes { min, max },
                 })
+            }
+            State::Window {
+                size,
+                values,
+                all_time_min,
+                all_time_max,
+            } => {
+                let mut stats = Self::new(Mode::Window(size));
+                if values.is_empty() {
+                    return Ok(stats);
+                }
+                if values.len() > size.get() {
+                    return Err(BadState::TooManyValues);
+                }
+                if let Err(refused) = check_finite(&values) {
+                    let _ = refused;
+                    return Err(BadState::NotFinite("every value"));
+                }
+                for (name, number) in [
+                    ("all_time_min", all_time_min),
+                    ("all_time_max", all_time_max),
+                ] {
+                    if !number.is_finite() {
+                        return Err(BadState::NotFinite(name));
+                    }
+                }
+                let mut held = Extremes::default();
+                held.push_slice(&values);
+                if held.min < all_time_min || held.max > all_time_max {
+                    return Err(BadState::OutsideAllTime);
+                }
+                if let Kind::Window(window) = &mut stats.kind {
+                    window.fill(&values);
+                }
+                stats.all_time = Extremes {
+                    min: all_time_min,
+                    max: all_time_max,
+                };
+                Ok(stats)
             }
         }
     }
@@ -588,7 +1020,7 @@ mod tests {
 
     #[test]
     fn an_empty_summary_reads_as_nan() {
-        let stats = RunningStats::whole();
+        let mut stats = RunningStats::whole();
         assert_eq!(stats.count(), 0);
         assert_eq!(stats.sum(), 0.0);
         for read in [
@@ -630,14 +1062,14 @@ mod tests {
     #[test]
     fn skewness_and_kurtosis_match_scipy() {
         // scipy.stats.skew and scipy.stats.kurtosis of these values.
-        let stats = whole(&[1.0, 2.0, 2.0, 3.0, 3.0, 3.0, 10.0]);
+        let mut stats = whole(&[1.0, 2.0, 2.0, 3.0, 3.0, 3.0, 10.0]);
         assert!(close(stats.skewness().unwrap(), 1.770_149_282_475_531));
         assert!(close(stats.kurtosis().unwrap(), 1.629_215_708_465_370_2));
     }
 
     #[test]
     fn a_constant_stream_has_no_spread_and_flags_any_departure() {
-        let stats = whole(&[0.1; 10]);
+        let mut stats = whole(&[0.1; 10]);
         assert_eq!(stats.variance(), 0.0);
         assert_eq!(stats.zscore(0.1), 0.0);
         assert_eq!(stats.zscore(0.2), f64::INFINITY);
@@ -666,7 +1098,7 @@ mod tests {
         let values: Vec<f64> = (0..10_000)
             .map(|i| ((i * 7919) % 1000) as f64 / 10.0 + 1e6)
             .collect();
-        let one_by_one = whole(&values);
+        let mut one_by_one = whole(&values);
         let mut batched = RunningStats::whole();
         batched.push_slice(&values).unwrap();
         assert_eq!(batched.count(), one_by_one.count());
@@ -687,7 +1119,7 @@ mod tests {
         let (left, right) = ([1.0, 5.0, 2.0, 8.0], [3.0, 3.0, 9.0, -4.0, 0.5]);
         let mut merged = whole(&left);
         merged.merge(&whole(&right)).unwrap();
-        let all = whole(&[left.as_slice(), right.as_slice()].concat());
+        let mut all = whole(&[left.as_slice(), right.as_slice()].concat());
         assert_eq!(merged.count(), all.count());
         for (a, b) in [
             (merged.mean(), all.mean()),
@@ -745,6 +1177,210 @@ mod tests {
             (whole_state(1.5, -1.0, 1.0, 2.0), BadState::Negative("m2")),
             (whole_state(1.5, 0.5, 3.0, 2.0), BadState::MinAboveMax),
             (whole_state(5.0, 0.5, 1.0, 4.0), BadState::MeanOutside),
+        ];
+        for (state, expected) in cases {
+            assert_eq!(RunningStats::from_state(state).unwrap_err(), expected);
+        }
+    }
+
+    fn window(size: usize, values: &[f64]) -> RunningStats {
+        let mut stats = RunningStats::new(Mode::Window(NonZeroUsize::new(size).unwrap()));
+        for &value in values {
+            stats.push(value).unwrap();
+        }
+        stats
+    }
+
+    #[test]
+    fn a_window_summarises_only_its_last_values() {
+        let mut stats = window(3, &[100.0, -50.0, 1.0, 2.0, 6.0]);
+        assert_eq!(stats.count(), 3);
+        assert_eq!(stats.values(), Some(vec![1.0, 2.0, 6.0]));
+        assert!(close(stats.mean(), 3.0));
+        assert!(close(stats.sum(), 9.0));
+        assert!(close(stats.variance(), 7.0));
+        assert_eq!((stats.min(), stats.max()), (1.0, 6.0));
+        assert_eq!((stats.all_time_min(), stats.all_time_max()), (-50.0, 100.0));
+        let mut fresh = whole(&[1.0, 2.0, 6.0]);
+        assert!(close(stats.skewness().unwrap(), fresh.skewness().unwrap()));
+        assert!(close(stats.kurtosis().unwrap(), fresh.kurtosis().unwrap()));
+    }
+
+    #[test]
+    fn a_window_of_one_holds_the_latest_value() {
+        let stats = window(1, &[3.0, 8.0, 5.0]);
+        assert_eq!(stats.values(), Some(vec![5.0]));
+        assert_eq!((stats.mean(), stats.min(), stats.max()), (5.0, 5.0, 5.0));
+        assert!(stats.variance().is_nan());
+    }
+
+    #[test]
+    fn extremes_leave_with_their_values() {
+        let mut stats = window(3, &[]);
+        let mut seen = Vec::new();
+        for value in [5.0, 1.0, 4.0, 3.0, 2.0, 9.0, 0.0] {
+            stats.push(value).unwrap();
+            seen.push((stats.min(), stats.max()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (5.0, 5.0),
+                (1.0, 5.0),
+                (1.0, 5.0),
+                (1.0, 4.0),
+                (2.0, 4.0),
+                (2.0, 9.0),
+                (0.0, 9.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_that_settles_to_a_constant_has_no_spread() {
+        // Large values that slid out leave rounding behind in the running
+        // sums; the extremes say the window is constant all the same.
+        let mut values = vec![1e12, -3e11, 7e12];
+        values.extend([0.1; 5]);
+        let stats = window(4, &values);
+        assert_eq!(stats.variance(), 0.0);
+        assert_eq!(stats.zscore(0.1), 0.0);
+    }
+
+    #[test]
+    fn a_window_that_falls_quiet_after_a_burst_is_exact_again() {
+        let stats = window(3, &[999_998.375, 0.0, 0.0, 0.125]);
+        let fresh = whole(&[0.0, 0.0, 0.125]);
+        assert!((stats.variance() - fresh.variance()).abs() <= 1e-15 * fresh.variance());
+        assert!((stats.mean() - fresh.mean()).abs() <= 1e-15 * fresh.mean());
+    }
+
+    #[test]
+    fn a_long_run_stays_accurate() {
+        let mut stats = window(10, &[]);
+        for i in 0..100_003 {
+            let value = if i % 2 == 0 { 1e9 + f64::from(i) } else { -1e9 };
+            stats.push(value).unwrap();
+        }
+        let held = stats.values().unwrap();
+        let mut fresh = whole(&held);
+        assert!(close(stats.mean(), fresh.mean()));
+        assert!(close(stats.variance(), fresh.variance()));
+        assert!(close(stats.skewness().unwrap(), fresh.skewness().unwrap()));
+    }
+
+    #[test]
+    fn a_long_slice_agrees_with_pushes_one_at_a_time() {
+        let values: Vec<f64> = (0..50).map(|i| ((i * 37) % 11) as f64).collect();
+        for size in [1, 7, 49, 50, 80] {
+            let mut one_by_one = window(size, &values[..3]);
+            let mut sliced = one_by_one.clone();
+            for &value in &values {
+                one_by_one.push(value).unwrap();
+            }
+            sliced.push_slice(&values).unwrap();
+            assert_eq!(sliced.values(), one_by_one.values());
+            assert_eq!(sliced.count(), one_by_one.count());
+            assert_eq!(
+                (sliced.min(), sliced.max()),
+                (one_by_one.min(), one_by_one.max())
+            );
+            assert!(close(sliced.mean(), one_by_one.mean()));
+            assert!(close(sliced.variance(), one_by_one.variance()) || size == 1);
+            // The window goes on sliding as if it had taken each value.
+            for value in [100.0, -100.0, 3.0] {
+                sliced.push(value).unwrap();
+                one_by_one.push(value).unwrap();
+                assert_eq!(
+                    (sliced.min(), sliced.max()),
+                    (one_by_one.min(), one_by_one.max())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quantiles_interpolate_as_numpy_does() {
+        let mut stats = window(10, &[4.0, 1.0, 3.0, 2.0]);
+        // numpy.quantile([4, 1, 3, 2], q) for each q.
+        for (q, expected) in [(0.0, 1.0), (0.25, 1.75), (0.5, 2.5), (0.9, 3.7), (1.0, 4.0)] {
+            assert!(close(stats.quantile(q).unwrap(), expected), "q = {q}");
+        }
+        assert_eq!(stats.quantile(1.5), Err(QuantileError::OutOfRange));
+        assert_eq!(stats.quantile(f64::NAN), Err(QuantileError::OutOfRange));
+        assert!(window(5, &[]).quantile(0.5).unwrap().is_nan());
+        assert_eq!(whole(&[1.0]).quantile(0.5), Err(QuantileError::NoValues));
+        stats.push(10.0).unwrap();
+        assert_eq!(stats.quantile(1.0), Ok(10.0));
+    }
+
+    #[test]
+    fn slope_is_the_fitted_trend_per_value() {
+        let mut stats = window(4, &[50.0, 1.0, 3.0, 5.0, 7.0]);
+        assert!(close(stats.slope().unwrap(), 2.0));
+        stats.push(0.0).unwrap();
+        // 3, 5, 7, 0: the least-squares line falls by 0.7 a value.
+        assert!(close(stats.slope().unwrap(), -0.7));
+        assert_eq!(window(3, &[2.0, 2.0, 2.0]).slope(), Some(0.0));
+        assert!(window(3, &[2.0]).slope().unwrap().is_nan());
+        assert_eq!(whole(&[1.0, 2.0]).slope(), None);
+    }
+
+    #[test]
+    fn windows_do_not_merge() {
+        let mut stats = window(3, &[1.0]);
+        let size = NonZeroUsize::new(3).unwrap();
+        assert_eq!(stats.merge(&whole(&[1.0])), Err(Mode::Window(size)));
+        let mut total = whole(&[2.0]);
+        assert_eq!(total.merge(&stats), Err(Mode::Window(size)));
+        assert_eq!(total, whole(&[2.0]));
+    }
+
+    #[test]
+    fn a_window_state_rebuilds_its_values_and_extremes() {
+        let stats = window(3, &[9.0, 1.0, 2.0, 4.0]);
+        let state = stats.state();
+        assert_eq!(
+            state,
+            State::Window {
+                size: NonZeroUsize::new(3).unwrap(),
+                values: vec![1.0, 2.0, 4.0],
+                all_time_min: 1.0,
+                all_time_max: 9.0,
+            }
+        );
+        let mut rebuilt = RunningStats::from_state(state).unwrap();
+        assert_eq!(rebuilt, stats);
+        rebuilt.push(0.0).unwrap();
+        assert_eq!(rebuilt.values(), Some(vec![2.0, 4.0, 0.0]));
+        assert_eq!((rebuilt.min(), rebuilt.max()), (0.0, 4.0));
+        let empty = window(3, &[]);
+        assert_eq!(RunningStats::from_state(empty.state()).unwrap(), empty);
+    }
+
+    #[test]
+    fn a_window_state_with_impossible_numbers_is_refused() {
+        let size = NonZeroUsize::new(2).unwrap();
+        let state = |values: Vec<f64>, min: f64, max: f64| State::Window {
+            size,
+            values,
+            all_time_min: min,
+            all_time_max: max,
+        };
+        let cases = [
+            (
+                state(vec![1.0, 2.0, 3.0], 0.0, 5.0),
+                BadState::TooManyValues,
+            ),
+            (
+                state(vec![1.0, f64::NAN], 0.0, 5.0),
+                BadState::NotFinite("every value"),
+            ),
+            (
+                state(vec![1.0], f64::NEG_INFINITY, 5.0),
+                BadState::NotFinite("all_time_min"),
+            ),
+            (state(vec![1.0, 6.0], 0.0, 5.0), BadState::OutsideAllTime),
         ];
         for (state, expected) in cases {
             assert_eq!(RunningStats::from_state(state).unwrap_err(), expected);

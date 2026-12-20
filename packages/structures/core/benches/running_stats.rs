@@ -1,5 +1,7 @@
-//! A whole-stream summary fed a stream of readings, one `push` per value
-//! and in one `push_slice`, at two lengths.
+//! Summaries fed a stream of readings, one `push` per value and in one
+//! `push_slice`, at two lengths: a whole stream, and windows of 200 and
+//! 100,000 values, which are also read after every push as a monitor
+//! would read them.
 //!
 //! ```sh
 //! cargo bench -p aloy-structures-core
@@ -9,7 +11,9 @@
 
 use std::hint::black_box;
 
-use aloy_structures_core::running_stats::RunningStats;
+use std::num::NonZeroUsize;
+
+use aloy_structures_core::running_stats::{Mode, RunningStats};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 
 /// SplitMix64, so the benchmark needs no `rand` crate.
@@ -69,5 +73,56 @@ fn whole_stream(criterion: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, whole_stream);
+fn windows(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("window");
+    let values = readings(1_000_000);
+    group.throughput(Throughput::Elements(values.len() as u64));
+    for size in [200, 100_000] {
+        let mode = Mode::Window(NonZeroUsize::new(size).unwrap());
+        group.bench_with_input(
+            BenchmarkId::new("push", size),
+            &values,
+            |bencher, values| {
+                bencher.iter(|| {
+                    let mut stats = RunningStats::new(mode);
+                    for &value in black_box(values) {
+                        stats.push(value).unwrap();
+                    }
+                    stats.mean()
+                })
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("push_and_read", size),
+            &values,
+            |bencher, values| {
+                bencher.iter(|| {
+                    let mut stats = RunningStats::new(mode);
+                    let mut outliers = 0;
+                    for &value in black_box(values) {
+                        if stats.zscore(value).abs() > 3.0 {
+                            outliers += 1;
+                        }
+                        stats.push(value).unwrap();
+                    }
+                    (outliers, stats.max())
+                })
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("push_slice", size),
+            &values,
+            |bencher, values| {
+                bencher.iter(|| {
+                    let mut stats = RunningStats::new(mode);
+                    stats.push_slice(black_box(values)).unwrap();
+                    stats.mean()
+                })
+            },
+        );
+    }
+    group.finish();
+}
+
+criterion_group!(benches, whole_stream, windows);
 criterion_main!(benches);

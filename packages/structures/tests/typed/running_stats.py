@@ -21,7 +21,17 @@ def reads_are_numbers() -> None:
     assert_type(stats.skewness, float)
     assert_type(stats.zscore(4), float)
     assert_type(stats.zscore_many([4, 5.0]), list[float])
-    assert_type(stats.state(), dict[str, int | float])
+    assert_type(stats.state(), dict[str, int | float | list[float]])
+    assert_type(stats.window, int | None)
+
+
+def a_window_reads_its_values() -> None:
+    recent = RunningStats(window=200)
+    assert_type(recent.slope, float)
+    assert_type(recent.quantile(0.95), float)
+    assert_type(recent.quantile_many([0.5, 0.95]), list[float])
+    assert_type(recent.values(), array.array[float])
+    RunningStats(window=2.5)  # type: ignore[arg-type]
 
 
 def any_real_number_can_be_pushed() -> None:
