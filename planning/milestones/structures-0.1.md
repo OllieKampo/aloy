@@ -15,7 +15,7 @@ has each type's calls, rules and rivals.
 | G2 | `DisjointSet` | As G1, at least 2x faster on single calls than SciPy's and than a hand-written version. The comparison with fastdisjointset is reported | Done |
 | G3 | `IntervalTree`: what overlaps this range | As G1, at least 2x faster than intervaltree | Done |
 | G4 | `Trie`: a dictionary that answers prefix questions | As G1, at least 2x faster than pygtrie. The comparisons with datrie and the `bisect` idiom are reported | Done |
-| G5 | `RunningStats`: a stream summarised whole, by count, by time or by half-life | As G1, at least 2x faster than rolling on windows and than runstats' pure-Python version on whole streams. Skewness and kurtosis slow `push` by under 5% | To do |
+| G5 | `RunningStats`: a stream summarised whole, by count, by time or by half-life | As G1, at least 2x faster than rolling on windows and than runstats' pure-Python version on whole streams. Skewness and kurtosis slow `push` by under 5% | In progress |
 | G6 | An agent can use the package unaided | The `first-use-tester` agent passes every task in `tests/agent_tasks.md` on its first attempt | To do |
 | G7 | Released | A release workflow builds every wheel kind on Linux, macOS and Windows, and `aloy-structures` 0.1.0 and the `aloy` bundle 0.3.0 are on PyPI | To do |
 
