@@ -18,6 +18,11 @@ class RunningStats(_core.RunningStats):
 
     - ``RunningStats()``: every value pushed.
     - ``RunningStats(window=n)``: the last n values.
+    - ``RunningStats(halflife=n)``: every value, weighted so that one pushed
+      n values ago counts half as much as the newest. The weights are
+      normalised as ``pandas.Series.ewm(halflife=n)`` does at its defaults,
+      so the mean and variance match pandas' and the first values do not
+      lean towards zero.
 
     >>> latency = RunningStats(window=4)
     >>> latency.push_many([250.0, 12.0, 15.0, 11.0, 14.0])
@@ -29,6 +34,13 @@ class RunningStats(_core.RunningStats):
     (13.0, array('d', [12.0, 15.0, 11.0, 14.0]))
     >>> latency.zscore(40.0) > 3  # far outside the window
     True
+
+    A half-life follows a level that changes:
+
+    >>> load = RunningStats(halflife=2)
+    >>> load.push_many([10.0, 10.0, 10.0, 50.0])
+    >>> round(load.mean, 2), load.count, load.max
+    (25.62, 4, 50.0)
 
     Whole-stream summaries merge into one, as if every value had been
     pushed there:
@@ -52,16 +64,18 @@ class RunningStats(_core.RunningStats):
     describe the values it holds.
 
     - ``count``, ``sum``, ``mean``: the basic summary. ``sum`` is 0.0 for
-      no values.
+      no values. With a half-life, ``count`` is every value pushed and
+      ``sum`` is their weighted sum, the newest counting 1.
     - ``variance``, ``stdev``: divide by n - 1, as ``statistics.variance``
       and ``statistics.stdev`` do.
     - ``min``, ``max``: the extremes. ``all_time_min`` and ``all_time_max``
-      are those of everything ever pushed.
+      are those of everything ever pushed, which ``min`` and ``max`` are
+      too without a window.
     - ``coefficient_of_variation``: ``stdev / abs(mean)``.
     - ``skewness``, ``kurtosis``: as ``scipy.stats.skew`` and
       ``scipy.stats.kurtosis`` give them by default, so a normal
-      distribution has a kurtosis of 0. In a window, O(n) when first read
-      after a push.
+      distribution has a kurtosis of 0. Not with a half-life. In a window,
+      O(n) when first read after a push.
     - ``zscore(value)``: how many standard deviations a value lies from the
       mean. When every value is the same, it is 0.0 for that value and an
       infinity for any other, so ``abs(z) > 3`` still catches a departure
@@ -82,6 +96,7 @@ class RunningStats(_core.RunningStats):
       Rust per value. A NumPy array or an ``array.array`` is read as one
       block, without converting each element. O(1) per value.
     - ``merge(other)``: add another whole-stream summary's values. O(1).
+      Windows and half-lives let old values go, so they do not merge.
     - ``clear()``: empty the summary, keeping its settings. O(1).
 
     ``zscore_many`` and ``quantile_many`` answer for many values in one
@@ -98,7 +113,7 @@ class RunningStats(_core.RunningStats):
     that is not a number raises ``TypeError``. ``push_many`` and the
     constructor change nothing if they fail. A read the mode cannot give,
     such as ``slope`` of a whole stream, raises ``TypeError`` naming a mode
-    that can, and so does ``merge`` given a window.
+    that can, and so does ``merge`` given a window or a half-life.
 
     A summary can be shared between threads, on free-threaded builds too:
     every call is atomic, reads included.
@@ -107,10 +122,11 @@ class RunningStats(_core.RunningStats):
     ``RunningStats(other)`` copies another summary, settings included, as
     ``copy.copy`` does. Given settings too, it pushes another window's
     values. ``state()`` gives the summary as a dict that JSON can store, and
-    ``RunningStats.from_state(state)`` rebuilds it; a window's mean and
-    variance are recomputed from its values, so they can differ from the
-    original's in the last digit. A summary pickles, compares equal to
-    another with the same state, and cannot be hashed because it changes.
+    ``RunningStats.from_state(state)`` rebuilds it exactly, except that a
+    window's mean and variance are recomputed from its values, so they can
+    differ from the original's in the last digit. A summary pickles,
+    compares equal to another with the same state, and cannot be hashed
+    because it changes.
     """
 
     # Pickles name the public path, as collections.abc does for its classes.

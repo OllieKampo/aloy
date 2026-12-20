@@ -26,6 +26,8 @@ SKEWED = [1.0, 2.0, 2.0, 3.0, 3.0, 3.0, 10.0]
 SKEWED_SKEWNESS = 1.770149282475531
 SKEWED_KURTOSIS = 1.6292157084653702
 
+finite = st.floats(min_value=-1e6, max_value=1e6, allow_nan=False)
+
 
 def close(a: float, b: float, rel: float = 1e-12) -> bool:
     return math.isclose(a, b, rel_tol=rel, abs_tol=rel)
@@ -515,7 +517,9 @@ def test_windows_do_not_merge() -> None:
 
 
 def test_a_whole_stream_is_not_a_source_of_values() -> None:
-    with pytest.raises(TypeError, match=r"whole-stream RunningStats, which keeps no"):
+    with pytest.raises(
+        TypeError, match=r"made with RunningStats\(\), which keeps no values to push"
+    ):
         RunningStats(RunningStats([1]), window=2)
 
 
@@ -587,6 +591,221 @@ def test_a_copy_of_a_window_is_exact_and_independent() -> None:
     restored = pickle.loads(pickle.dumps(stats))
     assert restored == stats
     assert close(restored.variance, stats.variance)
+
+
+# Half-lives.
+
+# pandas.Series(EWM_VALUES).ewm(halflife=2).mean() and .var() at each step.
+EWM_VALUES = [1.0, 5.0, 2.0, 8.0, 3.0]
+EWM_MEANS = [
+    1.0,
+    3.3431457505076203,
+    2.734590803390136,
+    4.790861000676826,
+    4.15369361251023,
+]
+EWM_VARIANCES = [
+    nan,
+    8.000000000000002,
+    4.01138425474529,
+    11.43541023429267,
+    7.943575940711148,
+]
+
+
+def ewm_model(values: list[float], halflife: float) -> tuple[float, float]:
+    """pandas' ewm(halflife=...) mean and var, from the weights."""
+    n = len(values)
+    weights = [2 ** (-(n - 1 - i) / halflife) for i in range(n)]
+    total = math.fsum(weights)
+    mean = math.fsum(w * v for w, v in zip(weights, values, strict=True)) / total
+    if n < 2:
+        return mean, nan
+    biased = math.fsum(
+        w * (v - mean) ** 2 for w, v in zip(weights, values, strict=True)
+    )
+    squares = math.fsum(w * w for w in weights)
+    return mean, biased / total * total**2 / (total**2 - squares)
+
+
+def test_the_load_example_weights_recent_samples_more() -> None:
+    load = RunningStats(halflife=10)
+    cpu_samples = [20.0] * 50 + [80.0] * 10
+    load.push_many(cpu_samples)
+    assert load.halflife == 10.0
+    assert load.count == 60
+    assert 20.0 < statistics.fmean(cpu_samples) < load.mean < 80.0
+    assert close(load.mean, ewm_model(cpu_samples, 10)[0])
+
+
+def test_a_half_life_matches_pandas_at_every_step() -> None:
+    stats = RunningStats(halflife=2)
+    for value, mean, variance in zip(EWM_VALUES, EWM_MEANS, EWM_VARIANCES, strict=True):
+        stats.push(value)
+        assert close(stats.mean, mean, 1e-14)
+        if math.isnan(variance):
+            assert math.isnan(stats.variance)
+        else:
+            assert close(stats.variance, variance, 1e-13)
+    assert (stats.min, stats.max) == (1.0, 8.0)
+    assert (stats.all_time_min, stats.all_time_max) == (1.0, 8.0)
+
+
+def test_a_half_life_sum_is_weighted_and_its_count_is_every_value() -> None:
+    stats = RunningStats([1.0, 0.0], halflife=1)
+    assert stats.count == 2
+    assert close(stats.sum, 0.5)
+    assert close(stats.mean, 0.5 / 1.5)
+    assert RunningStats([50.0], halflife=10).mean == 50.0
+
+
+@pytest.mark.parametrize("read", ["skewness", "kurtosis"])
+def test_a_half_life_has_no_shape(read: str) -> None:
+    stats = RunningStats([1, 2, 4], halflife=5)
+    with pytest.raises(
+        TypeError,
+        match=rf"^{read} is not kept by a summary made with "
+        r"RunningStats\(halflife=5\.0\), .*; use RunningStats\(\) for the whole "
+        r"stream, or RunningStats\(window=n\)",
+    ):
+        getattr(stats, read)
+
+
+def test_a_half_life_keeps_no_values_and_does_not_merge() -> None:
+    stats = RunningStats([1, 2, 4], halflife=5)
+    stored = r"needs stored values, which a summary made with RunningStats\(halflife=5"
+    with pytest.raises(TypeError, match=r"^slope " + stored):
+        _ = stats.slope
+    with pytest.raises(TypeError, match=r"^quantile " + stored):
+        stats.quantile(0.5)
+    with pytest.raises(TypeError, match=r"^values " + stored):
+        stats.values()
+    with pytest.raises(TypeError, match=r"got one made with RunningStats\(halflife="):
+        RunningStats().merge(stats)
+    with pytest.raises(TypeError, match=r"made with RunningStats\(halflife=5\.0\), "):
+        RunningStats().push_many(stats)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("halflife", "error", "pattern"),
+    [
+        (0, ValueError, r"needs halflife to be positive and finite, but got 0"),
+        (-2.5, ValueError, r"needs halflife to be positive and finite, but got -2\.5"),
+        (inf, ValueError, r"needs halflife to be positive and finite, but got inf"),
+        (nan, ValueError, r"needs halflife to be positive and finite, but got nan"),
+        ("10", TypeError, r"needs halflife to be a number, but got '10' \(str\)"),
+        (True, TypeError, r"needs halflife to be a number, but got True \(bool\)"),
+    ],
+)
+def test_a_half_life_must_be_positive_and_finite(
+    halflife: object, error: type[Exception], pattern: str
+) -> None:
+    with pytest.raises(error, match=r"^RunningStats " + pattern + r"; pass the"):
+        RunningStats(halflife=halflife)  # type: ignore[arg-type]
+
+
+def test_a_summary_has_one_mode() -> None:
+    with pytest.raises(
+        ValueError, match=r"^RunningStats takes one of window and halflife, not both"
+    ):
+        RunningStats(window=10, halflife=10)
+
+
+def test_a_half_life_state_round_trips_exactly() -> None:
+    stats = RunningStats([0.3, 1.7, 0.2, 9.0], halflife=2.5)
+    state = stats.state()
+    assert list(state) == [
+        "halflife",
+        "count",
+        "weight",
+        "weight_sq",
+        "mean",
+        "m2",
+        "min",
+        "max",
+    ]
+    rebuilt = RunningStats.from_state(json.loads(json.dumps(state)))
+    assert rebuilt == stats
+    rebuilt.push(4.0)
+    stats.push(4.0)
+    assert rebuilt.variance.hex() == stats.variance.hex()
+    assert RunningStats(halflife=3).state() == {"halflife": 3.0, "count": 0}
+    assert RunningStats(halflife=3) != RunningStats(halflife=4)
+
+
+@pytest.mark.parametrize(
+    ("state", "error", "pattern"),
+    [
+        (
+            {"halflife": 2, "count": 1, "values": []},
+            ValueError,
+            r"a half-life summary's",
+        ),
+        (
+            {"halflife": 0, "count": 0},
+            ValueError,
+            r"halflife to be positive and finite",
+        ),
+        ({"halflife": "2", "count": 0}, TypeError, r"halflife to be a number"),
+        ({"halflife": 2, "count": 2}, ValueError, r"needs the key 'weight' when"),
+        (
+            {
+                "halflife": 2,
+                "count": 2,
+                "weight": 0.5,
+                "weight_sq": 0.5,
+                "mean": 1,
+                "m2": 0,
+                "min": 1,
+                "max": 1,
+            },
+            ValueError,
+            r"weight and weight_sq must be at least 1",
+        ),
+    ],
+)
+def test_from_state_refuses_a_half_life_state_that_state_never_gives(
+    state: object, error: type[Exception], pattern: str
+) -> None:
+    with pytest.raises(error, match=pattern):
+        RunningStats.from_state(state)  # type: ignore[arg-type]
+
+
+def test_a_half_life_prints_as_code_that_rebuilds_it() -> None:
+    assert repr(RunningStats(halflife=10)) == "RunningStats(halflife=10.0)"
+    assert repr(RunningStats(halflife=0.1)) == "RunningStats(halflife=0.1)"
+    stats = RunningStats([1, 2], halflife=2)
+    assert repr(stats).startswith(
+        "RunningStats.from_state({'halflife': 2.0, 'count': 2"
+    )
+    for summary in (stats, RunningStats(halflife=2.5)):
+        assert eval(repr(summary)) == summary
+    assert copy.copy(stats) == stats
+    assert pickle.loads(pickle.dumps(stats)) == stats
+
+
+@settings(derandomize=True, max_examples=200, deadline=None)
+@given(
+    st.sampled_from([0.5, 1.0, 3.0, 20.0]),
+    st.lists(st.lists(finite, min_size=1, max_size=10), max_size=10),
+)
+def test_a_half_life_matches_its_weighted_definition(
+    halflife: float, batches: list[list[float]]
+) -> None:
+    stats = RunningStats(halflife=halflife)
+    model: list[float] = []
+    for batch in batches:
+        stats.push_many(batch)
+        model.extend(batch)
+    assert stats.count == len(model)
+    if not model:
+        return
+    mean, variance = ewm_model(model, halflife)
+    scale = max(abs(v) for v in model)
+    assert math.isclose(stats.mean, mean, abs_tol=1e-9 * scale)
+    if len(model) >= 2 and min(model) != max(model):
+        spread = (max(model) - min(model)) ** 2
+        assert math.isclose(stats.variance, variance, abs_tol=1e-9 * max(spread, 1))
 
 
 # Protocols.
@@ -673,9 +892,6 @@ def test_a_subclass_prints_rebuilds_and_pickles_as_itself() -> None:
 
 
 # A model.
-
-
-finite = st.floats(min_value=-1e6, max_value=1e6, allow_nan=False)
 
 
 @settings(derandomize=True, max_examples=300, deadline=None)

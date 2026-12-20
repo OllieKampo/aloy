@@ -47,6 +47,7 @@ struct Model {
     all: Vec<f64>,
     values: Vec<f64>,
     window: Option<usize>,
+    halflife: Option<f64>,
 }
 
 impl Model {
@@ -60,6 +61,34 @@ impl Model {
                 self.values.remove(0);
             }
         }
+    }
+
+    /// Each value's weight with a half-life: the newest weighs 1.
+    fn weights(&self, halflife: f64) -> Vec<f64> {
+        let n = self.values.len();
+        (0..n)
+            .map(|i| (-((n - 1 - i) as f64) / halflife).exp2())
+            .collect()
+    }
+
+    /// pandas' `ewm(halflife=...)` mean and variance, from the weights.
+    fn weighted(&self, halflife: f64) -> (f64, f64) {
+        let weights = self.weights(halflife);
+        let total: f64 = weights.iter().sum();
+        let total_sq: f64 = weights.iter().map(|w| w * w).sum();
+        let mean = weights
+            .iter()
+            .zip(&self.values)
+            .map(|(w, v)| w * v)
+            .sum::<f64>()
+            / total;
+        let spread = weights
+            .iter()
+            .zip(&self.values)
+            .map(|(w, v)| w * (v - mean).powi(2))
+            .sum::<f64>()
+            / total;
+        (mean, spread * total * total / (total * total - total_sq))
     }
 
     fn clear(&mut self) {
@@ -139,6 +168,9 @@ fn check(stats: &mut RunningStats, model: &Model) -> Result<(), TestCaseError> {
         prop_assert!(stats.mean().is_nan() && stats.min().is_nan());
         prop_assert_eq!(stats.sum(), 0.0);
         return Ok(());
+    }
+    if let Some(halflife) = model.halflife {
+        return check_halflife(stats, model, halflife, size);
     }
     let mean = model.mean();
     prop_assert!(
@@ -232,6 +264,43 @@ fn check(stats: &mut RunningStats, model: &Model) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+fn check_halflife(
+    stats: &mut RunningStats,
+    model: &Model,
+    halflife: f64,
+    size: f64,
+) -> Result<(), TestCaseError> {
+    let (mean, variance) = model.weighted(halflife);
+    prop_assert!(
+        agree(stats.mean(), mean, size, 1e-12),
+        "mean {} against {}",
+        stats.mean(),
+        mean
+    );
+    let total: f64 = model.weights(halflife).iter().sum();
+    prop_assert!(agree(stats.sum(), mean * total, size * total, 1e-12));
+    let min = model.all.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = model.all.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    prop_assert_eq!((stats.min(), stats.max()), (min, max));
+    prop_assert_eq!(stats.skewness(), None);
+    prop_assert_eq!(stats.slope(), None);
+    prop_assert_eq!(stats.quantile(0.5), Err(QuantileError::NoValues));
+    if model.values.len() < 2 {
+        prop_assert!(stats.variance().is_nan());
+    } else if model.all_equal() {
+        prop_assert_eq!(stats.variance(), 0.0);
+    } else {
+        let spread = (max - min).powi(2);
+        prop_assert!(
+            agree(stats.variance(), variance, spread, 1e-9),
+            "variance {} against {}",
+            stats.variance(),
+            variance
+        );
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(Config {
         cases: 300,
@@ -254,12 +323,24 @@ proptest! {
     ) {
         run(Mode::Window(NonZeroUsize::new(size).unwrap()), Some(size), ops)?;
     }
+
+    #[test]
+    fn a_half_life_matches_a_model_that_keeps_every_value(
+        halflife in prop_oneof![Just(0.5), Just(1.0), Just(3.0), Just(20.0)],
+        ops in prop::collection::vec(op(), 0..60),
+    ) {
+        run(Mode::HalfLife(halflife), None, ops)?;
+    }
 }
 
 fn run(mode: Mode, window: Option<usize>, ops: Vec<Op>) -> Result<(), TestCaseError> {
     let mut stats = RunningStats::new(mode);
     let mut model = Model {
         window,
+        halflife: match mode {
+            Mode::HalfLife(halflife) => Some(halflife),
+            _ => None,
+        },
         ..Model::default()
     };
     for op in ops {
@@ -277,7 +358,7 @@ fn run(mode: Mode, window: Option<usize>, ops: Vec<Op>) -> Result<(), TestCaseEr
                 for &value in &values {
                     other.push(value).unwrap();
                 }
-                if window.is_some() {
+                if mode != Mode::Whole {
                     prop_assert_eq!(stats.merge(&other), Err(mode));
                 } else {
                     stats.merge(&other).unwrap();

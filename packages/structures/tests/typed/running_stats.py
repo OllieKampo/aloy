@@ -23,6 +23,9 @@ def reads_are_numbers() -> None:
     assert_type(stats.zscore_many([4, 5.0]), list[float])
     assert_type(stats.state(), dict[str, int | float | list[float]])
     assert_type(stats.window, int | None)
+    assert_type(stats.halflife, float | None)
+    RunningStats(halflife=10)
+    RunningStats(halflife=2.5)
 
 
 def a_window_reads_its_values() -> None:

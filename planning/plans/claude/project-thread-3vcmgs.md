@@ -38,11 +38,11 @@ last n values and a half-life. The time window follows in its own branch.
 - [x] `feat(structures): add RunningStats for whole streams`, with the
       moment cost measured: none, so always carried
 - [x] `feat(structures): add the count window to RunningStats`
-- [ ] `feat(structures): add the half-life to RunningStats`
+- [x] `feat(structures): add the half-life to RunningStats`
 - [ ] `test(structures): race RunningStats against rolling and runstats`
 - [ ] `test(structures): add a first-use task for RunningStats`
 
 ## Next step
 
-Add the half-life to the core: decayed weights normalised as pandas'
-`ewm(halflife=n)` does, with its weighted variance.
+Write `benches/test_running_stats.py`: race rolling on count windows and
+runstats' pure-Python version on whole streams, with NumCircBuf reported.

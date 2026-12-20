@@ -11,6 +11,10 @@
 //! method of Welford, Terriberry and Pébay. Those stay accurate where the
 //! textbook sums of powers lose every digit to cancellation.
 //!
+//! A half-life summary weights each value by half for every `halflife`
+//! values pushed after it, normalised by the total weight as pandas'
+//! `ewm(halflife=...)` does, so that its start does not lean towards zero.
+//!
 //! A count window keeps its last n values in a ring, slides its mean and
 //! squared deviations as values come and go, and keeps its extremes in
 //! monotonic queues. Its shape, trend and quantiles are computed from the
@@ -500,6 +504,62 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     }
 }
 
+/// Every value, weighted by half for each `halflife` values pushed after
+/// it, with the weights normalised as pandas' `ewm(halflife=...)` does.
+#[derive(Clone, Copy, Debug)]
+struct Decayed {
+    halflife: f64,
+    /// The factor each weight shrinks by at every push: 2^(-1/halflife).
+    decay: f64,
+    count: u64,
+    /// The sum of the weights, the newest weighing 1.
+    weight: f64,
+    /// The sum of the squared weights, for pandas' unbiased variance.
+    weight_sq: f64,
+    /// The weighted mean.
+    mean: f64,
+    /// The weighted sum of squared deviations from the mean.
+    m2: f64,
+}
+
+impl Decayed {
+    fn new(halflife: f64) -> Self {
+        Self {
+            halflife,
+            decay: (-1.0 / halflife).exp2(),
+            count: 0,
+            weight: 0.0,
+            weight_sq: 0.0,
+            mean: 0.0,
+            m2: 0.0,
+        }
+    }
+
+    /// Adds a value of weight 1 after shrinking every earlier weight: a
+    /// weighted form of Welford's update.
+    fn push(&mut self, value: f64) {
+        self.count += 1;
+        self.weight = self.weight * self.decay + 1.0;
+        self.weight_sq = self.weight_sq * (self.decay * self.decay) + 1.0;
+        self.m2 *= self.decay;
+        let delta = value - self.mean;
+        self.mean += delta / self.weight;
+        self.m2 += delta * (value - self.mean);
+    }
+
+    /// pandas' default `ewm(...).var()`: the weighted variance times
+    /// W^2 / (W^2 - sum of squared weights), which plays the part of
+    /// n / (n - 1) for weighted values.
+    fn variance(&self) -> f64 {
+        let squared = self.weight * self.weight;
+        let room = squared - self.weight_sq;
+        if self.count < 2 || room <= 0.0 {
+            return f64::NAN;
+        }
+        self.m2.max(0.0) * self.weight / room
+    }
+}
+
 /// What a summary covers, chosen when it is made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -507,6 +567,9 @@ pub enum Mode {
     Whole,
     /// The last n values.
     Window(NonZeroUsize),
+    /// Every value, a value pushed n values ago weighing half as much as
+    /// the newest. The half-life must be positive and finite.
+    HalfLife(f64),
 }
 
 /// The summary's numbers, enough to rebuild it. Two summaries with the
@@ -547,6 +610,28 @@ pub enum State {
         /// The largest value ever pushed.
         all_time_max: f64,
     },
+    /// A half-life summary: its half-life, count, weights, weighted mean,
+    /// weighted squared deviations and extremes. When `count` is 0 the rest
+    /// but `halflife` are 0 in a state given out, and ignored in one given
+    /// back. It rebuilds the summary exactly.
+    HalfLife {
+        /// The number of pushes that halves a value's weight.
+        halflife: f64,
+        /// The number of values.
+        count: u64,
+        /// The sum of the weights, the newest weighing 1.
+        weight: f64,
+        /// The sum of the squared weights.
+        weight_sq: f64,
+        /// The weighted mean.
+        mean: f64,
+        /// The weighted sum of squared deviations from the mean.
+        m2: f64,
+        /// The smallest value.
+        min: f64,
+        /// The largest value.
+        max: f64,
+    },
 }
 
 /// Why a state cannot be a summary's.
@@ -564,6 +649,10 @@ pub enum BadState {
     TooManyValues,
     /// A window's value lies outside the all-time extremes.
     OutsideAllTime,
+    /// A half-life is not positive and finite.
+    BadHalfLife,
+    /// Weights that no stream of values gives.
+    BadWeights,
 }
 
 impl std::fmt::Display for BadState {
@@ -577,6 +666,10 @@ impl std::fmt::Display for BadState {
             Self::OutsideAllTime => {
                 f.write_str("every value must lie between all_time_min and all_time_max")
             }
+            Self::BadHalfLife => f.write_str("halflife must be positive and finite"),
+            Self::BadWeights => f.write_str(
+                "weight and weight_sq must be at least 1, with weight_sq no more than weight",
+            ),
         }
     }
 }
@@ -596,6 +689,7 @@ pub enum QuantileError {
 enum Kind {
     Whole(Moments),
     Window(Window),
+    HalfLife(Decayed),
 }
 
 /// A summary of a stream of numbers.
@@ -632,10 +726,21 @@ impl RunningStats {
     }
 
     /// An empty summary in the given mode.
+    ///
+    /// # Panics
+    ///
+    /// If a half-life is not positive and finite.
     pub fn new(mode: Mode) -> Self {
         let kind = match mode {
             Mode::Whole => Kind::Whole(Moments::default()),
             Mode::Window(size) => Kind::Window(Window::new(size)),
+            Mode::HalfLife(halflife) => {
+                assert!(
+                    halflife > 0.0 && halflife.is_finite(),
+                    "a half-life must be positive and finite, not {halflife}"
+                );
+                Kind::HalfLife(Decayed::new(halflife))
+            }
         };
         Self {
             kind,
@@ -650,6 +755,7 @@ impl RunningStats {
             Kind::Window(window) => {
                 Mode::Window(NonZeroUsize::new(window.size).expect("a window is never empty"))
             }
+            Kind::HalfLife(decayed) => Mode::HalfLife(decayed.halflife),
         }
     }
 
@@ -662,6 +768,7 @@ impl RunningStats {
         match &mut self.kind {
             Kind::Whole(moments) => moments.push(value),
             Kind::Window(window) => window.push(value),
+            Kind::HalfLife(decayed) => decayed.push(value),
         }
         self.all_time.push(value);
         Ok(())
@@ -674,6 +781,7 @@ impl RunningStats {
         match &mut self.kind {
             Kind::Whole(moments) => moments.push_slice(values),
             Kind::Window(window) => window.push_slice(values),
+            Kind::HalfLife(decayed) => values.iter().for_each(|&value| decayed.push(value)),
         }
         self.all_time.push_slice(values);
         Ok(())
@@ -684,19 +792,22 @@ impl RunningStats {
         match &self.kind {
             Kind::Whole(moments) => moments.count,
             Kind::Window(window) => window.len() as u64,
+            Kind::HalfLife(decayed) => decayed.count,
         }
     }
 
-    /// The mean, and the number it is an average of, before an empty
+    /// The mean, and the weight it is an average of, before an empty
     /// summary's mean is made NaN.
     fn raw_mean(&self) -> (f64, f64) {
         match &self.kind {
             Kind::Whole(moments) => (moments.mean, moments.count as f64),
             Kind::Window(window) => (window.mean, window.len() as f64),
+            Kind::HalfLife(decayed) => (decayed.mean, decayed.weight),
         }
     }
 
-    /// The sum of the values summarised, 0 when there are none.
+    /// The sum of the values summarised, 0 when there are none. With a
+    /// half-life, the weighted sum, the newest value counting 1.
     pub fn sum(&self) -> f64 {
         let (mean, count) = self.raw_mean();
         if count == 0.0 { 0.0 } else { mean * count }
@@ -711,7 +822,7 @@ impl RunningStats {
     /// The extremes of the values summarised.
     fn extremes(&self) -> Extremes {
         match &self.kind {
-            Kind::Whole(_) => self.all_time,
+            Kind::Whole(_) | Kind::HalfLife(_) => self.all_time,
             Kind::Window(window) => window.extremes(),
         }
     }
@@ -729,6 +840,7 @@ impl RunningStats {
                 ..Moments::default()
             }
             .variance(),
+            Kind::HalfLife(decayed) => decayed.variance(),
         }
     }
 
@@ -790,6 +902,7 @@ impl RunningStats {
         let moments = match &mut self.kind {
             Kind::Whole(moments) => *moments,
             Kind::Window(window) => window.moments(),
+            Kind::HalfLife(_) => return None,
         };
         Some((!undefined).then_some(moments))
     }
@@ -814,7 +927,7 @@ impl RunningStats {
     pub fn slope(&mut self) -> Option<f64> {
         match &mut self.kind {
             Kind::Window(window) => Some(window.slope()),
-            Kind::Whole(_) => None,
+            Kind::Whole(_) | Kind::HalfLife(_) => None,
         }
     }
 
@@ -843,7 +956,7 @@ impl RunningStats {
     pub fn values(&self) -> Option<Vec<f64>> {
         match &self.kind {
             Kind::Window(window) => Some(window.ordered().collect()),
-            Kind::Whole(_) => None,
+            Kind::Whole(_) | Kind::HalfLife(_) => None,
         }
     }
 
@@ -853,7 +966,7 @@ impl RunningStats {
     pub fn merge(&mut self, other: &Self) -> Result<(), Mode> {
         let theirs = match &other.kind {
             Kind::Whole(moments) => *moments,
-            Kind::Window(_) => return Err(other.mode()),
+            Kind::Window(_) | Kind::HalfLife(_) => return Err(other.mode()),
         };
         let Kind::Whole(mine) = &mut self.kind else {
             return Err(self.mode());
@@ -899,6 +1012,20 @@ impl RunningStats {
                 all_time_min: all_time.min,
                 all_time_max: all_time.max,
             },
+            Kind::HalfLife(decayed) => {
+                let empty = decayed.count == 0;
+                let or_zero = |number: f64| if empty { 0.0 } else { number };
+                State::HalfLife {
+                    halflife: decayed.halflife,
+                    count: decayed.count,
+                    weight: or_zero(decayed.weight),
+                    weight_sq: or_zero(decayed.weight_sq),
+                    mean: or_zero(decayed.mean),
+                    m2: or_zero(decayed.m2),
+                    min: all_time.min,
+                    max: all_time.max,
+                }
+            }
         }
     }
 
@@ -991,6 +1118,60 @@ impl RunningStats {
                     max: all_time_max,
                 };
                 Ok(stats)
+            }
+            State::HalfLife {
+                halflife,
+                count,
+                weight,
+                weight_sq,
+                mean,
+                m2,
+                min,
+                max,
+            } => {
+                if !(halflife > 0.0 && halflife.is_finite()) {
+                    return Err(BadState::BadHalfLife);
+                }
+                let mut decayed = Decayed::new(halflife);
+                if count == 0 {
+                    return Ok(Self {
+                        kind: Kind::HalfLife(decayed),
+                        all_time: Extremes::default(),
+                    });
+                }
+                for (name, number) in [
+                    ("weight", weight),
+                    ("weight_sq", weight_sq),
+                    ("mean", mean),
+                    ("m2", m2),
+                    ("min", min),
+                    ("max", max),
+                ] {
+                    if !number.is_finite() {
+                        return Err(BadState::NotFinite(name));
+                    }
+                }
+                if weight < 1.0 || weight_sq < 1.0 || weight_sq > weight {
+                    return Err(BadState::BadWeights);
+                }
+                if m2 < 0.0 {
+                    return Err(BadState::Negative("m2"));
+                }
+                if min > max {
+                    return Err(BadState::MinAboveMax);
+                }
+                if mean < min || mean > max {
+                    return Err(BadState::MeanOutside);
+                }
+                decayed.count = count;
+                decayed.weight = weight;
+                decayed.weight_sq = weight_sq;
+                decayed.mean = mean;
+                decayed.m2 = m2;
+                Ok(Self {
+                    kind: Kind::HalfLife(decayed),
+                    all_time: Extremes { min, max },
+                })
             }
         }
     }
@@ -1381,6 +1562,118 @@ mod tests {
                 BadState::NotFinite("all_time_min"),
             ),
             (state(vec![1.0, 6.0], 0.0, 5.0), BadState::OutsideAllTime),
+        ];
+        for (state, expected) in cases {
+            assert_eq!(RunningStats::from_state(state).unwrap_err(), expected);
+        }
+    }
+
+    fn halflife(halflife: f64, values: &[f64]) -> RunningStats {
+        let mut stats = RunningStats::new(Mode::HalfLife(halflife));
+        stats.push_slice(values).unwrap();
+        stats
+    }
+
+    #[test]
+    fn a_half_life_matches_pandas() {
+        // pandas.Series(values).ewm(halflife=2).mean() and .var() at each step.
+        let values = [1.0, 5.0, 2.0, 8.0, 3.0];
+        let means = [
+            1.0,
+            3.343_145_750_507_620_3,
+            2.734_590_803_390_136,
+            4.790_861_000_676_826,
+            4.153_693_612_510_23,
+        ];
+        let variances = [
+            f64::NAN,
+            8.000_000_000_000_002,
+            4.011_384_254_745_29,
+            11.435_410_234_292_67,
+            7.943_575_940_711_148,
+        ];
+        let mut stats = RunningStats::new(Mode::HalfLife(2.0));
+        for ((&value, &mean), &variance) in values.iter().zip(&means).zip(&variances) {
+            stats.push(value).unwrap();
+            assert!(
+                (stats.mean() - mean).abs() <= 1e-14 * mean,
+                "{}",
+                stats.mean()
+            );
+            if variance.is_nan() {
+                assert!(stats.variance().is_nan());
+            } else {
+                assert!((stats.variance() - variance).abs() <= 1e-13 * variance);
+            }
+        }
+        assert_eq!(stats.count(), 5);
+        assert_eq!((stats.min(), stats.max()), (1.0, 8.0));
+    }
+
+    #[test]
+    fn a_half_life_halves_a_values_weight() {
+        // After one push of 0, a value of 1 weighs half its first weight
+        // with a half-life of 1: the mean is 1 * 0.5 / 1.5.
+        let stats = halflife(1.0, &[1.0, 0.0]);
+        assert!(close(stats.mean(), 0.5 / 1.5));
+        assert!(close(stats.sum(), 0.5));
+    }
+
+    #[test]
+    fn a_half_life_starts_unbiased_and_flags_departures_from_a_constant() {
+        let stats = halflife(10.0, &[50.0]);
+        assert_eq!(stats.mean(), 50.0);
+        let constant = halflife(3.0, &[7.0; 6]);
+        assert_eq!(constant.variance(), 0.0);
+        assert_eq!(constant.zscore(7.0), 0.0);
+        assert_eq!(constant.zscore(8.0), f64::INFINITY);
+    }
+
+    #[test]
+    fn a_half_life_has_no_shape_window_or_merge() {
+        let mut stats = halflife(5.0, &[1.0, 2.0, 4.0]);
+        assert_eq!(stats.skewness(), None);
+        assert_eq!(stats.kurtosis(), None);
+        assert_eq!(stats.slope(), None);
+        assert_eq!(stats.values(), None);
+        assert_eq!(stats.quantile(0.5), Err(QuantileError::NoValues));
+        assert_eq!(stats.merge(&whole(&[1.0])), Err(Mode::HalfLife(5.0)));
+        assert_eq!(whole(&[1.0]).merge(&stats), Err(Mode::HalfLife(5.0)));
+    }
+
+    #[test]
+    fn a_half_life_state_rebuilds_it_exactly() {
+        let stats = halflife(2.5, &[0.3, 1.7, 0.2, 9.0]);
+        let mut rebuilt = RunningStats::from_state(stats.state()).unwrap();
+        assert_eq!(rebuilt, stats);
+        let mut original = stats.clone();
+        rebuilt.push(4.0).unwrap();
+        original.push(4.0).unwrap();
+        assert_eq!(rebuilt.variance().to_bits(), original.variance().to_bits());
+        let empty = halflife(2.5, &[]);
+        assert_eq!(RunningStats::from_state(empty.state()).unwrap(), empty);
+        assert_ne!(empty, halflife(3.0, &[]));
+    }
+
+    #[test]
+    fn a_half_life_state_with_impossible_numbers_is_refused() {
+        let state = |halflife: f64, weight: f64, weight_sq: f64| State::HalfLife {
+            halflife,
+            count: 2,
+            weight,
+            weight_sq,
+            mean: 1.5,
+            m2: 0.5,
+            min: 1.0,
+            max: 2.0,
+        };
+        assert!(RunningStats::from_state(state(2.0, 1.7, 1.5)).is_ok());
+        let cases = [
+            (state(0.0, 1.7, 1.5), BadState::BadHalfLife),
+            (state(f64::INFINITY, 1.7, 1.5), BadState::BadHalfLife),
+            (state(2.0, 0.5, 0.5), BadState::BadWeights),
+            (state(2.0, 1.5, 1.7), BadState::BadWeights),
+            (state(2.0, f64::NAN, 1.5), BadState::NotFinite("weight")),
         ];
         for (state, expected) in cases {
             assert_eq!(RunningStats::from_state(state).unwrap_err(), expected);

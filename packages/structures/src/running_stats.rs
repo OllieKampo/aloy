@@ -114,13 +114,17 @@ fn values_from(object: &Bound<'_, PyAny>, call: &str) -> PyResult<Vec<f64>> {
         )));
     }
     if let Ok(other) = object.cast::<RunningStats>() {
-        if let Some(values) = other.get().with(object.py(), |stats| stats.values()) {
+        let (values, mode) = other
+            .get()
+            .with(object.py(), |stats| (stats.values(), stats.mode()));
+        if let Some(values) = values {
             return Ok(values);
         }
         return Err(PyTypeError::new_err(format!(
-            "{call} takes numbers, but got a whole-stream RunningStats, which keeps no \
-             values to push; combine whole-stream summaries with merge, as in \
-             total.merge(other)"
+            "{call} takes numbers, but got a summary made with {}, which keeps no \
+             values to push; only a window can be a source of values, and \
+             whole-stream summaries combine with merge, as in total.merge(other)",
+            mode_source(mode)
         )));
     }
     if let Some(values) = values_from_buffer(object) {
@@ -192,6 +196,27 @@ fn state_to_dict<'py>(py: Python<'py>, state: &State) -> PyResult<Bound<'py, PyD
                 dict.set_item("all_time_max", all_time_max)?;
             }
         }
+        State::HalfLife {
+            halflife,
+            count,
+            weight,
+            weight_sq,
+            mean,
+            m2,
+            min,
+            max,
+        } => {
+            dict.set_item("halflife", halflife)?;
+            dict.set_item("count", count)?;
+            if count > 0 {
+                dict.set_item("weight", weight)?;
+                dict.set_item("weight_sq", weight_sq)?;
+                dict.set_item("mean", mean)?;
+                dict.set_item("m2", m2)?;
+                dict.set_item("min", min)?;
+                dict.set_item("max", max)?;
+            }
+        }
     }
     Ok(dict)
 }
@@ -201,6 +226,19 @@ const WHOLE_KEYS: [&str; 7] = ["count", "mean", "m2", "m3", "m4", "min", "max"];
 
 /// The keys of a window's state, in the order `state()` gives them.
 const WINDOW_KEYS: [&str; 4] = ["window", "values", "all_time_min", "all_time_max"];
+
+/// The keys of a half-life summary's state, in the order `state()` gives
+/// them.
+const HALFLIFE_KEYS: [&str; 8] = [
+    "halflife",
+    "count",
+    "weight",
+    "weight_sq",
+    "mean",
+    "m2",
+    "min",
+    "max",
+];
 
 /// How to get a state that `from_state` accepts, for its messages.
 const STATE_FIX: &str = "pass a dict that state() returned";
@@ -234,6 +272,8 @@ fn state_from_dict(state: &Bound<'_, PyAny>) -> PyResult<State> {
     })?;
     let (keys, mode): (&[&str], &str) = if dict.contains("window")? {
         (&WINDOW_KEYS, "a window's")
+    } else if dict.contains("halflife")? {
+        (&HALFLIFE_KEYS, "a half-life summary's")
     } else {
         (&WHOLE_KEYS, "a whole stream's")
     };
@@ -256,11 +296,37 @@ fn state_from_dict(state: &Bound<'_, PyAny>) -> PyResult<State> {
         Some(count) => count_from(&count)?,
         None => {
             return Err(PyValueError::new_err(format!(
-                "from_state needs the key 'count' in a whole stream's state, or 'window' \
-                 in a window's; {STATE_FIX}"
+                "from_state needs the key 'count' in a whole stream's state, 'window' in \
+                 a window's, or 'halflife' and 'count' in a half-life summary's; {STATE_FIX}"
             )));
         }
     };
+    if let Some(halflife) = dict.get_item("halflife")? {
+        let halflife = halflife_from(&halflife, "from_state")?;
+        if count == 0 {
+            return Ok(State::HalfLife {
+                halflife,
+                count: 0,
+                weight: 0.0,
+                weight_sq: 0.0,
+                mean: 0.0,
+                m2: 0.0,
+                min: 0.0,
+                max: 0.0,
+            });
+        }
+        let when = " when count is above 0";
+        return Ok(State::HalfLife {
+            halflife,
+            count,
+            weight: state_number(dict, "weight", when)?,
+            weight_sq: state_number(dict, "weight_sq", when)?,
+            mean: state_number(dict, "mean", when)?,
+            m2: state_number(dict, "m2", when)?,
+            min: state_number(dict, "min", when)?,
+            max: state_number(dict, "max", when)?,
+        });
+    }
     if count == 0 {
         return Ok(State::Whole {
             count: 0,
@@ -376,11 +442,35 @@ fn window_from(window: &Bound<'_, PyAny>, call: &str) -> PyResult<Option<NonZero
         })
 }
 
+/// Reads a half-life for `call`: a positive, finite number of pushes.
+fn halflife_from(halflife: &Bound<'_, PyAny>, call: &str) -> PyResult<f64> {
+    let fix = "pass the number of pushes after which a value counts half, such as \
+               halflife=10";
+    if halflife.is_instance_of::<PyBool>()
+        || !(halflife.is_instance_of::<PyInt>() || halflife.is_instance_of::<PyFloat>())
+    {
+        return Err(PyTypeError::new_err(format!(
+            "{call} needs halflife to be a number, but got {}; {fix}",
+            describe(halflife)
+        )));
+    }
+    let value: f64 = halflife.extract()?;
+    if value > 0.0 && value.is_finite() {
+        Ok(value)
+    } else {
+        Err(PyValueError::new_err(format!(
+            "{call} needs halflife to be positive and finite, but got {}; {fix}",
+            repr_of(halflife)
+        )))
+    }
+}
+
 /// How a summary of this mode is made, as Python source.
 fn mode_source(mode: Mode) -> String {
     match mode {
         Mode::Whole => String::from("RunningStats()"),
         Mode::Window(size) => format!("RunningStats(window={size})"),
+        Mode::HalfLife(halflife) => format!("RunningStats(halflife={halflife:?})"),
     }
 }
 
@@ -404,6 +494,16 @@ fn float_array<'py>(py: Python<'py>, values: &[f64]) -> PyResult<Bound<'py, PyAn
         .collect();
     array.call_method1("frombytes", (PyBytes::new(py, &bytes),))?;
     Ok(array)
+}
+
+/// The error for a shape read that the half-life mode cannot give.
+fn no_shape(read: &str, mode: Mode) -> PyErr {
+    PyTypeError::new_err(format!(
+        "{read} is not kept by a summary made with {}, because weighting by half-life \
+         has no agreed definition of it; use RunningStats() for the whole stream, or \
+         RunningStats(window=n) for the last n values",
+        mode_source(mode)
+    ))
 }
 
 /// The error for a quantile that cannot be read.
@@ -488,24 +588,41 @@ impl RunningStats {
 impl RunningStats {
     #[new]
     #[pyo3(
-        signature = (values=None, *, window=None),
-        text_signature = "(values=None, *, window=None)"
+        signature = (values=None, *, window=None, halflife=None),
+        text_signature = "(values=None, *, window=None, halflife=None)"
     )]
     fn new(
         py: Python<'_>,
         values: Option<&Bound<'_, PyAny>>,
         window: Option<&Bound<'_, PyAny>>,
+        halflife: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let window = window
             .map(|window| window_from(window, "RunningStats"))
             .transpose()?
             .flatten();
+        let halflife = halflife
+            .filter(|halflife| !halflife.is_none())
+            .map(|halflife| halflife_from(halflife, "RunningStats"))
+            .transpose()?;
+        let mode = match (window, halflife) {
+            (Some(_), Some(_)) => {
+                return Err(PyValueError::new_err(
+                    "RunningStats takes one of window and halflife, not both, because a \
+                     summary has one mode; keep the last n values with window=n, or weight \
+                     recent values more with halflife=n",
+                ));
+            }
+            (Some(size), None) => Some(Mode::Window(size)),
+            (None, Some(halflife)) => Some(Mode::HalfLife(halflife)),
+            (None, None) => None,
+        };
         if let Some(other) = values.and_then(|values| values.cast::<RunningStats>().ok())
-            && window.is_none()
+            && mode.is_none()
         {
             return Ok(Self::wrap(other.get().snapshot(py)));
         }
-        let mode = window.map_or(Mode::Whole, Mode::Window);
+        let mode = mode.unwrap_or(Mode::Whole);
         let stats = Self::wrap(core::RunningStats::new(mode));
         if let Some(values) = values {
             let values = values_from(values, "RunningStats")?;
@@ -514,12 +631,22 @@ impl RunningStats {
         Ok(stats)
     }
 
-    /// The number of values a window keeps, or None for a whole stream.
+    /// The number of values a window keeps, or None in another mode.
     #[getter]
     fn window(&self, py: Python<'_>) -> Option<usize> {
         match self.with(py, |stats| stats.mode()) {
             Mode::Window(size) => Some(size.get()),
-            Mode::Whole => None,
+            Mode::Whole | Mode::HalfLife(_) => None,
+        }
+    }
+
+    /// The number of pushes that halves a value's weight, or None in
+    /// another mode.
+    #[getter]
+    fn halflife(&self, py: Python<'_>) -> Option<f64> {
+        match self.with(py, |stats| stats.mode()) {
+            Mode::HalfLife(halflife) => Some(halflife),
+            Mode::Whole | Mode::Window(_) => None,
         }
     }
 
@@ -609,17 +736,24 @@ impl RunningStats {
 
     /// The skewness, as scipy.stats.skew gives it by default. nan below two
     /// values and when every value is the same.
+    ///
+    /// Cost: O(1) for a whole stream; O(n) for a window of n values, then
+    /// O(1) until the next push.
     #[getter]
-    fn skewness(&self, py: Python<'_>) -> f64 {
-        self.with(py, |stats| stats.skewness().unwrap_or(f64::NAN))
+    fn skewness(&self, py: Python<'_>) -> PyResult<f64> {
+        let (skewness, mode) = self.with(py, |stats| (stats.skewness(), stats.mode()));
+        skewness.ok_or_else(|| no_shape("skewness", mode))
     }
 
     /// The kurtosis, as scipy.stats.kurtosis gives it by default, so a
     /// normal distribution has 0. nan below two values and when every value
     /// is the same.
+    ///
+    /// Cost: as skewness.
     #[getter]
-    fn kurtosis(&self, py: Python<'_>) -> f64 {
-        self.with(py, |stats| stats.kurtosis().unwrap_or(f64::NAN))
+    fn kurtosis(&self, py: Python<'_>) -> PyResult<f64> {
+        let (kurtosis, mode) = self.with(py, |stats| (stats.kurtosis(), stats.mode()));
+        kurtosis.ok_or_else(|| no_shape("kurtosis", mode))
     }
 
     /// The least-squares trend of a window's values: the change per value,
@@ -717,9 +851,9 @@ impl RunningStats {
         merged.map_err(|mode| {
             PyTypeError::new_err(format!(
                 "merge combines whole-stream summaries only, made with RunningStats(), \
-                 but got one made with {}, and two windows cannot be combined \
-                 meaningfully; for a window over several streams, push every value \
-                 into one window",
+                 but got one made with {}, and summaries that let old values go cannot \
+                 be combined meaningfully; to summarise several streams together, push \
+                 every value into one summary",
                 mode_source(mode)
             ))
         })
@@ -773,6 +907,14 @@ impl RunningStats {
             State::Whole { count: 0, .. } => return Ok(format!("{name}()")),
             State::Window { size, values, .. } if values.is_empty() => {
                 return Ok(format!("{name}(window={size})"));
+            }
+            State::HalfLife {
+                halflife, count: 0, ..
+            } => {
+                return Ok(format!(
+                    "{name}(halflife={})",
+                    PyFloat::new(py, *halflife).repr()?
+                ));
             }
             _ => {}
         }
