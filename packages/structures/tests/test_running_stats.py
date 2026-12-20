@@ -232,7 +232,7 @@ def test_any_real_number_is_pushed_as_a_float(value: object, expected: float) ->
         array.array("h", [1, 2, 4]),
         memoryview(array.array("d", [1, 2, 4])),
         memoryview(array.array("d", [0, 1, 0, 2, 0, 4]))[1::2],
-        bytes([1, 2, 4]),
+        list(bytes([1, 2, 4])),
     ],
 )
 def test_push_many_takes_any_iterable_or_block_of_numbers(values: object) -> None:
@@ -297,6 +297,17 @@ def test_a_bulk_push_with_a_bad_value_names_it_and_pushes_nothing() -> None:
 def test_push_refuses_what_is_not_a_number(value: object, pattern: str) -> None:
     with pytest.raises(TypeError, match=pattern):
         RunningStats().push(value)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("data", [b"1 2", bytearray(b"12")])
+def test_bytes_are_refused_as_text_is(data: bytes) -> None:
+    with pytest.raises(
+        TypeError,
+        match=r"push_many takes an iterable of numbers, but got .*, whose elements are "
+        r"character codes; decode and convert the text to numbers first, or pass "
+        r"list\(data\)",
+    ):
+        RunningStats().push_many(data)  # type: ignore[arg-type]
 
 
 def test_a_big_endian_buffer_is_read_by_value() -> None:
@@ -451,6 +462,17 @@ def test_merge_takes_only_a_summary() -> None:
         ({"count": 1, "mean": 1.0, "average": 1.0}, ValueError, r"the key 'average'"),
         ({"mean": 1.0}, ValueError, r"needs the key 'count'"),
         ({"count": -1}, ValueError, r"'count' to be 0 or more, but got -1"),
+        (
+            {"count": 2**70},
+            ValueError,
+            r"'count' to be at most 18446744073709551615, but got "
+            r"1180591620717411303424",
+        ),
+        (
+            {"halflife": 10**400, "count": 0},
+            ValueError,
+            r"halflife to be positive and finite, but got 1000",
+        ),
         ({"count": True}, TypeError, r"'count' to be an int, but got True \(bool\)"),
         ({"count": 2.0}, TypeError, r"'count' to be an int, but got 2\.0 \(float\)"),
         ({"count": 2, "mean": 1.0}, ValueError, r"needs the key 'm2' when count is"),
@@ -591,6 +613,8 @@ def test_reads_a_whole_stream_cannot_give_name_a_window() -> None:
         stats.quantile(0.5)
     with pytest.raises(TypeError, match=r"^quantile_many " + pattern):
         stats.quantile_many([0.5])
+    with pytest.raises(TypeError, match=r"^quantile_many " + pattern):
+        stats.quantile_many([])
     with pytest.raises(TypeError, match=r"^values " + pattern):
         stats.values()
 
@@ -855,6 +879,11 @@ def test_a_half_life_keeps_no_values_and_does_not_merge() -> None:
         (-2.5, ValueError, r"needs halflife to be positive and finite, but got -2\.5"),
         (inf, ValueError, r"needs halflife to be positive and finite, but got inf"),
         (nan, ValueError, r"needs halflife to be positive and finite, but got nan"),
+        (
+            10**400,
+            ValueError,
+            r"needs halflife to be positive and finite, but got 10{400}",
+        ),
         ("10", TypeError, r"needs halflife to be a number, but got '10' \(str\)"),
         (True, TypeError, r"needs halflife to be a number, but got True \(bool\)"),
     ],
@@ -983,13 +1012,18 @@ def test_the_state_is_plain_numbers_that_json_round_trips() -> None:
     assert RunningStats.from_state({"count": 0}) == RunningStats()
 
 
-def test_a_rebuilt_summary_reads_and_grows_exactly_as_the_original() -> None:
+def test_a_rebuilt_summary_reads_exactly_and_grows_alike() -> None:
     stats = RunningStats([0.1, 0.7, 0.2])
     rebuilt = RunningStats.from_state(stats.state())
+    assert (rebuilt.mean, rebuilt.variance) == (stats.mean, stats.variance)
+    assert rebuilt.kurtosis == stats.kurtosis
+    # The original keeps its mean relative to its first value, the rebuilt
+    # one relative to the mean it was given, so later pushes round alike
+    # but not identically.
     for summary in (stats, rebuilt):
         summary.push(0.4)
-    assert rebuilt.variance == stats.variance
-    assert rebuilt.kurtosis == stats.kurtosis
+    assert math.isclose(rebuilt.variance, stats.variance, rel_tol=1e-15)
+    assert math.isclose(rebuilt.kurtosis, stats.kurtosis, rel_tol=1e-14)
 
 
 @pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))

@@ -93,8 +93,9 @@ class RunningStats(_core.RunningStats):
 
     - ``push(value)``: add one value. O(1).
     - ``push_many(values)``: add many in one call, which saves a call into
-      Rust per value. A NumPy array or an ``array.array`` is read as one
-      block, without converting each element. O(1) per value.
+      Rust per value. A one-dimensional NumPy array or ``array.array`` of
+      32- or 64-bit floats or ints is read as one block, without converting
+      each element. O(1) per value.
     - ``merge(other)``: add another whole-stream summary's values. O(1).
       Windows and half-lives let old values go, so they do not merge.
     - ``clear()``: empty the summary, keeping its settings. O(1).
@@ -122,11 +123,13 @@ class RunningStats(_core.RunningStats):
     ``RunningStats(other)`` copies another summary, settings included, as
     ``copy.copy`` does. Given settings too, it pushes another window's
     values. ``state()`` gives the summary as a dict that JSON can store, and
-    ``RunningStats.from_state(state)`` rebuilds it exactly, except that a
-    window's mean and variance are recomputed from its values, so they can
-    differ from the original's in the last digit. A summary pickles,
-    compares equal to another with the same state, and cannot be hashed
-    because it changes.
+    ``RunningStats.from_state(state)`` rebuilds it. The rebuilt summary
+    reads the same, but for the last digit of a window's mean and variance,
+    which are recomputed from its values, and later pushes can round
+    differently in the last digit. A summary pickles, compares equal to
+    another with the same state, and cannot be hashed because it changes.
+    Values beyond about 1e154 overflow the sums of their squares: the
+    variance reads inf, and the summary cannot be rebuilt from its state.
     """
 
     # Pickles name the public path, as collections.abc does for its classes.

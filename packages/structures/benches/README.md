@@ -159,20 +159,22 @@ readings and 3 at 100,000.
 
 | Workload | aloy | rolling | runstats | NumCircBuf | aloy's arrays |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Monitor, window, 1,000 readings | 0.13 ms | 4.5x | none | 0.97x | none |
-| Monitor, window, 100,000 readings | 16 ms | 4.8x | none | 0.97x to 1.4x | none |
-| Batches, window, 1,000 readings | 0.031 ms | 17x | none | 1.6x to 2.5x | 0.53x |
-| Batches, window, 100,000 readings | 4.5 ms | 11x to 14x | none | 1.4x to 1.8x | 0.57x |
-| Monitor, whole, 1,000 readings | 0.11 ms | none | 5.6x | none | none |
-| Monitor, whole, 100,000 readings | 13 ms | none | 5.0x | none | none |
-| Batches, whole, 1,000 readings | 0.018 ms | none | 27x | none | 0.23x |
-| Batches, whole, 100,000 readings | 1.9 ms | none | 27x | none | 0.22x |
-| Smoothing, half-life, 1,000 readings | 0.069 ms | none | 2.1x | none | none |
-| Smoothing, half-life, 100,000 readings | 8.8 ms | none | 1.9x | none | none |
+| Monitor, window, 1,000 readings | 0.14 ms | 4.3x | none | 0.95x | none |
+| Monitor, window, 100,000 readings | 16 ms | 4.6x | none | 0.92x | none |
+| Batches, window, 1,000 readings | 0.032 ms | 17x | none | 2.4x | 0.52x |
+| Batches, window, 100,000 readings | 4.2 ms | 15x | none | 1.9x | 0.61x |
+| Monitor, whole, 1,000 readings | 0.11 ms | none | 5.5x | none | none |
+| Monitor, whole, 100,000 readings | 13 ms | none | 4.9x | none | none |
+| Batches, whole, 1,000 readings | 0.019 ms | none | 26x | none | 0.24x |
+| Batches, whole, 100,000 readings | 2.0 ms | none | 25x | none | 0.26x |
+| Smoothing, half-life, 1,000 readings | 0.070 ms | none | 2.0x | none | none |
+| Smoothing, half-life, 100,000 readings | 8.5 ms | none | 1.8x | none | none |
 
-A cell with a range is where two runs differed by more than a fifth; the
-other cells come from the second run. aloy's own times varied by up to a
-third between the runs.
+The figures are from the last of three runs. The two before it, on code
+since changed to keep each mean relative to a value near it, gave
+multiples within a fifth of these, except NumCircBuf's: 0.97x to 1.4x on
+the monitor and 1.4x to 2.5x on batches. aloy's own times varied by up to
+a third between runs.
 
 NumCircBuf keeps pace on the monitor, and is reported rather than raced: it
 keeps only a mean and a mean square. A call into it takes about 13 ns,
@@ -192,5 +194,5 @@ start is 2 ** -40 of the whole.
 
 The last column pushes each batch as an `array.array`, which aloy reads as
 one block, where a list's numbers are converted one at a time. That is
-about twice as fast over a window and four to five times as fast over the
-whole stream, where each number costs least.
+about twice as fast over a window and four times as fast over the whole
+stream, where each number costs least.

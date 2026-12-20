@@ -16,7 +16,9 @@ use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{
+    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType,
+};
 
 use crate::shared::{DETACH_AT, describe, repr_of};
 
@@ -144,6 +146,16 @@ fn values_from(object: &Bound<'_, PyAny>, call: &str, bulk: Bulk) -> PyResult<Ve
         return Err(PyTypeError::new_err(format!(
             "{call} takes an iterable of numbers, but got one str, {}; convert the \
              text to numbers first",
+            describe(object)
+        )));
+    }
+    // Iterating bytes gives the codes of its characters, so text read in
+    // binary mode would be summarised as numbers without complaint.
+    if object.is_instance_of::<PyBytes>() || object.is_instance_of::<PyByteArray>() {
+        return Err(PyTypeError::new_err(format!(
+            "{call} takes an iterable of numbers, but got {}, whose elements are \
+             character codes; decode and convert the text to numbers first, or pass \
+             list(data) if the codes are the numbers you mean",
             describe(object)
         )));
     }
@@ -367,7 +379,7 @@ fn state_from_dict(state: &Bound<'_, PyAny>) -> PyResult<State> {
         }
     };
     if let Some(halflife) = dict.get_item("halflife")? {
-        let halflife = halflife_from(&halflife, "from_state")?;
+        let halflife = halflife_from(&halflife, "from_state", STATE_FIX)?;
         if count == 0 {
             return Ok(State::HalfLife {
                 halflife,
@@ -477,12 +489,18 @@ fn count_from(count: &Bound<'_, PyAny>) -> PyResult<u64> {
             describe(count)
         )));
     }
-    count.extract::<u64>().map_err(|_| {
-        PyValueError::new_err(format!(
-            "from_state needs 'count' to be 0 or more, but got {}; {STATE_FIX}",
-            repr_of(count)
-        ))
-    })
+    if let Ok(number) = count.extract::<u64>() {
+        return Ok(number);
+    }
+    let valid = if count.lt(0)? {
+        "0 or more".to_string()
+    } else {
+        format!("at most {}", u64::MAX)
+    };
+    Err(PyValueError::new_err(format!(
+        "from_state needs 'count' to be {valid}, but got {}; {STATE_FIX}",
+        repr_of(count)
+    )))
 }
 
 /// Reads a window size for `call`: an int of 1 or more, or None.
@@ -511,9 +529,7 @@ fn window_from(window: &Bound<'_, PyAny>, call: &str, fix: &str) -> PyResult<Opt
 }
 
 /// Reads a half-life for `call`: a positive, finite number of pushes.
-fn halflife_from(halflife: &Bound<'_, PyAny>, call: &str) -> PyResult<f64> {
-    let fix = "pass the number of pushes after which a value counts half, such as \
-               halflife=10";
+fn halflife_from(halflife: &Bound<'_, PyAny>, call: &str, fix: &str) -> PyResult<f64> {
     if halflife.is_instance_of::<PyBool>()
         || !(halflife.is_instance_of::<PyInt>() || halflife.is_instance_of::<PyFloat>())
     {
@@ -522,7 +538,8 @@ fn halflife_from(halflife: &Bound<'_, PyAny>, call: &str) -> PyResult<f64> {
             describe(halflife)
         )));
     }
-    let value: f64 = halflife.extract()?;
+    // An int too large for a float is as unusable as an infinite one.
+    let value = halflife.extract::<f64>().unwrap_or(f64::INFINITY);
     if value > 0.0 && value.is_finite() {
         Ok(value)
     } else {
@@ -677,7 +694,14 @@ impl RunningStats {
             .flatten();
         let halflife = halflife
             .filter(|halflife| !halflife.is_none())
-            .map(|halflife| halflife_from(halflife, "RunningStats"))
+            .map(|halflife| {
+                halflife_from(
+                    halflife,
+                    "RunningStats",
+                    "pass the number of pushes after which a value counts half, such as \
+                     halflife=10",
+                )
+            })
             .transpose()?;
         let mode = match (window, halflife) {
             (Some(_), Some(_)) => {
@@ -863,6 +887,15 @@ impl RunningStats {
             let results: Vec<_> = qs.iter().map(|&q| (q, stats.quantile(q))).collect();
             (results, stats.mode())
         });
+        // Checked here too, so that an empty list is refused as one quantile is.
+        if !matches!(mode, Mode::Window(_)) {
+            return Err(quantile_error(
+                QuantileError::NoValues,
+                0.0,
+                mode,
+                "quantile_many",
+            ));
+        }
         results
             .into_iter()
             .map(|(q, result)| {

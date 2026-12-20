@@ -90,26 +90,37 @@ const BATCH_MAX: usize = 4096;
 /// The count, mean and central moment sums of some values.
 ///
 /// `m2`, `m3` and `m4` are the sums of the deviations from the mean raised
-/// to the second, third and fourth powers.
+/// to the second, third and fourth powers. The mean is kept as `shift`, a
+/// value near it, plus `offset`, so that the mean of values far from zero,
+/// such as timestamps, rounds in proportion to their spread rather than
+/// their size as it moves.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Moments {
     count: u64,
-    mean: f64,
+    shift: f64,
+    offset: f64,
     m2: f64,
     m3: f64,
     m4: f64,
 }
 
 impl Moments {
+    fn mean(&self) -> f64 {
+        self.shift + self.offset
+    }
+
     fn push(&mut self, value: f64) {
+        if self.count == 0 {
+            self.shift = value;
+        }
         let before = self.count as f64;
         self.count += 1;
         let count = self.count as f64;
-        let delta = value - self.mean;
+        let delta = (value - self.shift) - self.offset;
         let step = delta / count;
         let step_sq = step * step;
         let term = delta * step * before;
-        self.mean += step;
+        self.offset += step;
         self.m4 += term * step_sq * (count * count - 3.0 * count + 3.0) + 6.0 * step_sq * self.m2
             - 4.0 * step * self.m3;
         self.m3 += term * step * (count - 2.0) - 3.0 * step * self.m2;
@@ -130,32 +141,42 @@ impl Moments {
         let total = (sums[0] + sums[1]) + (sums[2] + sums[3]) + tail.iter().sum::<f64>();
         let count = values.len() as f64;
         let mean = total / count;
-        let (mut m2, mut m3, mut m4) = ([0.0_f64; 4], [0.0_f64; 4], [0.0_f64; 4]);
+        let (mut m1, mut m2, mut m3, mut m4) =
+            ([0.0_f64; 4], [0.0_f64; 4], [0.0_f64; 4], [0.0_f64; 4]);
         for lane in lanes {
             for (i, value) in lane.iter().enumerate() {
                 let d = value - mean;
                 let d2 = d * d;
+                m1[i] += d;
                 m2[i] += d2;
                 m3[i] += d2 * d;
                 m4[i] += d2 * d2;
             }
         }
         let fold = |sums: [f64; 4]| (sums[0] + sums[1]) + (sums[2] + sums[3]);
-        let mut moments = Self {
-            count: values.len() as u64,
-            mean,
-            m2: fold(m2),
-            m3: fold(m3),
-            m4: fold(m4),
-        };
+        let (mut s1, mut s2, mut s3, mut s4) = (fold(m1), fold(m2), fold(m3), fold(m4));
         for value in tail {
             let d = value - mean;
             let d2 = d * d;
-            moments.m2 += d2;
-            moments.m3 += d2 * d;
-            moments.m4 += d2 * d2;
+            s1 += d;
+            s2 += d2;
+            s3 += d2 * d;
+            s4 += d2 * d2;
         }
-        moments
+        // The first pass's mean rounds in proportion to the values' size,
+        // which can be far above their spread, as with timestamps. The
+        // deviations from it sum to about zero but not exactly; moving the
+        // mean by their average and the sums with it, exactly, removes
+        // that rounding (the corrected two-pass method).
+        let e = s1 / count;
+        Self {
+            count: values.len() as u64,
+            shift: mean,
+            offset: e,
+            m2: s2 - s1 * e,
+            m3: s3 - 3.0 * e * s2 + 2.0 * count * e * e * e,
+            m4: s4 - 4.0 * e * s3 + 6.0 * e * e * s2 - 3.0 * count * e * e * e * e,
+        }
     }
 
     fn push_slice(&mut self, values: &[f64]) {
@@ -180,10 +201,10 @@ impl Moments {
         }
         let (a, b) = (self.count as f64, other.count as f64);
         let count = a + b;
-        let delta = other.mean - self.mean;
+        let delta = (other.shift - self.shift) + (other.offset - self.offset);
         let delta_sq = delta * delta;
         let ab = a * b;
-        let mean = self.mean + delta * (b / count);
+        let offset = self.offset + delta * (b / count);
         let m2 = self.m2 + other.m2 + delta_sq * ab / count;
         let m3 = self.m3
             + other.m3
@@ -196,7 +217,8 @@ impl Moments {
             + 4.0 * delta * (a * other.m3 - b * self.m3) / count;
         *self = Self {
             count: self.count + other.count,
-            mean,
+            shift: self.shift,
+            offset,
             m2,
             m3,
             m4,
@@ -310,9 +332,15 @@ struct Window {
     /// The values; once full, the oldest is at `head`.
     ring: Vec<f64>,
     head: usize,
-    mean: f64,
+    /// A value near the mean, set when the mean is recomputed. Values are
+    /// slid in and out relative to it, so that the mean of values far from
+    /// zero, such as timestamps, rounds in proportion to their spread
+    /// rather than their size.
+    shift: f64,
+    /// The mean less `shift`.
+    offset: f64,
     m2: f64,
-    /// Pushes left before `mean` and `m2` are recomputed from the ring.
+    /// Pushes left before the mean and `m2` are recomputed from the ring.
     /// Sliding a value out and another in rounds a little each time, and
     /// recomputing once per `size` pushes bounds the drift at an amortised
     /// cost of two reads a push.
@@ -338,7 +366,8 @@ impl Window {
             size: size.get(),
             ring: Vec::new(),
             head: 0,
-            mean: 0.0,
+            shift: 0.0,
+            offset: 0.0,
             m2: 0.0,
             until_refresh: size.get(),
             drift: 0.0,
@@ -362,10 +391,14 @@ impl Window {
     fn push(&mut self, value: f64) {
         self.cache.clear();
         let term = if self.ring.len() < self.size {
+            if self.ring.is_empty() {
+                (self.shift, self.offset, self.m2) = (value, 0.0, 0.0);
+            }
             self.ring.push(value);
-            let delta = value - self.mean;
-            self.mean += delta / self.ring.len() as f64;
-            delta * (value - self.mean)
+            let shifted = value - self.shift;
+            let delta = shifted - self.offset;
+            self.offset += delta / self.ring.len() as f64;
+            delta * (shifted - self.offset)
         } else {
             let old = std::mem::replace(&mut self.ring[self.head], value);
             // A compare, not `%`: an integer division costs more than the rest.
@@ -374,10 +407,11 @@ impl Window {
                 self.head = 0;
             }
             self.until_refresh -= 1;
-            let delta = value - old;
-            let old_mean = self.mean;
-            self.mean += delta / self.size as f64;
-            delta * (value - self.mean + old - old_mean)
+            let (shifted, old_shifted) = (value - self.shift, old - self.shift);
+            let delta = shifted - old_shifted;
+            let old_offset = self.offset;
+            self.offset += delta / self.size as f64;
+            delta * (shifted - self.offset + old_shifted - old_offset)
         };
         self.m2 += term;
         self.drift += term.abs() + self.m2.abs();
@@ -453,11 +487,11 @@ impl Window {
         self.until_refresh = self.size;
         self.drift = 0.0;
         if self.ring.is_empty() {
-            (self.mean, self.m2) = (0.0, 0.0);
+            (self.shift, self.offset, self.m2) = (0.0, 0.0, 0.0);
             return;
         }
         let moments = Moments::of_batch(&self.ring);
-        (self.mean, self.m2) = (moments.mean, moments.m2);
+        (self.shift, self.offset, self.m2) = (moments.mean(), 0.0, moments.m2);
     }
 
     fn extremes(&self) -> Extremes {
@@ -489,11 +523,11 @@ impl Window {
         } else {
             let n = count as f64;
             let centre = (n - 1.0) / 2.0;
-            let mean = self.mean;
+            let (shift, offset) = (self.shift, self.offset);
             let products: f64 = self
                 .ordered()
                 .enumerate()
-                .map(|(i, value)| (i as f64 - centre) * (value - mean))
+                .map(|(i, value)| (i as f64 - centre) * ((value - shift) - offset))
                 .sum();
             // The sum of squared distances of 0..n from their centre.
             products / (n * (n * n - 1.0) / 12.0)
@@ -536,8 +570,10 @@ struct Decayed {
     weight: f64,
     /// The sum of the squared weights, for pandas' unbiased variance.
     weight_sq: f64,
-    /// The weighted mean.
-    mean: f64,
+    /// The weighted mean is `shift` plus `offset`, as for a whole stream,
+    /// `shift` being the first value.
+    shift: f64,
+    offset: f64,
     /// The weighted sum of squared deviations from the mean.
     m2: f64,
 }
@@ -550,7 +586,8 @@ impl Decayed {
             count: 0,
             weight: 0.0,
             weight_sq: 0.0,
-            mean: 0.0,
+            shift: 0.0,
+            offset: 0.0,
             m2: 0.0,
         }
     }
@@ -558,13 +595,21 @@ impl Decayed {
     /// Adds a value of weight 1 after shrinking every earlier weight: a
     /// weighted form of Welford's update.
     fn push(&mut self, value: f64) {
+        if self.count == 0 {
+            self.shift = value;
+        }
         self.count += 1;
         self.weight = self.weight * self.decay + 1.0;
         self.weight_sq = self.weight_sq * (self.decay * self.decay) + 1.0;
         self.m2 *= self.decay;
-        let delta = value - self.mean;
-        self.mean += delta / self.weight;
-        self.m2 += delta * (value - self.mean);
+        let shifted = value - self.shift;
+        let delta = shifted - self.offset;
+        self.offset += delta / self.weight;
+        self.m2 += delta * (shifted - self.offset);
+    }
+
+    fn mean(&self) -> f64 {
+        self.shift + self.offset
     }
 
     /// pandas' default `ewm(...).var()`: the weighted variance times
@@ -835,7 +880,6 @@ impl RunningStats {
             Kind::HalfLife(decayed) => decayed.push(value),
         }
         self.all_time.push(value);
-        self.tidy();
         Ok(())
     }
 
@@ -849,28 +893,7 @@ impl RunningStats {
             Kind::HalfLife(decayed) => values.iter().for_each(|&value| decayed.push(value)),
         }
         self.all_time.push_slice(values);
-        self.tidy();
         Ok(())
-    }
-
-    /// Puts back what rounding can leave where no stream of values could:
-    /// a mean just outside the extremes, or a sum of fourth powers or of
-    /// decayed squares just below zero. A state given out then always
-    /// rebuilds, and the mean of 0.1, 0.1 and 0.1 reads as 0.1.
-    fn tidy(&mut self) {
-        let extremes = self.all_time;
-        match &mut self.kind {
-            Kind::Whole(moments) => {
-                moments.mean = within(moments.mean, extremes);
-                moments.m2 = at_least_zero(moments.m2);
-                moments.m4 = at_least_zero(moments.m4);
-            }
-            Kind::HalfLife(decayed) => {
-                decayed.mean = within(decayed.mean, extremes);
-                decayed.m2 = at_least_zero(decayed.m2);
-            }
-            Kind::Window(_) => {}
-        }
     }
 
     /// The number of values summarised: in a window, those it holds.
@@ -886,9 +909,12 @@ impl RunningStats {
     /// summary's mean is made NaN.
     fn raw_mean(&self) -> (f64, f64) {
         match &self.kind {
-            Kind::Whole(moments) => (moments.mean, moments.count as f64),
-            Kind::Window(window) => (within(window.mean, window.extremes()), window.len() as f64),
-            Kind::HalfLife(decayed) => (decayed.mean, decayed.weight),
+            Kind::Whole(moments) => (within(moments.mean(), self.all_time), moments.count as f64),
+            Kind::Window(window) => (
+                within(window.shift + window.offset, window.extremes()),
+                window.len() as f64,
+            ),
+            Kind::HalfLife(decayed) => (within(decayed.mean(), self.all_time), decayed.weight),
         }
     }
 
@@ -1059,7 +1085,6 @@ impl RunningStats {
         };
         mine.merge(&theirs);
         self.all_time.merge(&other.all_time);
-        self.tidy();
         Ok(())
     }
 
@@ -1083,12 +1108,15 @@ impl RunningStats {
                 } else {
                     *moments
                 };
+                // Rounding can leave the mean just outside the extremes and a
+                // sum of fourth powers just below zero, where no stream of
+                // values could; they are put back so that the state rebuilds.
                 State::Whole {
                     count: moments.count,
-                    mean: moments.mean,
-                    m2: moments.m2,
+                    mean: within(moments.mean(), all_time),
+                    m2: at_least_zero(moments.m2),
                     m3: moments.m3,
-                    m4: moments.m4,
+                    m4: at_least_zero(moments.m4),
                     min: all_time.min,
                     max: all_time.max,
                 }
@@ -1107,8 +1135,8 @@ impl RunningStats {
                     count: decayed.count,
                     weight: or_zero(decayed.weight),
                     weight_sq: or_zero(decayed.weight_sq),
-                    mean: or_zero(decayed.mean),
-                    m2: or_zero(decayed.m2),
+                    mean: or_zero(within(decayed.mean(), all_time)),
+                    m2: or_zero(at_least_zero(decayed.m2)),
                     min: all_time.min,
                     max: all_time.max,
                 }
@@ -1159,7 +1187,8 @@ impl RunningStats {
                 Ok(Self {
                     kind: Kind::Whole(Moments {
                         count,
-                        mean,
+                        shift: mean,
+                        offset: 0.0,
                         m2,
                         m3,
                         m4,
@@ -1257,7 +1286,7 @@ impl RunningStats {
                 decayed.count = count;
                 decayed.weight = weight;
                 decayed.weight_sq = weight_sq;
-                decayed.mean = mean;
+                decayed.shift = mean;
                 decayed.m2 = m2;
                 Ok(Self {
                     kind: Kind::HalfLife(decayed),
@@ -1860,6 +1889,50 @@ mod tests {
         let exact = window(100, &quiet[50..]);
         assert!((stats.mean() - exact.mean()).abs() < 1e-12);
         assert!((stats.variance() - exact.variance()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn values_far_from_zero_keep_their_spread() {
+        // Timestamps in seconds with millisecond jitter. A mean that moves
+        // by whole values rounds in proportion to their size, 1.7e9, far
+        // above their spread, unless they are taken relative to a value
+        // near them. Subtracting the base is exact, so a summary of the
+        // differences is the reference.
+        let base = 1.7e9;
+        let values: Vec<f64> = (0..1999)
+            .map(|i| base + f64::from(i * 7919 % 1000) * 1e-6)
+            .collect();
+        let differences: Vec<f64> = values.iter().map(|value| value - base).collect();
+        let agree = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
+        for mode in [
+            Mode::Whole,
+            Mode::Window(NonZeroUsize::new(1000).unwrap()),
+            Mode::HalfLife(50.0),
+        ] {
+            let (mut stats, mut reference) = (RunningStats::new(mode), RunningStats::new(mode));
+            for (&value, &difference) in values.iter().zip(&differences) {
+                stats.push(value).unwrap();
+                reference.push(difference).unwrap();
+            }
+            assert!(
+                agree(stats.variance(), reference.variance()),
+                "{mode:?}: {} against {}",
+                stats.variance(),
+                reference.variance()
+            );
+            assert!((stats.mean() - base - reference.mean()).abs() < 1e-6);
+            let mut batched = RunningStats::new(mode);
+            batched.push_slice(&values).unwrap();
+            assert!(
+                agree(batched.variance(), reference.variance()),
+                "{mode:?} batched"
+            );
+            let rebuilt = RunningStats::from_state(stats.state()).unwrap();
+            assert!(
+                agree(rebuilt.variance(), reference.variance()),
+                "{mode:?} rebuilt"
+            );
+        }
     }
 
     #[test]
