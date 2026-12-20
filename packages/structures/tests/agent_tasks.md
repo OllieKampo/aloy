@@ -339,3 +339,77 @@ for _ in range(300):
     assert diary.free(low, high) == gaps
 print("pass")
 ```
+
+## 6. Call routing
+
+Write a class `Router` for a telephone exchange. Prefixes and numbers are
+strings, such as `"+44"` and `"+442079460000"`.
+
+- `add(prefix, carrier)` sends the numbers that start with `prefix` to
+  `carrier`, replacing any carrier the prefix had.
+- `remove(prefix)` stops routing a prefix, and raises `KeyError` if it is
+  not routed.
+- `route(number)` returns the carrier of the longest routed prefix that
+  starts `number`, or `None` if none does.
+- `prefixes(start, limit)` returns at most `limit` routed prefixes that
+  begin with `start`, in sorted order, for an operator typing a prefix.
+
+A router can hold a million prefixes. `route` runs for every call placed
+and `prefixes` for every key typed, so neither may take time in proportion
+to the number of prefixes, nor `prefixes` to the number that begin with
+`start`.
+
+```python
+import random
+from pathlib import Path
+
+from solution import Router
+
+source = Path("solution.py").read_text()
+assert "aloy.structures" in source and "bisect" not in source
+
+router = Router()
+router.add("+1", "north")
+router.add("+44", "west")
+router.add("+441481", "island")
+router.add("+44", "east")
+assert router.route("+441481720000") == "island"
+assert router.route("+442079460000") == "east"
+assert router.route("+1") == "north"
+assert router.route("+999") is None
+assert router.route("") is None
+assert router.prefixes("+4", 10) == ["+44", "+441481"]
+assert router.prefixes("+4", 1) == ["+44"]
+assert router.prefixes("", 10) == ["+1", "+44", "+441481"]
+assert router.prefixes("+5", 10) == []
+router.remove("+441481")
+assert router.route("+441481720000") == "east"
+try:
+    router.remove("+441481")
+except KeyError:
+    pass
+else:
+    raise AssertionError("removing a prefix that is not routed must raise KeyError")
+router.add("", "default")
+assert router.route("+999") == "default"
+
+rng = random.Random(5)
+reference, router = {}, Router()
+for n in range(5_000):
+    prefix = "+" + "".join(rng.choice("0123") for _ in range(rng.randrange(1, 6)))
+    if prefix in reference and rng.random() < 0.3:
+        router.remove(prefix)
+        del reference[prefix]
+    else:
+        router.add(prefix, f"c{n}")
+        reference[prefix] = f"c{n}"
+for _ in range(2_000):
+    number = "+" + "".join(rng.choice("0123") for _ in range(8))
+    found = [prefix for prefix in reference if number.startswith(prefix)]
+    expected = reference[max(found, key=len)] if found else None
+    assert router.route(number) == expected
+    start, limit = number[: rng.randrange(1, 5)], rng.randrange(5)
+    under = sorted(prefix for prefix in reference if prefix.startswith(start))
+    assert router.prefixes(start, limit) == under[:limit]
+print("pass")
+```

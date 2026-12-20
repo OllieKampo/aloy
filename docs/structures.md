@@ -277,24 +277,41 @@ del words["tree"]
 list(words)                              # ["in", "inter", "interval", "trie"], always sorted
 ```
 
-| Call | What it does | Cost for a key of length m |
+| Call | What it does | Cost for a key, prefix or text of length m |
 | --- | --- | --- |
-| `trie[key]`, `trie[key] = value`, `del trie[key]`, `key in trie` | Behave as a dict does | O(m) |
-| `with_prefix(prefix, limit=None)` | Returns the keys under a prefix with their values, in order | O(m + k) for k results |
+| `trie[key]`, `trie[key] = value`, `del trie[key]`, `key in trie`, `get`, `pop`, `setdefault` | Behave as a dict's do | O(m) |
+| `with_prefix(prefix, *, limit=None)` | Returns the keys that start with a prefix, with their values, in order, stopping after `limit` | O(m + k) for k results |
 | `count_prefix(prefix)`, `has_prefix(prefix)` | Count the keys under a prefix, or tell whether there are any, without building a list | O(m) |
-| `longest_prefix(text)` | Returns the longest stored key that starts the text, with its value | O(m) |
-| `prefixes_of(text)` | Returns every stored key that starts the text | O(m) |
-| `update(mapping)`, `longest_prefix_many(texts)` | Load and classify in bulk, in one call | The same per item |
+| `longest_prefix(text)` | Returns the longest stored key that starts the text, with its value, or None | O(m) |
+| `prefixes_of(text)` | Returns every stored key that starts the text, shortest first | O(m) |
+| `with_prefix_many`, `count_prefix_many`, `has_prefix_many`, `longest_prefix_many`, `prefixes_of_many` | Ask the same question of many prefixes or texts in one call | As one call each |
+| `Trie(items=None, /, **kwargs)`, `update(items=None, /, **kwargs)`, `Trie.fromkeys(keys, value=None)` | Load keys from a mapping, another trie, `(key, value)` pairs or keywords, as a dict does | O(m) per key |
+| `trie \| other`, `trie \|= other`, `copy()` | Merge in another mapping, whose values win, or copy, as a dict does | O(m) per key |
+| `popitem()` | Removes and returns the last key in order, with its value | O(m) |
+| `len(trie)`, `for key in trie`, `reversed(trie)`, `keys()`, `values()`, `items()` | Count the keys, or give them in order | O(1), O(n) |
+| `clear()` | Removes every key | O(n) |
+| `trie == other` | Tells whether another mapping has the same keys and values | O(n) |
 
-- **It is a mapping.** Each key has exactly one value, so the dict interface is the right one, and the prefix calls are additions to a dict, not a new vocabulary.
-- **It is always sorted.** Iteration and every result come in key order, by code point, so it also serves as a sorted map for string keys.
-- **Any string is a key, with no set-up.** There is no alphabet to declare, and no case folding or normalisation happens behind the caller's back. A caller who wants case-insensitive matching folds the keys first.
-- **`limit` stops early.** Autocomplete takes the first few results without paying for all of them.
+- **It is a mapping.** Each key has exactly one value, so the dict interface is the right one, and the prefix calls are additions to a dict, not a new vocabulary. It is a `MutableMapping`, and it equals any mapping with the same items, a dict included, as a dict does.
+- **It is always sorted.** Iteration and every result come in key order, by code point, as `sorted` orders strings, so it also serves as a sorted map for string keys. `popitem` takes the last key in that order, where a dict takes the last one set.
+- **Any string is a key, with no set-up.** There is no alphabet to declare, and no case folding or normalisation happens behind the caller's back. A caller who wants case-insensitive matching folds the keys first. The empty string is a key, and so is a lone surrogate, such as `os.fsdecode` leaves for a file name that does not decode; it sorts by its code point.
+- **Keys are str, and lookups forgive.** Setting a key of another type raises `TypeError` that says how to convert it, since a bytes key is usually text that was not decoded. Looking one up finds nothing, as a dict finds nothing for a key it lacks: `1 in trie` is False and `trie[1]` raises `KeyError`. A query given anything but a str raises `TypeError`, and a bulk query given one str or bytes, which it would read a character or an int at a time, raises `TypeError` that names the single call.
+- **Results give back the stored keys.** Setting a key that is already there keeps its first key object, as a dict does, so a str subclass comes back as itself. Values need not be hashable, and are never compared.
+- **`limit` stops early.** Autocomplete takes the first few results without paying for all of them. A limit larger than any trie could hold gives every result.
+- **The five questions have bulk forms,** since autocomplete, routing and splitting ask them in long loops. Each returns one answer per prefix or text. The dict calls keep a dict's interface, in which `update` is the bulk load.
+- **It merges as a dict does.** `trie | other` makes a new trie, and takes any mapping where a dict takes only dicts, as its equality does. `other | trie` makes a trie too, as `OrderedDict` does for a dict on its left, and `|=` also takes pairs, as `update` does. The result of `|` and `copy()` is of the trie's own class, a subclass included.
+- **Loading checks every key first.** `Trie(...)`, `update` and `fromkeys` read everything they are given before changing anything, so a failure changes nothing. A key given twice takes its last value.
+- **Type checkers see the value type.** `Trie[int]` is inferred from the items a trie starts with, and an empty trie takes it from an annotation.
+- **The `repr` rebuilds it.** `Trie({'plan': 1, 'plot': 2})` lists the items in order, and an empty trie prints `Trie()`. A trie pickles and copies, and `trie.copy()` and `Trie(trie)` copy it too. It changes, so it cannot be hashed.
+- **Iteration uses a snapshot,** taken when the loop starts, so the trie can change during the loop.
 - **Every call is atomic,** on free-threaded builds too.
+- **Keys are read as UTF-8 where Python keeps it.** An ASCII str is read in place. For any other str, CPython makes a UTF-8 copy and keeps it inside the str for as long as the str lives, so a stored key that is not ASCII costs its UTF-8 length again, as does a query text until its caller drops it. Encoding each str afresh instead would add a copy to every call.
 
 Three candidates are left for later: keys split on a separator, so that `/api/users` does not match `/api/users-old`; the top results by weight instead of by alphabet; and fuzzy matching for "did you mean".
 
 `Trie` is the second most likely type to be cut, because compiled tries exist. [pygtrie](https://github.com/efiop/pygtrie) is pure Python and is the baseline for the twofold gate. [marisa-trie](https://github.com/BoboTiG/marisa-trie) is static and suits a fixed word list held in very little memory. [datrie](https://pypi.python.org/pypi/datrie/0.2) can be updated but needs its alphabet stated up front. A sorted list with `bisect` also finds everything under a prefix quickly. This one adds a mutable structure with all five queries, any Unicode key, any value, ordered results and safety on free-threaded builds. The comparisons with datrie and the `bisect` idiom are reported whatever they show, and the type is cut if it misses its gate.
+
+It clears the gate: in autocomplete, routing and word splitting, at 1,000 and 100,000 keys, it is 3.9x to 17x faster than pygtrie and 1.2x to 8.3x faster than datrie, which publishes no wheels and is raced only where it builds. A sorted list with `bisect` keeps pace at autocomplete. For the longest match among 100,000 codes of up to seven digits, a dict asked about each length of the number takes 0.62x the trie's time, though among 1,000 codes it takes twice the trie's; the docstring says so.
 
 ## RunningStats
 
