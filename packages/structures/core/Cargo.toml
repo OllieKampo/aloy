@@ -27,6 +27,10 @@ name = "priority_queue"
 harness = false
 
 [[bench]]
+name = "running_stats"
+harness = false
+
+[[bench]]
 name = "trie"
 harness = false
 

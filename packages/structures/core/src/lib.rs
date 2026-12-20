@@ -10,6 +10,7 @@ pub mod interval_tree;
 pub mod number;
 pub mod priority;
 pub mod priority_queue;
+pub mod running_stats;
 pub mod trie;
 
 /// The version of this crate.

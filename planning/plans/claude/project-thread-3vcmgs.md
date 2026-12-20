@@ -35,8 +35,8 @@ last n values and a half-life. The time window follows in its own branch.
 ## Commit points
 
 - [x] `docs: plan runningstats whole stream, count window and half-life`
-- [ ] `feat(structures): add RunningStats for whole streams`, with the
-      moment cost measured
+- [x] `feat(structures): add RunningStats for whole streams`, with the
+      moment cost measured: none, so always carried
 - [ ] `feat(structures): add the count window to RunningStats`
 - [ ] `feat(structures): add the half-life to RunningStats`
 - [ ] `test(structures): race RunningStats against rolling and runstats`
@@ -44,5 +44,5 @@ last n values and a half-life. The time window follows in its own branch.
 
 ## Next step
 
-Write the whole-stream core and time `push` with and without the two
-extra moments.
+Add the count window to the core: a ring, sliding mean and variance,
+and monotonic queues for the extremes.

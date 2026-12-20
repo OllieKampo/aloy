@@ -11,7 +11,7 @@ Data structures the Python standard library lacks, with Rust cores.
 - You need keys by prefix, or the longest key that starts a string: `Trie`.
 - Groups merge and you need to know which items share one: `DisjointSet`.
 - You want the mean, spread, percentiles or trend of a stream, over
-  everything, the last n values or the last n seconds.
+  everything, the last n values or the last n seconds: `RunningStats`.
 
 ## Not when
 

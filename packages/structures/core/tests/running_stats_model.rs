@@ -1,0 +1,194 @@
+//! `RunningStats` against a model that keeps every value and recomputes
+//! each statistic from them in two passes. proptest generates the
+//! operations from a fixed seed, so every run is the same, and shrinks any
+//! failure to the shortest sequence that fails.
+
+use aloy_structures_core::running_stats::RunningStats;
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngSeed};
+
+/// Values in eighths, so that many repeat, sometimes far from zero, where
+/// cancellation would show.
+fn value() -> impl Strategy<Value = f64> {
+    (-40_i32..40, prop_oneof![4 => Just(0.0), 1 => Just(1e6)])
+        .prop_map(|(eighths, offset)| offset + f64::from(eighths) / 8.0)
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    Push(f64),
+    PushSlice(Vec<f64>),
+    /// Merges in a summary of these values, pushed one at a time.
+    Merge(Vec<f64>),
+    /// Fails partway, so must change nothing.
+    PushSliceWithNan(Vec<f64>),
+    Clear,
+    /// Carries on with a summary rebuilt from the state.
+    Rebuild,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        30 => value().prop_map(Op::Push),
+        10 => prop::collection::vec(value(), 0..40).prop_map(Op::PushSlice),
+        6 => prop::collection::vec(value(), 0..10).prop_map(Op::Merge),
+        3 => prop::collection::vec(value(), 0..5).prop_map(Op::PushSliceWithNan),
+        1 => Just(Op::Clear),
+        3 => Just(Op::Rebuild),
+    ]
+}
+
+/// The reference: every value, and the textbook formulas over them.
+#[derive(Default)]
+struct Model {
+    values: Vec<f64>,
+}
+
+impl Model {
+    fn mean(&self) -> f64 {
+        self.values.iter().sum::<f64>() / self.values.len() as f64
+    }
+
+    /// The sum of each deviation from the mean raised to `power`.
+    fn central(&self, power: i32) -> f64 {
+        let mean = self.mean();
+        self.values.iter().map(|v| (v - mean).powi(power)).sum()
+    }
+
+    fn all_equal(&self) -> bool {
+        self.values.windows(2).all(|pair| pair[0] == pair[1])
+    }
+}
+
+/// Whether two readings agree to a relative tolerance on `scale`, both
+/// being NaN counting as agreement.
+fn agree(actual: f64, expected: f64, scale: f64, tolerance: f64) -> bool {
+    if expected.is_nan() {
+        return actual.is_nan();
+    }
+    if expected.is_infinite() {
+        return actual == expected;
+    }
+    (actual - expected).abs() <= tolerance * scale.max(1.0)
+}
+
+fn check(stats: &RunningStats, model: &Model) -> Result<(), TestCaseError> {
+    let n = model.values.len();
+    prop_assert_eq!(stats.count(), n as u64);
+    let size = model.values.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+    if n == 0 {
+        prop_assert!(stats.mean().is_nan() && stats.min().is_nan());
+        prop_assert_eq!(stats.sum(), 0.0);
+        return Ok(());
+    }
+    let mean = model.mean();
+    prop_assert!(
+        agree(stats.mean(), mean, size, 1e-12),
+        "mean {} against {}",
+        stats.mean(),
+        mean
+    );
+    prop_assert!(agree(
+        stats.sum(),
+        model.values.iter().sum(),
+        size * n as f64,
+        1e-12
+    ));
+    let min = model.values.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = model
+        .values
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    prop_assert_eq!((stats.min(), stats.max()), (min, max));
+    prop_assert_eq!((stats.all_time_min(), stats.all_time_max()), (min, max));
+    if n < 2 {
+        prop_assert!(stats.variance().is_nan());
+        return Ok(());
+    }
+    let m2 = model.central(2);
+    let variance = m2 / (n - 1) as f64;
+    let spread = (max - min).powi(2);
+    prop_assert!(
+        agree(stats.variance(), variance, spread, 1e-9),
+        "variance {} against {}",
+        stats.variance(),
+        variance
+    );
+    if model.all_equal() {
+        prop_assert_eq!(stats.variance(), 0.0);
+        prop_assert!(stats.skewness().unwrap().is_nan());
+        prop_assert_eq!(stats.zscore(min), 0.0);
+        prop_assert_eq!(stats.zscore(min + 1.0), f64::INFINITY);
+        return Ok(());
+    }
+    let count = n as f64;
+    let skewness = (model.central(3) / count) / (m2 / count).powf(1.5);
+    let kurtosis = (model.central(4) / count) / (m2 / count).powi(2) - 3.0;
+    prop_assert!(
+        agree(stats.skewness().unwrap(), skewness, skewness.abs(), 1e-6),
+        "skewness {:?} against {}",
+        stats.skewness(),
+        skewness
+    );
+    prop_assert!(
+        agree(stats.kurtosis().unwrap(), kurtosis, kurtosis.abs(), 1e-6),
+        "kurtosis {:?} against {}",
+        stats.kurtosis(),
+        kurtosis
+    );
+    let z = (max - mean) / variance.sqrt();
+    prop_assert!(agree(stats.zscore(max), z, z.abs(), 1e-6));
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(Config {
+        cases: 300,
+        rng_seed: RngSeed::Fixed(0x5EED_57A7),
+        failure_persistence: None,
+        ..Config::default()
+    })]
+
+    #[test]
+    fn matches_a_model_that_keeps_every_value(ops in prop::collection::vec(op(), 0..60)) {
+        let mut stats = RunningStats::whole();
+        let mut model = Model::default();
+        for op in ops {
+            match op {
+                Op::Push(value) => {
+                    stats.push(value).unwrap();
+                    model.values.push(value);
+                }
+                Op::PushSlice(values) => {
+                    stats.push_slice(&values).unwrap();
+                    model.values.extend(values);
+                }
+                Op::Merge(values) => {
+                    let mut other = RunningStats::whole();
+                    for &value in &values {
+                        other.push(value).unwrap();
+                    }
+                    stats.merge(&other).unwrap();
+                    model.values.extend(values);
+                }
+                Op::PushSliceWithNan(mut values) => {
+                    let before = stats.state();
+                    values.push(f64::NAN);
+                    prop_assert!(stats.push_slice(&values).is_err());
+                    prop_assert_eq!(stats.state(), before);
+                }
+                Op::Clear => {
+                    stats.clear();
+                    model.values.clear();
+                }
+                Op::Rebuild => {
+                    let rebuilt = RunningStats::from_state(stats.state()).unwrap();
+                    prop_assert_eq!(&rebuilt, &stats);
+                    stats = rebuilt;
+                }
+            }
+            check(&stats, &model)?;
+        }
+    }
+}

@@ -9,6 +9,7 @@ use pyo3::prelude::*;
 mod disjoint_set;
 mod interval_tree;
 mod priority_queue;
+mod running_stats;
 mod shared;
 mod trie;
 
@@ -20,6 +21,7 @@ fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<disjoint_set::DisjointSet>()?;
     module.add_class::<interval_tree::IntervalTree>()?;
     module.add_class::<priority_queue::PriorityQueue>()?;
+    module.add_class::<running_stats::RunningStats>()?;
     module.add_class::<trie::Trie>()?;
     Ok(())
 }
