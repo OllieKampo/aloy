@@ -21,5 +21,5 @@ the milestone cuts, can be dropped without holding up the other three.
 
 | Phase | Done when | Branch | PR | Status |
 | --- | --- | --- | --- | --- |
-| 1. Whole stream, count window and half-life | Merged, with G5 met for these three modes | `claude/project-thread-3vcmgs` | | In progress |
+| 1. Whole stream, count window and half-life | Merged, with G5 met for these three modes | `claude/project-thread-3vcmgs` | #11 | Done |
 | 2. Time window | `RunningStats(duration=s)` is merged and meets G5, or is cut with the reason in the milestone | | | Planned |
