@@ -11,13 +11,17 @@ on:
     branches: [main]
   # Reruns the plan for main, such as after the publishers are set up.
   workflow_dispatch:
-  # A change to the release machinery runs everything except publishing.
+  # A change to the release machinery, or a release pull request, gets a
+  # dry run: everything is built, tested and rehearsed, nothing published.
   pull_request:
     paths:
       - .github/workflows/release.yml
       - tools/release.py
       - tools/wheels.py
       - bundle/**
+      - packages/*/Cargo.toml
+      - packages/*/core/Cargo.toml
+      - crates/*/Cargo.toml
 
 permissions:
   contents: read
@@ -114,6 +118,30 @@ jobs:
           cargo test $selection
           cargo publish --dry-run $selection
 
+  rehearse:
+    name: Rehearse publishing
+    needs: [plan, wheels]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheels-*
+          path: target/wheels
+          merge-multiple: true
+      - name: Stage, look up the crates and write the notes, changing nothing
+        run: |
+          uv run --no-project python tools/release.py stage --dry-run
+          uv run --no-project python tools/release.py publish-crates --dry-run
+          uv run --no-project python tools/release.py github --dry-run
+
   publish:
     name: Publish
     needs: [plan, wheels, crates]
@@ -145,19 +173,24 @@ jobs:
           pattern: wheels-*
           path: target/wheels
           merge-multiple: true
+      # A rerun stages only what is still untagged, and the uploads below
+      # go by what was staged, not by the plan of the first attempt.
       - name: Stage the files for PyPI
         if: needs.plan.outputs.build-areas != ''
-        run: uv run --no-project python tools/release.py stage
+        id: stage
+        run: >
+          uv run --no-project python tools/release.py stage
+          --github-output "$GITHUB_OUTPUT"
       # The packages go first, so that the bundle never names one that PyPI
       # does not have. A rerun skips files PyPI already has.
       - name: Publish the packages to PyPI
-        if: needs.plan.outputs.packages != '[]'
+        if: steps.stage.outputs.packages == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/packages/
           skip-existing: true
       - name: Publish the bundle to PyPI
-        if: needs.plan.outputs.bundle == 'true'
+        if: steps.stage.outputs.bundle == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/bundle/

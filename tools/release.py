@@ -8,13 +8,15 @@ for the bundle) is not tagged yet. A crate bound for crates.io is due
 when `rust-<crate>-v<version>` is not tagged yet. The release workflow,
 .github/workflows/release.yml, runs the subcommands in this order:
 
-    plan            say what is due; --dry-run takes everything, for pull requests
+    plan            say what is due
     stage           copy the files PyPI takes into dist/packages and dist/bundle
     publish-crates  publish each due crate not on crates.io yet, cores first
     github          tag each release and write its GitHub release
 
 Every subcommand works the plan out again from the tags, so a rerun after
-a failure skips whatever was finished.
+a failure skips whatever was finished. With --dry-run, each takes
+everything that could be released and changes nothing, so that a pull
+request exercises them all.
 """
 
 from __future__ import annotations
@@ -122,23 +124,36 @@ def due(release: Release) -> bool:
     return release.kind == "crate" or changelog_section(release) is not None
 
 
+def check_bundle(chosen: list[Release]) -> None:
+    """Refuse a bundle that names a package version PyPI will not have.
+
+    The bundle is tested with each package as it stands, so that version
+    must be released already or released now.
+    """
+    if not any(release.kind == "bundle" for release in chosen):
+        return
+    releasing = {release.area for release in chosen if release.kind == "package"}
+    versions = {r.area: r.version for r in candidates() if r.kind == "package"}
+    for area in bundle_areas():
+        if area not in versions:
+            sys.exit(f"the bundle installs aloy-{area}, which is not a package here")
+        version = versions[area]
+        if area not in releasing and not tagged(f"{area}-v{version}"):
+            sys.exit(
+                f"the bundle is tested with aloy-{area} {version}, which is "
+                "not on PyPI and not due now; date the section for "
+                f"{version} in packages/{area}/CHANGELOG.md, or move the "
+                "bundle's range back"
+            )
+
+
 def plan(dry_run: bool = False) -> list[Release]:
     releases = candidates()
     if dry_run:
-        # Everything that could go out, so a pull request exercises it all.
         bundled = set(bundle_areas())
         return [r for r in releases if r.kind != "package" or r.area in bundled]
     chosen = [release for release in releases if due(release)]
-    if any(release.kind == "bundle" for release in chosen):
-        releasing = {release.area for release in chosen if release.kind == "package"}
-        for area in bundle_areas():
-            if area not in releasing and not tagged(f"{area}-v*"):
-                sys.exit(
-                    f"the bundle installs aloy-{area}, which is neither on PyPI "
-                    "nor released now; date the section for its version in "
-                    f"packages/{area}/CHANGELOG.md, or take it out of "
-                    "bundle/pyproject.toml"
-                )
+    check_bundle(chosen)
     return chosen
 
 
@@ -162,6 +177,9 @@ def notes(release: Release) -> str:
 
 
 def command_plan(arguments: argparse.Namespace) -> None:
+    # A dry run still works out the real plan, so that a pull request shows
+    # what its merge would release, and fails if that would fail.
+    due_now = plan()
     chosen = plan(arguments.dry_run)
     packages = [release.area for release in chosen if release.kind == "package"]
     bundle = any(release.kind == "bundle" for release in chosen)
@@ -176,14 +194,16 @@ def command_plan(arguments: argparse.Namespace) -> None:
     }
 
     commit = git("rev-parse", "--short", "HEAD")
-    if not chosen:
+    if not due_now:
         print(f"{commit} releases nothing: each version is tagged or undated")
     else:
-        what = "would release, in a dry run" if arguments.dry_run else "releases"
-        print(f"{commit} {what}:")
-        for release in chosen:
+        print(f"{commit} releases:")
+        for release in due_now:
             label = f"{release.name} {release.version}"
             print(f"  {label:<30} to {release.registry:<10} tagged {release.tag}")
+    if arguments.dry_run:
+        names = ", ".join(f"{r.name} {r.version}" for r in chosen)
+        print(f"the dry run builds and tests {names}")
     if not tagged("*"):
         print("no tags here, so everything looks due: run `git fetch --tags`")
 
@@ -191,9 +211,14 @@ def command_plan(arguments: argparse.Namespace) -> None:
         with arguments.github_output.open("a", encoding="utf-8") as output:
             output.writelines(f"{key}={value}\n" for key, value in outputs.items())
     if arguments.summary:
-        heading = "Dry run: nothing is published" if arguments.dry_run else "Releases"
-        parts = [f"# {heading}", ""] if chosen else ["# Nothing to release"]
-        for release in chosen:
+        if arguments.dry_run:
+            parts = ["# Dry run: nothing is published", ""]
+            parts += ["What merging this commit would release:", ""]
+        else:
+            parts = ["# Releases", ""]
+        if not due_now:
+            parts += ["Nothing.", ""]
+        for release in due_now:
             title = f"{release.name} {release.version} to {release.registry}"
             parts += [f"## {title}", "", notes(release), ""]
         with arguments.summary.open("a", encoding="utf-8") as summary:
@@ -201,7 +226,8 @@ def command_plan(arguments: argparse.Namespace) -> None:
 
 
 def command_stage(arguments: argparse.Namespace) -> None:
-    for release in plan():
+    staged = {"packages": False, "bundle": False}
+    for release in plan(arguments.dry_run):
         if release.kind == "crate":
             continue
         # Wheel and sdist names normalise the project name's hyphens.
@@ -210,11 +236,15 @@ def command_stage(arguments: argparse.Namespace) -> None:
         sdist = arguments.dist / f"{stem}.tar.gz"
         if not wheels or not sdist.is_file():
             sys.exit(f"{arguments.dist} lacks the wheels or the sdist of {stem}")
-        folder = arguments.out / ("bundle" if release.kind == "bundle" else "packages")
+        kind = "bundle" if release.kind == "bundle" else "packages"
+        folder = arguments.out / kind
         folder.mkdir(parents=True, exist_ok=True)
         for path in [*wheels, sdist]:
             shutil.copy2(path, folder)
+        staged[kind] = True
         print(f"staged {release.name} {release.version}, wheels: {len(wheels)}")
+    # A rerun stages only what was not released, so the uploads go by this.
+    write_outputs(arguments.github_output, staged)
 
 
 def on_crates_io(name: str, version: str) -> bool:
@@ -224,7 +254,8 @@ def on_crates_io(name: str, version: str) -> bool:
     else:
         prefix = f"{name[:2]}/{name[2:4]}"
     try:
-        with urllib.request.urlopen(f"https://index.crates.io/{prefix}/{name}") as page:
+        url = f"https://index.crates.io/{prefix}/{name}"
+        with urllib.request.urlopen(url, timeout=60) as page:
             lines = page.read().decode("utf-8").splitlines()
     except urllib.error.HTTPError as error:
         if error.code == 404:
@@ -235,7 +266,7 @@ def on_crates_io(name: str, version: str) -> bool:
 
 def command_publish_crates(arguments: argparse.Namespace) -> None:
     selection = []
-    for release in plan():
+    for release in plan(arguments.dry_run):
         if release.kind != "crate":
             continue
         # A crate's first version goes up by hand, since crates.io trusts a
@@ -244,9 +275,9 @@ def command_publish_crates(arguments: argparse.Namespace) -> None:
             print(f"{release.name} {release.version} is on crates.io already")
         else:
             selection += ["-p", release.name]
-    if arguments.github_output:
-        with arguments.github_output.open("a", encoding="utf-8") as output:
-            output.write(f"left={json.dumps(bool(selection))}\n")
+    write_outputs(arguments.github_output, {"left": bool(selection)})
+    if arguments.dry_run or arguments.github_output:
+        print("would publish:", " ".join(selection[1::2]) or "nothing")
     elif selection:
         # One call publishes them in dependency order, each waiting for the
         # last to reach the index.
@@ -255,36 +286,56 @@ def command_publish_crates(arguments: argparse.Namespace) -> None:
 
 def command_github(arguments: argparse.Namespace) -> None:
     commit = git("rev-parse", "HEAD")
-    for release in plan():
+    for release in plan(arguments.dry_run):
         title = f"{release.name} {release.version}"
         create = ["gh", "release", "create", release.tag, "--target", commit]
-        run([*create, "--title", title, "--notes-file", "-"], stdin=notes(release))
+        create += ["--title", title, "--notes-file", "-"]
+        # The repository's Latest release is then a Python one, not a crate.
+        if release.kind == "crate":
+            create.append("--latest=false")
+        if arguments.dry_run:
+            print("would run:", " ".join(create), "with notes:", notes(release), "")
+        else:
+            run(create, stdin=notes(release))
+
+
+def write_outputs(path: Path | None, outputs: dict[str, bool]) -> None:
+    if path:
+        with path.open("a", encoding="utf-8") as output:
+            output.writelines(f"{k}={json.dumps(v)}\n" for k, v in outputs.items())
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(required=True)
 
-    command = commands.add_parser("plan", help="say what is due")
-    command.add_argument("--dry-run", action="store_true", help="take everything")
-    command.add_argument("--github-output", type=Path, help="write job outputs here")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--dry-run", action="store_true", help="take everything; change nothing"
+    )
+    common.add_argument("--github-output", type=Path, help="write job outputs here")
+
+    command = commands.add_parser("plan", parents=[common], help="say what is due")
     command.add_argument("--summary", type=Path, help="write a Markdown summary here")
     command.set_defaults(handler=command_plan)
 
-    command = commands.add_parser("stage", help="copy the files PyPI takes")
+    command = commands.add_parser(
+        "stage", parents=[common], help="copy the files PyPI takes"
+    )
     command.add_argument("--dist", type=Path, default=ROOT / "target" / "wheels")
     command.add_argument("--out", type=Path, default=ROOT / "dist")
     command.set_defaults(handler=command_stage)
 
-    command = commands.add_parser("publish-crates", help="publish the due crates")
-    command.add_argument(
-        "--github-output",
-        type=Path,
-        help="publish nothing; write `left`, whether any is left to publish",
+    command = commands.add_parser(
+        "publish-crates",
+        parents=[common],
+        help="publish the due crates; with --github-output, only write `left`",
     )
     command.set_defaults(handler=command_publish_crates)
 
-    command = commands.add_parser("github", help="tag and write GitHub releases")
+    command = commands.add_parser(
+        "github", parents=[common], help="tag and write GitHub releases"
+    )
     command.set_defaults(handler=command_github)
 
     arguments = parser.parse_args()

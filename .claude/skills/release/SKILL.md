@@ -22,9 +22,11 @@ description: Release a version of one package once its milestone's goals are set
    crate is versioned on its own: if `core/src` changed since the tag
    `rust-aloy-<area>-core-v<version>`, bump `core/Cargo.toml` by the same
    rule, judged for Rust callers, and the binding's dependency on it. A
-   core still `publish = false` drops that line, and the developer
-   publishes its first version by hand, since crates.io trusts a workflow
-   only for a crate it has. Run `cargo check` to update `Cargo.lock`.
+   core still `publish = false` drops that line. crates.io trusts a
+   workflow only for a crate it has, so after the merge and before
+   approving the run, the developer publishes its first version by hand
+   and sets up its trusted publisher. Run `cargo check` to update
+   `Cargo.lock`.
 
 4. **Close the changelog.** In `packages/<area>/CHANGELOG.md`, rename
    **Unreleased** to `## <version> - <YYYY-MM-DD>` and add an empty

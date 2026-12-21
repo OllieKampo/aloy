@@ -69,6 +69,7 @@ wheels *arguments:
 
 # Say what a merge of this commit to main would release.
 release-plan:
+    -git fetch --quiet --tags origin
     uv run --no-project python tools/release.py plan
 
 # Say where the work stands: branch, plan, open milestone.
