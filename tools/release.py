@@ -238,11 +238,16 @@ def command_publish_crates(arguments: argparse.Namespace) -> None:
     for release in plan():
         if release.kind != "crate":
             continue
+        # A crate's first version goes up by hand, since crates.io trusts a
+        # workflow only for a crate it has; a rerun finds its own work.
         if on_crates_io(release.name, release.version):
             print(f"{release.name} {release.version} is on crates.io already")
         else:
             selection += ["-p", release.name]
-    if selection:
+    if arguments.github_output:
+        with arguments.github_output.open("a", encoding="utf-8") as output:
+            output.write(f"left={json.dumps(bool(selection))}\n")
+    elif selection:
         # One call publishes them in dependency order, each waiting for the
         # last to reach the index.
         run(["cargo", "publish", *selection])
@@ -272,6 +277,11 @@ def main() -> None:
     command.set_defaults(handler=command_stage)
 
     command = commands.add_parser("publish-crates", help="publish the due crates")
+    command.add_argument(
+        "--github-output",
+        type=Path,
+        help="publish nothing; write `left`, whether any is left to publish",
+    )
     command.set_defaults(handler=command_publish_crates)
 
     command = commands.add_parser("github", help="tag and write GitHub releases")
