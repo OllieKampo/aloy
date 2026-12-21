@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable
-from typing import TypeVar
+from typing import ClassVar, TypeVar
 
 from aloy.structures import _core
 
@@ -65,11 +65,11 @@ class PriorityQueue(_core.PriorityQueue[_T, _P]):
     that starts empty, or that starts with ints and will take floats:
     ``frontier: PriorityQueue[str, float] = PriorityQueue({"a": 0})``.
 
-    Equal priorities pop first in, first out; ``ties="lifo"`` pops the most
-    recent first. Pushing a queued item with the priority it already has
-    changes nothing. With a new priority, it moves as though just pushed.
-    Items are any hashable objects, and equal items are one entry, as equal
-    keys are in a dict.
+    Equal priorities pop first in, first out, with ``reverse=True`` too;
+    ``ties="lifo"`` pops the most recent first. Pushing a queued item with
+    the priority it already has changes nothing. With a new priority, it
+    moves as though just pushed. Items are any hashable objects, and equal
+    items are one entry, as equal keys are in a dict.
 
     Calls and their cost, for a queue of n items:
 
@@ -114,3 +114,8 @@ class PriorityQueue(_core.PriorityQueue[_T, _P]):
     # Pickles name the public path, as collections.abc does for its classes.
     __module__ = "aloy.structures"
     __slots__ = ()
+
+    # Without this, reversed() falls back to queue[0], queue[1] and so on, and
+    # a queue of ints silently gives priorities. collections.abc.Mapping does
+    # the same.
+    __reversed__: ClassVar[None] = None
