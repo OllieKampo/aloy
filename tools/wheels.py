@@ -95,7 +95,7 @@ def bundle_areas() -> list[str]:
     """Name the packages the bundle installs, from its dependencies."""
     text = (BUNDLE / "pyproject.toml").read_text(encoding="utf-8")
     requirements = tomllib.loads(text)["project"]["dependencies"]
-    names = [re.match(r"[A-Za-z0-9._-]+", line)[0] for line in requirements]
+    names = [re.split(r"[\s;<>=!~\[]", line, maxsplit=1)[0] for line in requirements]
     return [name.removeprefix("aloy-") for name in names]
 
 

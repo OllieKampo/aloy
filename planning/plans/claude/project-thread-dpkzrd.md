@@ -43,9 +43,9 @@ through trusted publishing to PyPI and crates.io.
 ## Commit points
 
 - [x] `build: build manylinux wheels and the aloy bundle`
-- [ ] `ci: publish releases from ci when a release merges`
+- [x] `ci: publish releases from ci when a release merges`
 - [ ] `docs: describe releasing from ci`
 
 ## Next step
 
-Write `tools/release.py` and `.github/workflows/release.yml`.
+Update the release skill, `docs/design.md` and the decisions.
