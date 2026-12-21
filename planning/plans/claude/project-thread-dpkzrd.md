@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-dpkzrd`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-21
 
 **Goal:** [aloy-structures 0.1](../../milestones/structures-0.1.md), G7
 
