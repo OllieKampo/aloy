@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aloy"
+version = "0.3.0"
+description = "Every released aloy package in one install: data structures and algorithms with Rust cores."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT OR Apache-2.0"
+authors = [{ name = "Ollie Kampo" }]
+keywords = ["aloy", "rust"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Free Threading :: 3 - Stable",
+]
+# One compatible range for each released package. `just wheels` installs
+# the bundle with the packages as they stand, so a range that misses a
+# package's version fails CI.
+dependencies = [
+    "aloy-structures>=0.1,<0.2",
+]
+
+[project.urls]
+Repository = "https://github.com/OllieKampo/aloy"
+Changelog = "https://github.com/OllieKampo/aloy/blob/main/bundle/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+# The bundle holds no code. `aloy` is a namespace that each package fills,
+# and an `aloy/__init__.py` here would hide them all.
+bypass-selection = true

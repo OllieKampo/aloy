@@ -32,6 +32,15 @@ Python 3.12 or later, including free-threaded builds. The pure-Rust
 cores are crates too: [`aloy`](crates/aloy/) re-exports each one, behind
 one feature per area.
 
+## The aloy bundle
+
+`pip install aloy` installs every released package. Each version of the
+[bundle](bundle/) installs these package versions:
+
+| aloy | aloy-structures |
+| --- | --- |
+| 0.3 | 0.1 |
+
 ## Developing
 
 You need [Rust](https://rustup.rs), [uv](https://docs.astral.sh/uv/) and

@@ -42,10 +42,10 @@ through trusted publishing to PyPI and crates.io.
 
 ## Commit points
 
-- [ ] `build: build manylinux wheels and the aloy bundle`
+- [x] `build: build manylinux wheels and the aloy bundle`
 - [ ] `ci: publish releases from ci when a release merges`
 - [ ] `docs: describe releasing from ci`
 
 ## Next step
 
-Agree the plan, then start the first commit point.
+Write `tools/release.py` and `.github/workflows/release.yml`.
