@@ -28,7 +28,9 @@ Each package installs alone and depends on nothing:
 pip install aloy-structures
 ```
 
-Python 3.12 or later, including free-threaded builds.
+Python 3.12 or later, including free-threaded builds. The pure-Rust
+cores are crates too: [`aloy`](crates/aloy/) re-exports each one, behind
+one feature per area.
 
 ## Developing
 

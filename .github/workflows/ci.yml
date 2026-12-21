@@ -49,6 +49,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: Swatinem/rust-cache@v2
       - run: uvx --from rust-just just fmt-check lint types api
+      - name: Package the crates bound for crates.io
+        run: uvx --from rust-just just package
 
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python }})

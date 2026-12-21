@@ -16,12 +16,14 @@ description: Release a version of one package once its milestone's goals are set
    issue for anything larger. The developer decides whether a failure
    blocks the release.
 
-3. **Choose the version** with the developer. While a package is 0.x, a
+3. **Choose the versions** with the developer. While a package is 0.x, a
    change that can break a user is a minor bump, and anything else a
-   patch. Set it in `packages/<area>/Cargo.toml` and
-   `packages/<area>/core/Cargo.toml`, which must agree, and in the
-   binding's dependency on the core. Run `cargo check` to update
-   `Cargo.lock`.
+   patch. Set the package's in `packages/<area>/Cargo.toml`. The core
+   crate is versioned on its own: if `core/src` changed since the tag
+   `rust-aloy-<area>-core-v<version>`, bump `core/Cargo.toml` by the same
+   rule, judged for Rust callers, and the binding's dependency on it. A
+   core still `publish = false` drops that line at its first release.
+   Run `cargo check` to update `Cargo.lock`.
 
 4. **Close the changelog.** In `packages/<area>/CHANGELOG.md`, rename
    **Unreleased** to `## <version> - <YYYY-MM-DD>` and add an empty
@@ -35,11 +37,15 @@ description: Release a version of one package once its milestone's goals are set
    It takes a minor bump when a package makes a minor release or a new
    package joins, and needs no release for a patch. Update its
    dependency ranges and the compatibility table in the root `README.md`.
+   The `aloy` crate in `crates/aloy/` follows the same rule for the cores:
+   a core published for the first time joins it as a feature.
 
 7. **Open the pull request** with the `finish-branch` skill, titled
    `chore(<area>): release <version>`.
 
 8. **Tag.** After the merge, the developer tags `main` as
    `<area>-v<version>` and pushes the tag. The release workflow builds the
-   wheels and publishes to PyPI. Do not tag or publish unless the
+   wheels and publishes to PyPI. For each crate whose version changed,
+   the developer runs `cargo publish -p <crate>`, a core before `aloy`,
+   and tags `rust-<crate>-v<version>`. Do not tag or publish unless the
    developer asks.

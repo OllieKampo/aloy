@@ -1,12 +1,36 @@
 # aloy
 
-Aloy is a family of small Python packages with Rust cores. Each installs
-alone: `pip install aloy-structures` gives `import aloy.structures`.
+Data structures and algorithms from aloy, in pure Rust. Aloy is a family
+of small Python packages with Rust cores; this crate re-exports each core
+as a module named after its Python package, behind a feature of the same
+name.
 
-This crate holds the `aloy` name on crates.io for the project's Rust side.
-Version 0.0.1 has no API. The pure-Rust cores behind the Python packages,
-such as `aloy-structures-core`, will be released as Rust crates later, and
-this crate will then re-export them.
+| Feature | Module | Holds |
+| --- | --- | --- |
+| `structures` (default) | `aloy::structures` | A priority queue whose items change priority, a disjoint set, an interval tree, a trie and running statistics |
+
+```toml
+[dependencies]
+aloy = "0.1"
+```
+
+```rust
+use aloy::structures::{DisjointSet, Trie};
+
+let mut network = DisjointSet::new();
+network.extend(3);
+network.merge(0, 1);
+assert!(network.connected(0, 1));
+
+let mut codes = Trie::new();
+codes.insert("+44", "UK");
+codes.insert("+441481", "Guernsey");
+assert_eq!(codes.longest_prefix("+441481720000"), Some((7, &"Guernsey")));
+```
+
+More areas join as their cores are released: geometry, graphs, polling and
+concurrency. A minor release of a core is a minor release here. Rust 1.85
+or later.
 
 The Python packages, their design and the source are at
 <https://github.com/OllieKampo/aloy>.

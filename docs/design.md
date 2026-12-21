@@ -176,6 +176,7 @@ aloy/
 │   ├── polling/
 │   ├── graphs/
 │   └── concurrency/
+├── crates/aloy/         the aloy crate on crates.io: re-exports the published cores
 ├── planning/            milestones, roadmaps, branch plans, decisions
 ├── docs/                design.md, one design page per package, and sources.md
 ├── tools/               the scripts behind the just recipes, and the package template
@@ -204,7 +205,7 @@ aloy/
 | CI | Every pull request runs every package's jobs, on Linux, macOS and Windows |
 | Versions | Each package versioned on its own, 0.x until its API settles, tagged like `structures-v0.1.0` |
 | Bundle version | The `aloy` bundle is versioned on its own, from 0.3.0, and depends on a compatible range of each package. It takes a minor bump when a package makes a minor release or a new package joins, and needs no release for package patches. The root README carries a table of which package versions each bundle version installs |
-| Publishing | PyPI trusted publishing from CI. The core crates go to crates.io once they are stable |
+| Publishing | PyPI trusted publishing from CI. A core crate goes to crates.io once its package has an API, versioned apart from the package and tagged like `rust-aloy-structures-core-v0.1.0`. The `aloy` crate re-exports each published core as `aloy::<area>`, behind a feature of that name, and takes a minor bump when a core does. The developer publishes crates by hand |
 
 The links behind this page and the package pages are in
 [sources.md](sources.md).

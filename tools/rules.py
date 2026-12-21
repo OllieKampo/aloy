@@ -81,14 +81,6 @@ def check_packages() -> list[str]:
             )
         if "TODO" in text:
             problems.append(f"{name(readme)} still has a TODO")
-        binding = tomllib.loads((package / "Cargo.toml").read_text(encoding="utf-8"))
-        core = tomllib.loads(
-            (package / "core" / "Cargo.toml").read_text(encoding="utf-8")
-        )
-        if binding["package"]["version"] != core["package"]["version"]:
-            problems.append(
-                f"{name(package)}: Cargo.toml and core/Cargo.toml versions differ"
-            )
         for required in ("API.txt", "CHANGELOG.md"):
             if not (package / required).is_file():
                 problems.append(f"{name(package)} has no {required}")
@@ -97,6 +89,36 @@ def check_packages() -> list[str]:
             f"{name(init)} must not exist: aloy is a namespace shared by every "
             "package, and an __init__.py there hides the others"
         )
+    return problems
+
+
+def check_crates() -> list[str]:
+    """Check that every crate bound for crates.io can be published as it is."""
+    problems = []
+    licences = {
+        licence: (ROOT / licence).read_bytes()
+        for licence in ("LICENSE-MIT", "LICENSE-APACHE")
+    }
+    for manifest in sorted(
+        [*ROOT.glob("packages/*/core/Cargo.toml"), *ROOT.glob("crates/*/Cargo.toml")]
+    ):
+        crate = manifest.parent
+        package = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]
+        if package.get("publish", True) is False:
+            continue
+        # cargo leaves a missing licence out of the package without a word.
+        for licence, text in licences.items():
+            copy = crate / licence
+            if not copy.is_file() or copy.read_bytes() != text:
+                problems.append(
+                    f"{name(crate)} goes to crates.io, so it needs an exact copy "
+                    f"of the root {licence}; copy it there"
+                )
+            elif licence not in package.get("include", [licence]):
+                problems.append(f"{name(manifest)} must list {licence} in include")
+        for key in ("description", "readme", "keywords", "categories"):
+            if key not in package:
+                problems.append(f"{name(manifest)} goes to crates.io and has no {key}")
     return problems
 
 
@@ -212,7 +234,7 @@ def main() -> None:
     parser.add_argument("--pr-title", help="pull request title to check")
     arguments = parser.parse_args()
 
-    problems = check_budgets() + check_packages()
+    problems = check_budgets() + check_packages() + check_crates()
     if arguments.ci:
         problems += check_plans()
     if arguments.base:

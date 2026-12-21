@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-21 · A core crate goes to crates.io once its package has an API, versioned apart from its Python package, and the `aloy` crate in `crates/aloy/` re-exports each published core as `aloy::<area>`, one feature per area. A core without an API is `publish = false`. A core's version no longer has to match its binding's.
+  Why: a core's Rust API and its package's Python API change at different times, so one number cannot follow semantic versioning for both, and a crate of real code holds the `aloy` name without squatting.
+
 2026-12-19 · A type that is a mapping keeps a dict's calls, with no `_many` forms; `update` and the constructor are its bulk load. Its own queries still get bulk forms.
   Why: an agent holding a mapping reaches for the dict interface it knows, and the bulk forms pay where a call is asked in a long loop, which the type's own queries are.
 
