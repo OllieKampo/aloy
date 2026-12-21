@@ -14,7 +14,7 @@ setup:
     uv sync --all-packages
 
 # Everything CI checks, in the order that fails fastest.
-check: rules fmt-check lint test types api
+check: rules fmt-check lint test types api package
 
 # Format Rust and Python in place.
 fmt:
@@ -45,11 +45,16 @@ types:
 api:
     {{ uv }} python tools/api.py check
 
+# Package every crate bound for crates.io and build it from its package.
+# `publish --dry-run` skips crates marked `publish = false`; `package` would not.
+package:
+    cargo publish --workspace --dry-run --allow-dirty
+
 # Rewrite API.txt from the code. Review the diff and add a changelog entry.
 api-update:
     {{ uv }} python tools/api.py update
 
-# Check the repository's own rules: word budgets, READMEs, versions.
+# Check the repository's own rules: word budgets, READMEs, crates.
 rules:
     uv run --no-project python tools/rules.py
 

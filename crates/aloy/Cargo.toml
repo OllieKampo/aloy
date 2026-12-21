@@ -1,0 +1,28 @@
+[package]
+name = "aloy"
+version = "0.1.0"
+description = "Data structures and algorithms from aloy, a family of Python packages with Rust cores: one feature per area, each re-exporting that area's pure-Rust core."
+readme = "README.md"
+keywords = ["priority-queue", "interval-tree", "trie", "union-find", "statistics"]
+categories = ["data-structures", "algorithms"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# Both licences ship inside the published crate, as their terms ask.
+include = ["src/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[features]
+default = ["structures"]
+# One feature per area, named as the Python package's module is.
+structures = ["dep:aloy-structures-core"]
+
+[dependencies]
+aloy-structures-core = { path = "../../packages/structures/core", version = "0.1.0", optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true

@@ -1,12 +1,17 @@
 [package]
 name = "aloy-structures-core"
 version = "0.1.0"
-description = "Data structures the Python standard library lacks, with Rust cores. Pure Rust, no Python dependency."
+description = "A priority queue whose items change priority, a disjoint set, an interval tree, a trie and running statistics. The pure-Rust core of the aloy-structures Python package."
+readme = "README.md"
+keywords = ["priority-queue", "interval-tree", "trie", "union-find", "statistics"]
+categories = ["data-structures", "algorithms"]
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+# Both licences ship inside the published crate, as their terms ask.
+include = ["src/**", "tests/**", "benches/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [dependencies]
 

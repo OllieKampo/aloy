@@ -35,6 +35,7 @@ and the reasons for each choice. Read it before changing that package.
 - `packages/<area>/benches/` and `core/benches/`: races against rivals,
   run only by `just bench <area>`.
 - `packages/<area>/API.txt`: a snapshot of the public API.
+- `crates/aloy/`: the `aloy` crate, which re-exports each published core.
 - `planning/`: milestones, roadmaps, branch plans and decisions.
 - `tools/`: the scripts behind the `just` recipes.
 
