@@ -41,7 +41,8 @@ description: Release a version of one package once its milestone's goals are set
    It takes a minor bump when a package makes a minor release or a new
    package joins, and needs no release for a patch. Update the version
    and ranges in `bundle/pyproject.toml`, close `bundle/CHANGELOG.md` as
-   in step 4, and update the compatibility table in the root `README.md`.
+   in step 4, and update the compatibility table and the package's
+   status in the root `README.md`.
    The `aloy` crate in `crates/aloy/` follows the same rule for the cores:
    a core published for the first time joins it as a feature.
 
