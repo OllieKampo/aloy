@@ -67,6 +67,11 @@ bench package:
 wheels *arguments:
     uv run --no-project python tools/wheels.py {{ arguments }}
 
+# Say what a merge of this commit to main would release.
+release-plan:
+    -git fetch --quiet --tags origin
+    uv run --no-project python tools/release.py plan
+
 # Say where the work stands: branch, plan, open milestone.
 @status:
     uv run --no-project python tools/status.py

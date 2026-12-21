@@ -12,14 +12,21 @@ A plan is a contract short enough for the developer to read whole: at most
    its roadmap phase if it has one, the code the work touches, and
    `planning/decisions.md` for anything already settled.
 
-2. **Start the branch** from an up-to-date `main`:
+2. **Split a goal too big for one branch.** If it has no roadmap, copy
+   `planning/roadmaps/TEMPLATE.md` to `planning/roadmaps/<feature>.md`:
+   one phase per branch, each with a check for when it is done, and why
+   the goal splits there. Agree the phases with the developer before
+   planning one. When the work is a phase, write its branch into its row
+   and set the phase, and a *Planned* roadmap, to *In progress*.
+
+3. **Start the branch** from an up-to-date `main`:
 
    ```sh
    git fetch origin
    git switch -c <type>/<short-name> --no-track origin/main
    ```
 
-3. **Draft the plan.** Copy `planning/plans/TEMPLATE.md` to
+4. **Draft the plan.** Copy `planning/plans/TEMPLATE.md` to
    `planning/plans/<branch>.md`, slashes included, and fill it in.
    - **Objective:** what the branch adds and why, in two or three
      sentences. Link the goal; do not repeat it.
@@ -33,14 +40,14 @@ A plan is a contract short enough for the developer to read whole: at most
      each small enough for one session.
    - **Next step:** what the next session does first.
 
-4. **Commit and push** the plan as the branch's first commit,
-   `docs: plan <summary>`, with `git push -u origin <branch>`. The push
-   shows others the work is taken.
+5. **Commit and push** the plan, and any roadmap change, as the branch's
+   first commit, `docs: plan <summary>`, with `git push -u origin <branch>`.
+   The push shows others the work is taken.
 
-5. **Refine it with the developer.** Show them the plan. Ask about anything
+6. **Refine it with the developer.** Show them the plan. Ask about anything
    the goal leaves open, and change the plan as they answer.
 
-6. **Stop.** Write no code until they agree. When they do, set
+7. **Stop.** Write no code until they agree. When they do, set
    **Status** to `Agreed <date>` and commit
    `docs: agree the plan for <branch>`.
 

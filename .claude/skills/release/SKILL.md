@@ -22,12 +22,16 @@ description: Release a version of one package once its milestone's goals are set
    crate is versioned on its own: if `core/src` changed since the tag
    `rust-aloy-<area>-core-v<version>`, bump `core/Cargo.toml` by the same
    rule, judged for Rust callers, and the binding's dependency on it. A
-   core still `publish = false` drops that line at its first release.
-   Run `cargo check` to update `Cargo.lock`.
+   core still `publish = false` drops that line. crates.io trusts a
+   workflow only for a crate it has, so after the merge and before
+   approving the run, the developer publishes its first version by hand
+   and sets up its trusted publisher. Run `cargo check` to update
+   `Cargo.lock`.
 
 4. **Close the changelog.** In `packages/<area>/CHANGELOG.md`, rename
    **Unreleased** to `## <version> - <YYYY-MM-DD>` and add an empty
    **Unreleased** above it. A released section is never edited again.
+   The dated section releases the version on merge.
 
 5. **Close the milestone.** Fill in its **Outcome**, set **Status** to
    `Released <date>`, update its row in `planning/README.md`, and set the
@@ -35,17 +39,20 @@ description: Release a version of one package once its milestone's goals are set
 
 6. **Update the bundle.** The `aloy` distribution installs every package.
    It takes a minor bump when a package makes a minor release or a new
-   package joins, and needs no release for a patch. Update its
-   dependency ranges and the compatibility table in the root `README.md`.
+   package joins, and needs no release for a patch. Update the version
+   and ranges in `bundle/pyproject.toml`, close `bundle/CHANGELOG.md` as
+   in step 4, and update the compatibility table and the package's
+   status in the root `README.md`.
    The `aloy` crate in `crates/aloy/` follows the same rule for the cores:
    a core published for the first time joins it as a feature.
 
 7. **Open the pull request** with the `finish-branch` skill, titled
-   `chore(<area>): release <version>`.
+   `chore(<area>): release <version>`. Its description lists what
+   `just release-plan` prints, which must be exactly the releases meant.
 
-8. **Tag.** After the merge, the developer tags `main` as
-   `<area>-v<version>` and pushes the tag. The release workflow builds the
-   wheels and publishes to PyPI. For each crate whose version changed,
-   the developer runs `cargo publish -p <crate>`, a core before `aloy`,
-   and tags `rust-<crate>-v<version>`. Do not tag or publish unless the
-   developer asks.
+8. **Publish.** The merge starts the release workflow, which builds and
+   tests every wheel, waits for the developer to approve the `release`
+   environment, then publishes each due version, tags it and writes its
+   GitHub release. If a step fails, fix the cause and rerun the failed
+   job: what was published is skipped. Never tag or publish by hand
+   unless the developer asks.
