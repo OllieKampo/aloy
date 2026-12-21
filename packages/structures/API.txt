@@ -80,6 +80,46 @@ class aloy.structures.PriorityQueue(items=None, *, reverse=None, ties=None)
     def push(self, /, item, priority)
     def push_many(self, /, items)
     def remove(self, /, item)
+class aloy.structures.RunningStats(values=None, *, window=None, halflife=None)
+    def __copy__(self, /)
+    def __deepcopy__(self, memo, /)
+    def __eq__(self, value, /)
+    def __ge__(self, value, /)
+    def __gt__(self, value, /)
+    __hash__: NoneType
+    def __le__(self, value, /)
+    def __lt__(self, value, /)
+    def __ne__(self, value, /)
+    def __new__(*args, **kwargs)
+    def __reduce__(self, /)
+    def __repr__(self, /)
+    def __setstate__(self, /, state)
+    all_time_max: getset_descriptor
+    all_time_min: getset_descriptor
+    def clear(self, /)
+    coefficient_of_variation: getset_descriptor
+    count: getset_descriptor
+    def from_state(cls, /, state)
+    halflife: getset_descriptor
+    kurtosis: getset_descriptor
+    max: getset_descriptor
+    mean: getset_descriptor
+    def merge(self, /, other)
+    min: getset_descriptor
+    def push(self, /, value)
+    def push_many(self, /, values)
+    def quantile(self, /, q)
+    def quantile_many(self, /, qs)
+    skewness: getset_descriptor
+    slope: getset_descriptor
+    def state(self, /)
+    stdev: getset_descriptor
+    sum: getset_descriptor
+    def values(self, /)
+    variance: getset_descriptor
+    window: getset_descriptor
+    def zscore(self, /, value)
+    def zscore_many(self, /, values)
 class aloy.structures.Trie(items=None, /, **kwargs)
     extends collections.abc.MutableMapping
     def __class_getitem__(cls, item, /)

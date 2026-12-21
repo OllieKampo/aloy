@@ -47,9 +47,12 @@ bench = [
     { name = "fastdisjointset", marker = "python_full_version < '3.14'" },
     { name = "heapdict" },
     { name = "intervaltree" },
+    { name = "numcircbuf", marker = "python_full_version < '3.15'" },
     { name = "pqdict" },
     { name = "pygtrie" },
     { name = "rheaps", marker = "python_full_version < '3.15'" },
+    { name = "rolling" },
+    { name = "runstats" },
     { name = "scipy" },
 ]
 lint = [
@@ -70,9 +73,12 @@ bench = [
     { name = "fastdisjointset", marker = "python_full_version < '3.14'", specifier = ">=1.0.4" },
     { name = "heapdict", specifier = ">=1.0" },
     { name = "intervaltree", specifier = ">=3.2" },
+    { name = "numcircbuf", marker = "python_full_version < '3.15'", specifier = ">=1.4" },
     { name = "pqdict", specifier = ">=1.5" },
     { name = "pygtrie", specifier = ">=2.5" },
     { name = "rheaps", marker = "python_full_version < '3.15'", specifier = ">=0.16" },
+    { name = "rolling", specifier = ">=0.5" },
+    { name = "runstats", specifier = ">=2.0" },
     { name = "scipy", specifier = ">=1.15" },
 ]
 lint = [
@@ -465,6 +471,33 @@ wheels = [
 ]
 
 [[package]]
+name = "numcircbuf"
+version = "1.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/fb/fc/71b015c061d6e11888a3d9d16c65b4fe71a0d37c625c58929e0aa58de255/numcircbuf-1.4.0.tar.gz", hash = "sha256:a6399a4fe699eb576cd9d2806d9feba3555a77819dab82c49aca0c28f5eba993", size = 281376, upload-time = "2026-10-28T07:41:42.521Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/64/0d/f22a84541c455803d8e762fdd56b779cced79d171048fcca74b3fa28d81d/numcircbuf-1.4.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:99d78118d2536e37e2b3de7d0c9beba4bef8372ca38af78600b4d337de99387a", size = 208793, upload-time = "2026-10-28T07:41:14.841Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/0a/846c47c441e9c238173407d2dde558cc7a0a1ac4fff472aaa3912f468460/numcircbuf-1.4.0-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3ce62c73f0105f4806cff6b9452639534a896eacf52d3af6d5da5dc221e3f2c3", size = 225275, upload-time = "2026-10-28T07:41:15.995Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/61/64312f58bfeae5cbfaa1d23acdaac4945269b22dcc1dda4f732b956a7f95/numcircbuf-1.4.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:a945469dd8f53e70a1fc35ee63b0197951c624bf8a6bb9138a3fd0fd906fea87", size = 1257748, upload-time = "2026-10-28T07:41:17.234Z" },
+    { url = "https://files.pythonhosted.org/packages/39/ec/1b490991ee8c65409ab33d5f1a91aa40b3b304fa82d754c3edf1ffea765d/numcircbuf-1.4.0-cp312-cp312-win_amd64.whl", hash = "sha256:8bb0c74148a2cb3a330a7dd554b4c31c7c341fb9cb39265aade1c3666b838df1", size = 182767, upload-time = "2026-10-28T07:41:19.635Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/f1/1b2a7b062844d6bcdbf1934a1b157fca3b0bdb41f2b2f0f12b6cf4428720/numcircbuf-1.4.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:b48084746f12d3ba89d8a6f60a80cba9c7197921cb6495d664723253a7f8571b", size = 208886, upload-time = "2026-10-28T07:41:20.912Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/6e/790e0cc949a106012425ec6308fb2210c1b54a28a87103f63a420ff41e0d/numcircbuf-1.4.0-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b46c3e2ab56f771377ba7b52580453111f0bb8fb6fa9d3cc3c9eed641d9a6413", size = 224632, upload-time = "2026-10-28T07:41:22.183Z" },
+    { url = "https://files.pythonhosted.org/packages/04/87/9aeb51a30538697474b0828ea673e35dd22fdb465412d92e9f95efd5b906/numcircbuf-1.4.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:39e19b47f0c01fa803ca8d5e96134944da95a5b86a55202caa4ef896aba18d25", size = 1256628, upload-time = "2026-10-28T07:41:23.413Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/0a/df06ef6a6f0b325778e3229f1f37698180bbf539e2b5a0fc1f0967a23f6b/numcircbuf-1.4.0-cp313-cp313-win_amd64.whl", hash = "sha256:eabf386e1615ff6b8ada08b97dd5c7e2c3d168e94d31a12774c360c2e725d96e", size = 182127, upload-time = "2026-10-28T07:41:24.693Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/4a/d3b10d289f8007628405f3d0a6099a95566983f86aad435899e5f03fc303/numcircbuf-1.4.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:ed09c4d8e27283da235f3a916573d57338786ee1be21d7eaf8f5b27b9ff4227a", size = 209468, upload-time = "2026-10-28T07:41:26.095Z" },
+    { url = "https://files.pythonhosted.org/packages/48/49/58209df0597dcb8993a443aa8dc0e52a2eece2a389bc604241bcc24bd5da/numcircbuf-1.4.0-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8f6a0a130aee607639d32a703e4046991089e797e69686ac4f856943f69ddaf6", size = 225658, upload-time = "2026-10-28T07:41:27.373Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/7f/b8a5b1581311066a73c0d0055b94d15580a5dc37bf7c32addc354d62be32/numcircbuf-1.4.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:5f18cd3324f1cf97e11ed003509bd9bc0a6a1c55dc548af63d7be66f428be4c5", size = 1257993, upload-time = "2026-10-28T07:41:28.69Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/7e/788fae34f3b02d1003d4df43b7ed87caebf0819217850641400e351a2c9a/numcircbuf-1.4.0-cp314-cp314-win_amd64.whl", hash = "sha256:d755d3f0e37fb7fb755d6c3445288882542048b578a6e97a56360d9125306722", size = 183882, upload-time = "2026-10-28T07:41:30.069Z" },
+    { url = "https://files.pythonhosted.org/packages/45/3b/867f2f327304de3d5ffb436a7de2c19e2b447a9ea02c9a5caad646d4a648/numcircbuf-1.4.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:c1721b78453be0ffe3d137e7a98077d890a74028fe94f1d51c6abda374cd65c0", size = 219517, upload-time = "2026-10-28T07:41:31.177Z" },
+    { url = "https://files.pythonhosted.org/packages/26/5e/f4e4c28cec54ae3bb800f8d28187351ae5c22b65de4a7201da525f429190/numcircbuf-1.4.0-cp314-cp314t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6e164b379bfbdf6f48213219f9574a2dd4fcc300641662b75084ce5c54c85185", size = 218202, upload-time = "2026-10-28T07:41:32.55Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/78/b7dc3f4f6b85e677894fb4e0952f5777afc486198ca5098c5cdb2f662ea1/numcircbuf-1.4.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:442fd0ba38d8d9738ec99d621add701a7d4deb051deebc420d7738d491ef9e63", size = 1250825, upload-time = "2026-10-28T07:41:33.864Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/a4/321b2629cf03168baece29ee8bfbc89a1b29ea9e3b922eede04151e9d136/numcircbuf-1.4.0-cp314-cp314t-win_amd64.whl", hash = "sha256:bd0cc72040c4bca572aecfcd92deef64bb6417b0c32a855d8bd65c81e6f5c134", size = 195504, upload-time = "2026-10-28T07:41:35.767Z" },
+]
+
+[[package]]
 name = "numpy"
 version = "2.5.5"
 source = { registry = "https://pypi.org/simple" }
@@ -647,6 +680,14 @@ wheels = [
 ]
 
 [[package]]
+name = "rolling"
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/64/94/f9d34899f0484839be8afa0a636a3a362e545fb6455039db460766f36ff6/rolling-0.5.0-py3-none-any.whl", hash = "sha256:68862be701c3a1cbf0c2fab391f8f29984b80371ac36ebbfd22056dc3604e60e", size = 29322, upload-time = "2023-09-16T20:30:15.206Z" },
+]
+
+[[package]]
 name = "ruff"
 version = "0.17.7"
 source = { registry = "https://pypi.org/simple" }
@@ -670,6 +711,12 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/bf/cf/b7bba7a55c40b09c01cff8fe0da5ba57a60b6033274f5c667ad29214d009/ruff-0.17.7-py3-none-win_amd64.whl", hash = "sha256:ce9915aa189ff1155a9c63b3fd65127735e7b1c7029cea164fed28e26088df3a", size = 10498656, upload-time = "2026-12-10T16:23:51.684Z" },
     { url = "https://files.pythonhosted.org/packages/9c/64/e14116aa82a3e2e5feb818f4f7d5cacc368b27b853726528218934ce5c51/ruff-0.17.7-py3-none-win_arm64.whl", hash = "sha256:cc801abca6532236c7786cb54197dad6b173157af6e4da5b48706e25e2693b9d", size = 9991573, upload-time = "2026-12-10T16:23:54.246Z" },
 ]
+
+[[package]]
+name = "runstats"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d8/00/f0ce323f237e31a36bf65fa398d4210a579173e2aebda8f9c2ca60d04288/runstats-2.0.0.tar.gz", hash = "sha256:0f9a5e6cc9938bbac3474b17727ffc29fbf5895f33e55ce8843341e0821e77c2", size = 101379, upload-time = "2021-06-11T05:04:20.634Z" }
 
 [[package]]
 name = "scipy"

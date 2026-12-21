@@ -413,3 +413,107 @@ for _ in range(2_000):
     assert router.prefixes(start, limit) == under[:limit]
 print("pass")
 ```
+
+## 7. A latency monitor
+
+Write a class `Latency` that summarises a service's response times, in
+milliseconds, as they arrive.
+
+- `Latency(window)` makes an empty monitor whose recent figures cover the
+  last `window` response times, a whole number of 1 or more.
+- `record(ms)` adds one response time, and `record_many(times)` adds any
+  iterable of them, in order. Both raise `ValueError` for a time that is
+  NaN or infinite, and `record_many` then adds none of its times.
+- `recent()` returns a dict of figures over the last `window` times, or
+  over every time if fewer have arrived: `"mean"`, `"stdev"`, the sample
+  standard deviation, `"p95"`, the 95th percentile, interpolated between
+  the two nearest ranks as NumPy does by default, and `"max"`.
+- `overall()` returns a dict of figures over every time recorded:
+  `"count"`, `"mean"`, `"stdev"`, `"min"` and `"max"`.
+- `combine(other)` adds another monitor's times to this one's overall
+  figures, as when several servers report to one dashboard. Its recent
+  figures stay as they were, and `other` does not change.
+
+`recent()` and `overall()` are asked only once two times have arrived. A
+monitor records a million times an hour, so `record` may not take time in
+proportion to the window, nor `overall` to the number of times recorded.
+
+```python
+import math
+import random
+from pathlib import Path
+
+from solution import Latency
+
+source = Path("solution.py").read_text()
+assert "aloy.structures" in source
+assert "statistics" not in source and "numpy" not in source and "deque" not in source
+
+RECENT = ("mean", "stdev", "p95", "max")
+OVERALL = ("count", "mean", "stdev", "min", "max")
+
+
+def agrees(got, times, keys):
+    ordered = sorted(times)
+    count = len(ordered)
+    mean = math.fsum(ordered) / count
+    rank = 0.95 * (count - 1)
+    low = math.floor(rank)
+    high = min(low + 1, count - 1)
+    want = {
+        "count": count,
+        "mean": mean,
+        "stdev": math.sqrt(math.fsum((t - mean) ** 2 for t in ordered) / (count - 1)),
+        "p95": ordered[low] + (ordered[high] - ordered[low]) * (rank - low),
+        "min": ordered[0],
+        "max": ordered[-1],
+    }
+    assert sorted(got) == sorted(keys), got
+    for key in keys:
+        assert math.isclose(got[key], want[key], rel_tol=1e-9), (key, got, want)
+
+
+monitor = Latency(3)
+monitor.record(10)
+monitor.record_many([20, 30.0, 40])
+agrees(monitor.recent(), [20, 30, 40], RECENT)  # mean 30, stdev 10, p95 39
+agrees(monitor.overall(), [10, 20, 30, 40], OVERALL)
+for bad in ([50, math.nan], [math.inf]):
+    try:
+        monitor.record_many(bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a time that is NaN or infinite must raise ValueError")
+try:
+    monitor.record(-math.inf)
+except ValueError:
+    pass
+else:
+    raise AssertionError("a time that is NaN or infinite must raise ValueError")
+agrees(monitor.recent(), [20, 30, 40], RECENT)
+agrees(monitor.overall(), [10, 20, 30, 40], OVERALL)
+
+other = Latency(5)
+other.record_many(iter([5, 15]))
+monitor.combine(other)
+agrees(monitor.overall(), [10, 20, 30, 40, 5, 15], OVERALL)
+agrees(monitor.recent(), [20, 30, 40], RECENT)
+agrees(other.overall(), [5, 15], OVERALL)
+
+rng = random.Random(9)
+monitor, times = Latency(50), []
+for n in range(5_000):
+    if rng.random() < 0.1:
+        batch = [rng.lognormvariate(4, 0.5) for _ in range(rng.randrange(1, 30))]
+        monitor.record_many(batch)
+        times.extend(batch)
+    else:
+        time = rng.lognormvariate(4, 0.5)
+        monitor.record(time)
+        times.append(time)
+    if n % 50 == 1:
+        agrees(monitor.recent(), times[-50:], RECENT)
+        agrees(monitor.overall(), times, OVERALL)
+print("pass")
+```
