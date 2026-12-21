@@ -44,8 +44,8 @@ through trusted publishing to PyPI and crates.io.
 
 - [x] `build: build manylinux wheels and the aloy bundle`
 - [x] `ci: publish releases from ci when a release merges`
-- [ ] `docs: describe releasing from ci`
+- [x] `docs: describe releasing from ci`
 
 ## Next step
 
-Update the release skill, `docs/design.md` and the decisions.
+Finish the branch with the `finish-branch` skill.

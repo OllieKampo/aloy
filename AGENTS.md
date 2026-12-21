@@ -22,6 +22,7 @@ and the reasons for each choice. Read it before changing that package.
 | `just api-update` | Rewrites `API.txt` after a public API change |
 | `just wheels` | Builds every wheel kind and tests them together |
 | `just status` | The branch, its plan and the open milestone |
+| `just release-plan` | What merging this commit to `main` would release |
 
 ## Where things live
 
@@ -36,6 +37,8 @@ and the reasons for each choice. Read it before changing that package.
   run only by `just bench <area>`.
 - `packages/<area>/API.txt`: a snapshot of the public API.
 - `crates/aloy/`: the `aloy` crate, which re-exports each published core.
+- `bundle/`: the `aloy` distribution, which installs every released
+  package.
 - `planning/`: milestones, roadmaps, branch plans and decisions.
 - `tools/`: the scripts behind the `just` recipes.
 

@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-21 · Releases publish from CI. A merge to `main` publishes, by trusted publishing, each package or bundle whose changelog has a dated section for its version and each publishable crate, when that version is not tagged yet. One approval of the `release` environment gates it, and CI tags each release and writes its GitHub release. This replaces publishing crates by hand.
+  Why: a release by hand took a token, a publish, a tag and a GitHub release for each crate, and no registry takes a version back, so the approval guards against a stray version bump.
+
 2026-12-21 · A core crate goes to crates.io once its package has an API, versioned apart from its Python package, and the `aloy` crate in `crates/aloy/` re-exports each published core as `aloy::<area>`, one feature per area. A core without an API is `publish = false`. A core's version no longer has to match its binding's.
   Why: a core's Rust API and its package's Python API change at different times, so one number cannot follow semantic versioning for both, and a crate of real code holds the `aloy` name without squatting.
 

@@ -177,6 +177,7 @@ aloy/
 │   ├── graphs/
 │   └── concurrency/
 ├── crates/aloy/         the aloy crate on crates.io: re-exports the published cores
+├── bundle/              the aloy distribution on PyPI: installs every released package
 ├── planning/            milestones, roadmaps, branch plans, decisions
 ├── docs/                design.md, one design page per package, and sources.md
 ├── tools/               the scripts behind the just recipes, and the package template
@@ -203,9 +204,9 @@ aloy/
 | Python tests | `pytest` and `hypothesis`; each structure is checked against a simple pure-Python model of itself |
 | Benchmarks | `criterion` in the core crate; a Python benchmark against the named baseline, with results in the package's `benches/README.md`, summarised in its README |
 | CI | Every pull request runs every package's jobs, on Linux, macOS and Windows |
-| Versions | Each package versioned on its own, 0.x until its API settles, tagged like `structures-v0.1.0` |
+| Versions | Each package versioned on its own, 0.x until its API settles, tagged like `structures-v0.1.0`, and the bundle like `aloy-v0.3.0` |
 | Bundle version | The `aloy` bundle is versioned on its own, from 0.3.0, and depends on a compatible range of each package. It takes a minor bump when a package makes a minor release or a new package joins, and needs no release for package patches. The root README carries a table of which package versions each bundle version installs |
-| Publishing | PyPI trusted publishing from CI. A core crate goes to crates.io once its package has an API, versioned apart from the package and tagged like `rust-aloy-structures-core-v0.1.0`. The `aloy` crate re-exports each published core as `aloy::<area>`, behind a feature of that name, and takes a minor bump when a core does. The developer publishes crates by hand |
+| Publishing | CI publishes to PyPI and crates.io by trusted publishing. A merge to `main` releases each package or bundle whose changelog has a dated section for its version, and each crate, whose version is not tagged yet, once the maintainer approves the run. CI tags each release and writes its GitHub release from the changelog. A core crate goes to crates.io once its package has an API, its first version by hand, since crates.io trusts a workflow only for a crate it has, versioned apart from the package and tagged like `rust-aloy-structures-core-v0.1.0`. The `aloy` crate re-exports each published core as `aloy::<area>`, behind a feature of that name, and takes a minor bump when a core does |
 
 The links behind this page and the package pages are in
 [sources.md](sources.md).
