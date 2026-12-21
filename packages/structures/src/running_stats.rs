@@ -921,9 +921,12 @@ impl RunningStats {
         float_array(py, &values)
     }
 
-    /// How many standard deviations value lies from the mean. nan below two
-    /// values. When every value so far is the same, 0.0 for that value and
-    /// an infinity for any other, so abs(z) > 3 still catches a departure.
+    /// How many standard deviations value lies from the mean:
+    /// (value - mean) / stdev. nan below two values. When the values
+    /// summarised are all equal, stdev is 0 and that division has no
+    /// answer, so it gives 0.0 for a value equal to them and inf or -inf
+    /// for any other. A spike test such as abs(z) > 3 then flags the first
+    /// change in a steady stream.
     ///
     /// Cost: O(1).
     fn zscore(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<f64> {

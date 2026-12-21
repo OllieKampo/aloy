@@ -986,11 +986,14 @@ impl RunningStats {
         self.stdev() / self.mean().abs()
     }
 
-    /// How many standard deviations `value` lies from the mean.
+    /// How many standard deviations `value` lies from the mean,
+    /// `(value - mean) / stdev`.
     ///
-    /// NaN below two values or for a NaN. When every value summarised is
-    /// the same, 0 for that value and an infinity of the right sign for any
-    /// other, so `abs(z) > 3` still catches a departure from a constant.
+    /// NaN below two values or for a NaN. When the values summarised are
+    /// all equal the standard deviation is 0 and that division has no
+    /// answer, so it is 0 for a value equal to them and an infinity of the
+    /// right sign for any other. A spike test such as `abs(z) > 3` then
+    /// flags the first change in a steady stream.
     pub fn zscore(&self, value: f64) -> f64 {
         if self.count() < 2 || value.is_nan() {
             return f64::NAN;

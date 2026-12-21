@@ -76,10 +76,13 @@ class RunningStats(_core.RunningStats):
       ``scipy.stats.kurtosis`` give them by default, so a normal
       distribution has a kurtosis of 0. Not with a half-life. In a window,
       O(n) when first read after a push.
-    - ``zscore(value)``: how many standard deviations a value lies from the
-      mean. When every value is the same, it is 0.0 for that value and an
-      infinity for any other, so ``abs(z) > 3`` still catches a departure
-      from a constant stream.
+    - ``zscore(value)``: how many standard deviations ``value`` lies from
+      the mean, ``(value - mean) / stdev``. When the values summarised are
+      all equal, ``stdev`` is 0 and that division has no answer, so it
+      gives 0.0 for a value equal to them and ``inf`` or ``-inf`` for any
+      other. A spike test such as ``abs(z) > 3`` therefore flags the first
+      change in a steady stream, rather than raising or quietly returning
+      nan.
     - ``slope``: in a window, the least-squares trend, as the change per
       value. O(n) when first read after a push.
     - ``quantile(q)``: in a window, the value below which a fraction q of
