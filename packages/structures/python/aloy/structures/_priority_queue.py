@@ -88,7 +88,8 @@ class PriorityQueue(_core.PriorityQueue[_T, _P]):
       it with ``reverse=True``. O(log n) per item.
     - ``for item in queue``, ``items()``: the items, or the pairs, in pop
       order, left queued. The order is a snapshot, so the queue may change
-      during the loop. O(n log n).
+      during the loop. ``reversed(queue)`` is refused; use
+      ``list(queue)[::-1]``. O(n log n).
     - ``clear()``: O(n).
     - ``queue == other``: true when both have the same settings and would
       pop the same pairs in the same order. O(n log n).
@@ -115,7 +116,7 @@ class PriorityQueue(_core.PriorityQueue[_T, _P]):
     __module__ = "aloy.structures"
     __slots__ = ()
 
-    # Without this, reversed() falls back to queue[0], queue[1] and so on, and
-    # a queue of ints silently gives priorities. collections.abc.Mapping does
+    # Without this, reversed() looks up queue[n - 1] down to queue[0], and
+    # gives priorities if those ints are queued. collections.abc.Mapping does
     # the same.
     __reversed__: ClassVar[None] = None
