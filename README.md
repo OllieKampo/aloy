@@ -8,15 +8,15 @@ Aloy is designed to be easy for AI agents to use. Every public name
 carries a runnable example, complete type stubs ship in each wheel, and
 error messages say how to fix the problem.
 
-> **Status: pre-release.** The packaging and the workflow are in place. No
-> package has a public API yet. [The roadmap](planning/README.md) says what
-> comes next.
+> **Status: pre-release.** `aloy-structures` has its API and is the first
+> package to be released. The others are skeletons so far.
+> [The roadmap](planning/README.md) says what comes next.
 
 ## Packages
 
 | Package | Import | For | Status |
 | --- | --- | --- | --- |
-| [`aloy-structures`](packages/structures/) | `aloy.structures` | Data structures the standard library lacks | Skeleton |
+| [`aloy-structures`](packages/structures/) | `aloy.structures` | Data structures the standard library lacks | In development |
 | [`aloy-geometry`](packages/geometry/) | `aloy.geometry` | Vectors, rotations and shapes to measure and query | Skeleton |
 | [`aloy-polling`](packages/polling/) | `aloy.polling` | A fresh local copy of remote state, with its age and status | Skeleton |
 | [`aloy-graphs`](packages/graphs/) | `aloy.graphs` | Shortest paths and structure, on grids, implicit graphs and stored graphs | Skeleton |
@@ -31,6 +31,15 @@ pip install aloy-structures
 Python 3.12 or later, including free-threaded builds. The pure-Rust
 cores are crates too: [`aloy`](crates/aloy/) re-exports each one, behind
 one feature per area.
+
+## The aloy bundle
+
+`pip install aloy` installs every released package. Each version of the
+[bundle](bundle/) installs these package versions:
+
+| aloy | aloy-structures |
+| --- | --- |
+| 0.3 | 0.1 |
 
 ## Developing
 

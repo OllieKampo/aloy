@@ -48,4 +48,7 @@ so. If neither does, ask the developer first.
 7. **Commit** as `feat(<area>): add the package skeleton`.
 
 Tell the developer that the first release of a new distribution needs a
-trusted publisher set up for `aloy-<area>` on PyPI. Only they can do that.
+trusted publisher for `aloy-<area>` on PyPI, naming the workflow
+`release.yml` and the environment `release`. A core's first version
+goes to crates.io by hand, and then needs the same publisher there.
+Only they can do these.
