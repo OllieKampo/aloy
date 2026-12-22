@@ -4,6 +4,15 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-22 · In polling, a `timeout` on a read is the longest the call waits, and the return type says what happens at the limit: a call that returns a reading returns the stored one, `wait_until_ready` returns `False`, and `wait_for` raises `TimeoutError`. A new subscriber is given the stored reading first, and a value that turns stale or expires is delivered as an update. Callbacks run on the poller, in order, and one that raises is logged and skipped. A source with no running poller answers from what it holds and raises nothing, a stopped poller starts again, and sources are added and removed while it runs. Blocking fetches run on the poller's own threads, one at most for each source, and asyncio is the one event loop supported.
+  Why: the design left each of these unstated, and a caller would otherwise learn the answer from an outage.
+
+2026-12-22 · `get_many` is dropped: `snapshot` given a `max_age` fetches as `get` does, and `snapshot_async` is its twin. A push-only source on a group is declared with `pushed`. A periodic job gets no name of its own in 0.1, since a source whose value nobody reads does the work and a recipe shows it. A reading's `status` and a health `state` are plain strings typed as `Literal`. This changes the names listed in the entry of 2026-12-13.
+  Why: one name for reading several sources together is easier to guess than two, and every new name counts against a small surface.
+
+2026-12-22 · A polling source keeps a fixed rate: each poll is due one interval after the last was due, a poll that would overlap a running fetch is skipped, and a fetch on demand restarts the count. `jitter` is a fraction of the interval, and there is none by default. A failed fetch is retried after `retry_after`, 1 s by default, with the wait doubling until it reaches the interval, and a failing source never polls slower than its interval. `timeout` defaults to the interval and `fresh_for` to twice it, and a reading's age counts from when its value arrived.
+  Why: a control loop needs samples that do not drift, a hung fetch must not stall a source for good, and a reading should turn stale when one poll has been missed. Slowing down while failing is left to rates that adapt.
+
 2026-12-22 · Linux wheels are built for musl as well as glibc, as `musllinux_1_2` on x86_64 and aarch64, and tested in an Alpine Linux container. A whole release is now three wheel kinds for seven platforms, from the same five runners. This extends the entry on whole releases, which counted five.
   Why: Alpine Linux is a common base for the services aloy is aimed at, and without a musl wheel pip builds the sdist there, which takes a Rust toolchain.
 
