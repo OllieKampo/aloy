@@ -1,8 +1,9 @@
 name: Release
 
 # A merge to main releases each package, bundle or crate whose version is
-# due (tools/release.py says when). Everything is built and tested first;
-# publishing then waits for an approval of the `release` environment.
+# due (tools/release.py says when). Everything is built and tested first,
+# and checked to be whole; publishing then waits for an approval of the
+# `release` environment.
 # PyPI and crates.io trust this file by name, through trusted publishing,
 # so renaming it breaks publishing until both are told the new name.
 
@@ -19,6 +20,7 @@ on:
       - tools/release.py
       - tools/wheels.py
       - bundle/**
+      - packages/*/CHANGELOG.md
       - packages/*/Cargo.toml
       - packages/*/core/Cargo.toml
       - crates/*/Cargo.toml
@@ -118,12 +120,34 @@ jobs:
           cargo test $selection
           cargo publish --dry-run $selection
 
-  rehearse:
-    name: Rehearse publishing
-    needs: [plan, wheels]
-    if: github.event_name == 'pull_request'
+  check:
+    name: Check the release is whole
+    needs: [plan, wheels, crates]
+    # Runs whatever became of the builds. GitHub can drop a job that no runner
+    # took, and a release must stop here, before anyone is asked to approve
+    # it, rather than go out without that platform.
+    if: >
+      !cancelled() && needs.plan.result == 'success'
+      && (needs.plan.outputs.build-areas != '' || needs.plan.outputs.crates != '[]')
     runs-on: ubuntu-latest
     steps:
+      - name: Require every build to have succeeded
+        env:
+          WHEELS: ${{ needs.wheels.result }}
+          CRATES: ${{ needs.crates.result }}
+          BUILD_AREAS: ${{ needs.plan.outputs.build-areas }}
+          DUE_CRATES: ${{ needs.plan.outputs.crates }}
+        run: |
+          echo "wheels: '$WHEELS', crates: '$CRATES'"
+          # A job may be skipped only when the plan gave it nothing to do.
+          if [ "$WHEELS" != success ] && { [ "$WHEELS" != skipped ] || [ -n "$BUILD_AREAS" ]; }; then
+            echo "::error::Not every wheel job succeeded. Re-run the failed jobs."
+            exit 1
+          fi
+          if [ "$CRATES" != success ] && { [ "$CRATES" != skipped ] || [ "$DUE_CRATES" != '[]' ]; }; then
+            echo "::error::The crates job did not succeed. Re-run the failed jobs."
+            exit 1
+          fi
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
@@ -131,27 +155,38 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
-      - uses: actions/download-artifact@v8
+      - if: needs.plan.outputs.build-areas != ''
+        uses: actions/download-artifact@v8
         with:
           pattern: wheels-*
           path: target/wheels
           merge-multiple: true
-      - name: Stage, look up the crates and write the notes, changing nothing
+      # Staging refuses a package that lacks a wheel for any platform, so this
+      # holds whatever the results above say.
+      - name: Check that every wheel is there
+        if: needs.plan.outputs.build-areas != ''
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
-          uv run --no-project python tools/release.py stage --dry-run
+          dry_run=()
+          if [ "$EVENT" = pull_request ]; then dry_run=(--dry-run); fi
+          uv run --no-project python tools/release.py stage "${dry_run[@]}"
+      - name: Rehearse the crates.io lookup and the release notes
+        if: github.event_name == 'pull_request'
+        run: |
           uv run --no-project python tools/release.py publish-crates --dry-run
           uv run --no-project python tools/release.py github --dry-run
 
   publish:
     name: Publish
-    needs: [plan, wheels, crates]
-    # Run when the jobs before succeeded or had nothing to do, and never for
-    # a pull request or a branch other than main.
+    needs: [plan, check]
+    # Only after the check above passed, and never for a pull request or a
+    # branch other than main. Each result is named, because a job that was
+    # skipped or dropped must not count as one that succeeded.
     if: >
-      !cancelled() && !contains(needs.*.result, 'failure')
-      && !contains(needs.*.result, 'cancelled')
+      !cancelled() && needs.plan.result == 'success'
+      && needs.check.result == 'success'
       && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-      && (needs.plan.outputs.build-areas != '' || needs.plan.outputs.crates != '[]')
     runs-on: ubuntu-latest
     environment: release
     permissions:

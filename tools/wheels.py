@@ -41,6 +41,8 @@ MATURIN = ["uvx", "--from", f"maturin{'[zig]' if LINUX else ''}>=1.14,<2", "matu
 # a new glibc would not load on an older one.
 MANYLINUX = ["--zig", "--compatibility", "manylinux_2_28"] if LINUX else []
 BUILD_WITH = ["3.12", "3.14t", "3.15"]
+# The tags of the wheels those builds give, as in the table above.
+WHEEL_KINDS = ["cp312-abi3", "cp314-cp314t", "cp315-abi3.abi3t"]
 TEST_ON = ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
 
 SMOKE = """

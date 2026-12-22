@@ -9,7 +9,8 @@ when `rust-<crate>-v<version>` is not tagged yet. The release workflow,
 .github/workflows/release.yml, runs the subcommands in this order:
 
     plan            say what is due
-    stage           copy the files PyPI takes into dist/packages and dist/bundle
+    stage           copy the files PyPI takes into dist/packages and dist/bundle,
+                    refusing a package that lacks a wheel for any platform
     publish-crates  publish each due crate not on crates.io yet, cores first
     github          tag each release and write its GitHub release
 
@@ -34,7 +35,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wheels import BUNDLE, ROOT, bundle_areas
+from wheels import BUNDLE, ROOT, WHEEL_KINDS, bundle_areas
+
+# The platforms a package is released for, as the system and the machine in
+# a wheel's tag: the matrix of the release workflow's wheels job. Staging
+# refuses a package that lacks a wheel for any of them.
+PLATFORMS = [
+    ("manylinux", "x86_64"),
+    ("manylinux", "aarch64"),
+    ("macosx", "arm64"),
+    ("macosx", "x86_64"),
+    ("win", "amd64"),
+]
 
 
 @dataclass(frozen=True)
@@ -225,6 +237,23 @@ def command_plan(arguments: argparse.Namespace) -> None:
             summary.write("\n".join(parts) + "\n")
 
 
+def missing_wheels(wheels: list[Path]) -> list[str]:
+    """Name each wheel kind and platform that a package's wheels lack."""
+    found = set()
+    for wheel in wheels:
+        # aloy_structures-0.1.0-cp312-abi3-manylinux_2_28_x86_64.whl
+        python, abi, platform = wheel.stem.split("-")[2:]
+        for system, machine in PLATFORMS:
+            if platform.startswith(system) and platform.endswith(f"_{machine}"):
+                found.add((f"{python}-{abi}", system, machine))
+    return [
+        f"{kind} for {system} {machine}"
+        for system, machine in PLATFORMS
+        for kind in WHEEL_KINDS
+        if (kind, system, machine) not in found
+    ]
+
+
 def command_stage(arguments: argparse.Namespace) -> None:
     staged = {"packages": False, "bundle": False}
     for release in plan(arguments.dry_run):
@@ -236,6 +265,14 @@ def command_stage(arguments: argparse.Namespace) -> None:
         sdist = arguments.dist / f"{stem}.tar.gz"
         if not wheels or not sdist.is_file():
             sys.exit(f"{arguments.dist} lacks the wheels or the sdist of {stem}")
+        # A runner that never came leaves its platform out without failing
+        # anything else, and PyPI would take the release without it.
+        missing = missing_wheels(wheels) if release.kind == "package" else []
+        if missing:
+            sys.exit(
+                f"{stem} lacks {len(missing)} wheels: {', '.join(missing)}; "
+                "re-run the wheel jobs that did not finish"
+            )
         kind = "bundle" if release.kind == "bundle" else "packages"
         folder = arguments.out / kind
         folder.mkdir(parents=True, exist_ok=True)
