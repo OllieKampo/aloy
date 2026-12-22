@@ -79,6 +79,13 @@ def test_ties_are_first_in_first_out_unless_lifo() -> None:
     pairs = [("a", 1), ("b", 1), ("c", 1)]
     assert list(PriorityQueue(pairs)) == ["a", "b", "c"]
     assert list(PriorityQueue(pairs, ties="lifo")) == ["c", "b", "a"]
+    assert list(PriorityQueue(pairs, reverse=True)) == ["a", "b", "c"]
+    assert list(PriorityQueue(pairs, reverse=True, ties="lifo")) == ["c", "b", "a"]
+
+
+def test_reversed_is_refused_rather_than_indexing_by_position() -> None:
+    with pytest.raises(TypeError, match="'PriorityQueue' object is not reversible"):
+        reversed(PriorityQueue({0: 9, 1: 8}))
 
 
 def test_repushing_an_equal_priority_changes_nothing() -> None:
