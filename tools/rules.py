@@ -92,13 +92,38 @@ def check_packages() -> list[str]:
     return problems
 
 
-def check_crates() -> list[str]:
-    """Check that every crate bound for crates.io can be published as it is."""
-    problems = []
-    licences = {
+def root_licences() -> dict[str, bytes]:
+    return {
         licence: (ROOT / licence).read_bytes()
         for licence in ("LICENSE-MIT", "LICENSE-APACHE")
     }
+
+
+def check_distributions() -> list[str]:
+    """Check that every distribution bound for PyPI ships both licence texts."""
+    problems = []
+    licences = root_licences()
+    packages = sorted(ROOT.glob("packages/*/pyproject.toml"))
+    for project in [*packages, ROOT / "bundle" / "pyproject.toml"]:
+        folder = project.parent
+        settings = tomllib.loads(project.read_text(encoding="utf-8"))["project"]
+        # A build backend cannot reach above the folder of its pyproject.toml.
+        for licence, text in licences.items():
+            copy = folder / licence
+            if not copy.is_file() or copy.read_bytes() != text:
+                problems.append(
+                    f"{name(folder)} goes to PyPI, so it needs an exact copy "
+                    f"of the root {licence}; copy it there"
+                )
+            elif licence not in settings.get("license-files", []):
+                problems.append(f"{name(project)} must list {licence} in license-files")
+    return problems
+
+
+def check_crates() -> list[str]:
+    """Check that every crate bound for crates.io can be published as it is."""
+    problems = []
+    licences = root_licences()
     workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     minimum = f"Rust {workspace['workspace']['package']['rust-version']} or later"
     for manifest in sorted(
@@ -245,7 +270,8 @@ def main() -> None:
     parser.add_argument("--pr-title", help="pull request title to check")
     arguments = parser.parse_args()
 
-    problems = check_budgets() + check_packages() + check_crates()
+    problems = check_budgets() + check_packages() + check_distributions()
+    problems += check_crates()
     if arguments.ci:
         problems += check_plans()
     if arguments.base:

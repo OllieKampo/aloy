@@ -8,6 +8,8 @@ description = "A fresh local copy of remote state, with its age and status."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT OR Apache-2.0"
+# Both licence texts ship in every wheel and sdist, as their terms ask.
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 authors = [{ name = "Ollie Kampo" }]
 keywords = ["aloy", "polling", "rust"]
 classifiers = [

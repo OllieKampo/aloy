@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -41,6 +42,9 @@ def create(area: str, purpose: str) -> Path:
         destination.write_text(
             render(text, area, purpose), encoding="utf-8", newline="\n"
         )
+    # Exact copies, which the package's pyproject.toml lists in license-files.
+    for licence in ("LICENSE-MIT", "LICENSE-APACHE"):
+        shutil.copyfile(ROOT / licence, target / licence)
     api = target / "API.txt"
     api.write_text(f"aloy.{area}.__version__: str\n", encoding="utf-8", newline="\n")
     return target

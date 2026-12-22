@@ -141,7 +141,10 @@ or add an edge that uses it.
 - Python 3.12 and later. Free-threaded builds are a first-class target.
 - Three wheels cover one platform: `abi3` for GIL builds from 3.12,
   `cp314t` for free-threaded 3.14, and `abi3t` for both builds from 3.15.
-  `just wheels` builds them and tests them together.
+  `just wheels` builds them and tests them together. Linux counts as two
+  platforms, glibc and musl, so that Alpine Linux gets wheels too.
+- Every wheel and sdist carries both licence texts, and every crate builds
+  on the Rust version it declares: `just wheels` and `just msrv` check.
 - Each package has its own version. The `aloy` bundle, which installs them
   all, has a version of its own.
 
@@ -206,7 +209,7 @@ aloy/
 | CI | Every pull request runs every package's jobs, on Linux, macOS and Windows |
 | Versions | Each package versioned on its own, 0.x until its API settles, tagged like `structures-v0.1.0`, and the bundle like `aloy-v0.3.0` |
 | Bundle version | The `aloy` bundle is versioned on its own, from 0.3.0, and depends on a compatible range of each package. It takes a minor bump when a package makes a minor release or a new package joins, and needs no release for package patches. The root README carries a table of which package versions each bundle version installs |
-| Publishing | CI publishes to PyPI and crates.io by trusted publishing. Once the maintainer approves the run, a merge to `main` releases each version that is not tagged yet: a package's or the bundle's when its changelog has a dated section for it, and a publishable crate's. A package is released only whole, with each of its three wheel kinds for each of the five platforms, and the run stops before the approval otherwise. CI tags each release and writes its GitHub release from the changelog. A core crate goes to crates.io once its package has an API, its first version by hand, since crates.io trusts a workflow only for a crate it has, versioned apart from the package and tagged like `rust-aloy-structures-core-v0.1.0`. The `aloy` crate re-exports each published core as `aloy::<area>`, behind a feature of that name, and takes a minor bump when a core does |
+| Publishing | CI publishes to PyPI and crates.io by trusted publishing. Once the maintainer approves the run, a merge to `main` releases each version that is not tagged yet: a package's or the bundle's when its changelog has a dated section for it, and a publishable crate's. A package is released only whole, with each of its three wheel kinds for each of the seven platforms, which count Linux twice, on glibc and on musl, and the run stops before the approval otherwise. CI tags each release and writes its GitHub release from the changelog. A core crate goes to crates.io once its package has an API, its first version by hand, since crates.io trusts a workflow only for a crate it has, versioned apart from the package and tagged like `rust-aloy-structures-core-v0.1.0`. The `aloy` crate re-exports each published core as `aloy::<area>`, behind a feature of that name, and takes a minor bump when a core does |
 
 The links behind this page and the package pages are in
 [sources.md](sources.md).

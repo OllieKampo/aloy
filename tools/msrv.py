@@ -30,6 +30,7 @@ def main() -> None:
     # Quick when it is installed already. The minimal profile leaves out
     # clippy, rustfmt and the documentation.
     install = ["rustup", "toolchain", "install", version, "--profile", "minimal"]
+    install.append("--no-self-update")
     if subprocess.run(install, cwd=ROOT).returncode:
         sys.exit(f"msrv: rustup could not install Rust {version}")
     # The libraries only, as a crate that depends on one builds them: tests

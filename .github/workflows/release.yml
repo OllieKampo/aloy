@@ -76,6 +76,8 @@ jobs:
       fail-fast: false
       matrix:
         # Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64.
+        # Each Linux runner builds for glibc and for musl, and tests the
+        # musl wheels in an Alpine Linux container.
         # GitHub retires its last Intel Mac runner in autumn 2027.
         # PLATFORMS in tools/release.py lists the same runners, and a
         # release is refused unless each one's wheels are there.

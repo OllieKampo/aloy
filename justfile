@@ -58,7 +58,7 @@ msrv:
 api-update:
     {{ uv }} python tools/api.py update
 
-# Check the repository's own rules: word budgets, READMEs, crates.
+# Check the repository's own rules: word budgets, READMEs, licences, crates.
 rules:
     uv run --no-project python tools/rules.py
 
