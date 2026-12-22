@@ -5,6 +5,8 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-22
+
 ### Added
 
 - Wheels for Alpine Linux and other musl systems, on x86_64 and aarch64, so that `pip install` there no longer builds from source.
