@@ -1,6 +1,6 @@
 [package]
 name = "aloy-structures-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "A priority queue whose items change priority, a disjoint set, an interval tree, a trie and running statistics. The pure-Rust core of the aloy-structures Python package."
 readme = "README.md"
 keywords = ["priority-queue", "interval-tree", "trie", "union-find", "statistics"]

@@ -29,7 +29,7 @@ assert_eq!(codes.longest_prefix("+441481720000"), Some((7, &"Guernsey")));
 ```
 
 More areas join as their cores are released: geometry, graphs, polling and
-concurrency. A minor release of a core is a minor release here. Rust 1.85
+concurrency. A minor release of a core is a minor release here. Rust 1.88
 or later.
 
 The Python packages, their design and the source are at

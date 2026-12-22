@@ -40,7 +40,7 @@ to `len() - 1`. Each type's reasons, rivals and benchmarks are in the
 ## Versions
 
 The crate is versioned on its own, apart from the Python package. While it
-is 0.x, a release that can break a caller is a minor bump. Rust 1.85 or
+is 0.x, a release that can break a caller is a minor bump. Rust 1.88 or
 later.
 
 ## Licence

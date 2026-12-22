@@ -14,7 +14,7 @@ setup:
     uv sync --all-packages
 
 # Everything CI checks, in the order that fails fastest.
-check: rules fmt-check lint test types api package
+check: rules fmt-check lint test types api package msrv
 
 # Format Rust and Python in place.
 fmt:
@@ -49,6 +49,10 @@ api:
 # `publish --dry-run` skips crates marked `publish = false`; `package` would not.
 package:
     cargo publish --workspace --dry-run --allow-dirty
+
+# Build every crate on the oldest Rust it supports: rust-version in Cargo.toml.
+msrv:
+    uv run --no-project python tools/msrv.py
 
 # Rewrite API.txt from the code. Review the diff and add a changelog entry.
 api-update:

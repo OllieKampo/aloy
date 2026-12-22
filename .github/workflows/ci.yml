@@ -51,6 +51,9 @@ jobs:
       - run: uvx --from rust-just just fmt-check lint types api
       - name: Package the crates bound for crates.io
         run: uvx --from rust-just just package
+      # Everything above runs on the pinned toolchain, which is newer.
+      - name: Build on the minimum Rust version the crates declare
+        run: uvx --from rust-just just msrv
 
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python }})

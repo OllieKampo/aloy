@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-22 · Every crate declares Rust 1.88 as its minimum, and `just check` and CI build the workspace on it. The value rises on purpose, with a patch release of each published crate, not by accident.
+  Why: `aloy` 0.1.0 and `aloy-structures-core` 0.1.0 were published declaring 1.85 while their code used let chains, which need 1.88, and nothing built on the declared version to show it.
+
 2026-12-22 · `aloy-polling` 0.1 is the fourth milestone and `aloy-concurrency` 0.1 the fifth, with `aloy-geometry` and `aloy-graphs` after them. This replaces the roadmap's order of geometry, polling, graphs, concurrency.
   Why: aloy is to win developers who build services on libraries such as FastAPI and gRPC, with recipes that solve their common problems, and polling and concurrency are the packages those recipes are written with.
 

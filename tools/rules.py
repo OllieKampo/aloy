@@ -99,6 +99,8 @@ def check_crates() -> list[str]:
         licence: (ROOT / licence).read_bytes()
         for licence in ("LICENSE-MIT", "LICENSE-APACHE")
     }
+    workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    minimum = f"Rust {workspace['workspace']['package']['rust-version']} or later"
     for manifest in sorted(
         [*ROOT.glob("packages/*/core/Cargo.toml"), *ROOT.glob("crates/*/Cargo.toml")]
     ):
@@ -119,6 +121,15 @@ def check_crates() -> list[str]:
         for key in ("description", "readme", "keywords", "categories"):
             if key not in package:
                 problems.append(f"{name(manifest)} goes to crates.io and has no {key}")
+        # crates.io shows the README beside the manifest's rust-version.
+        readme = crate / package.get("readme", "README.md")
+        if readme.is_file() and minimum not in " ".join(
+            readme.read_text(encoding="utf-8").split()
+        ):
+            problems.append(
+                f"{name(readme)} must say '{minimum}', as rust-version in "
+                "Cargo.toml does"
+            )
     return problems
 
 
