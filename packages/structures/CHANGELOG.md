@@ -5,6 +5,8 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-22
+
 ### Added
 
 - `RunningStats`, a stream of numbers summarised as it arrives, whole, over its last n values or weighted by half-life: count, mean, variance, extremes, percentiles, trend, skewness, kurtosis and z-scores, with whole-stream summaries that merge.

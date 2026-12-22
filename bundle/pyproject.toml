@@ -12,7 +12,7 @@ license = "MIT OR Apache-2.0"
 authors = [{ name = "Ollie Kampo" }]
 keywords = ["aloy", "rust"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
