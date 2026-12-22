@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-22
 
 **Goal:** [aloy-polling 0.1](../../milestones/polling-0.1.md), G1
 
@@ -41,5 +41,5 @@ pure-Python wheel, if Python holds.
 
 ## Next step
 
-Agree this plan with Oliver, then settle the two defaults in
+Settle the two defaults in
 `docs/polling.md`.
