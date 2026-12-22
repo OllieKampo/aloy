@@ -5,6 +5,8 @@ says which packages a version adds, or which ranges it moves.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-22
+
 ### Added
 
 - `aloy-structures` 0.1: a priority queue, a disjoint set, an interval tree, a trie and running statistics.

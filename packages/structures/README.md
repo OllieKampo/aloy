@@ -2,7 +2,7 @@
 
 Data structures the Python standard library lacks, with Rust cores.
 
-> **Status: in development.** Ready for 0.1 but for `RunningStats`' time window.
+> **Status: 0.1, the first release.** A time window for `RunningStats` follows in 0.1.1.
 
 ## Use it when
 
