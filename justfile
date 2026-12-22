@@ -1,5 +1,6 @@
 # One entry point for every check. Run `just` to list the recipes.
 # Needs: Rust (rustup), uv and just. Everything else is installed by uv.
+# On Linux, `just wheels` also takes Docker, to test the musl wheels.
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 

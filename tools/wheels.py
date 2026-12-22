@@ -212,14 +212,21 @@ def test(areas: list[str], dist: Path, versions: list[str]) -> list[tuple[str, s
     return rows
 
 
-def test_on_alpine(areas: list[str], dist: Path, versions: list[str]) -> None:
-    """Run the same test inside Alpine Linux, where the musl wheels load."""
+def find_docker() -> str:
+    """Find Docker, or stop: asked before the build, which takes minutes."""
     docker = shutil.which("docker")
     if not docker or subprocess.run([docker, "info"], capture_output=True).returncode:
         sys.exit(
             "testing the musl wheels takes Docker, which is not running here: "
             "start it, or pass --no-alpine to leave those wheels untested"
         )
+    return docker
+
+
+def test_on_alpine(
+    docker: str, areas: list[str], dist: Path, versions: list[str]
+) -> None:
+    """Run the same test inside Alpine Linux, where the musl wheels load."""
     print(f"\nin {ALPINE}, with the musl wheels:", flush=True)
     # Read-only: the test writes to the container's own scratch space.
     mounts = ["--volume", f"{ROOT}:/aloy:ro", "--volume", f"{dist}:/wheels:ro"]
@@ -261,6 +268,7 @@ def main() -> None:
     if arguments.no_build:
         test(areas, dist, arguments.test_on)
         return
+    docker = find_docker() if LINUX and not arguments.no_alpine else None
     shutil.rmtree(dist, ignore_errors=True)
     dist.mkdir(parents=True)
 
@@ -287,8 +295,8 @@ def main() -> None:
         )
     print("every wheel and sdist carries both licence texts\n")
     test(areas, dist, arguments.test_on)
-    if LINUX and not arguments.no_alpine:
-        test_on_alpine(areas, dist, arguments.test_on)
+    if docker:
+        test_on_alpine(docker, areas, dist, arguments.test_on)
     elif LINUX:
         print("\nthe musl wheels were built and not tested, as --no-alpine asks")
     print("\nevery package and the bundle install and import on every interpreter")
