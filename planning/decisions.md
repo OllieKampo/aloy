@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-22 · `aloy-polling` 0.1 is the fourth milestone and `aloy-concurrency` 0.1 the fifth, with `aloy-geometry` and `aloy-graphs` after them. This replaces the roadmap's order of geometry, polling, graphs, concurrency.
+  Why: aloy is to win developers who build services on libraries such as FastAPI and gRPC, with recipes that solve their common problems, and polling and concurrency are the packages those recipes are written with.
+
 2026-12-22 · A package is released only whole: each of its three wheel kinds for each of the five platforms, or nothing. The release run checks the built files by name and stops before the approval if any is missing, and the bundle is held to the same for the packages it installs. A platform is added or dropped in the workflow's matrix and in `tools/release.py` together.
   Why: GitHub dropped the macOS arm64 wheel job of the first release run for want of a runner, and the run still asked for approval. PyPI would have taken the version without that platform, and no registry takes a version back.
 

@@ -1,6 +1,6 @@
 # Milestone: aloy-polling 0.1
 
-**Status:** Planned
+**Status:** Open
 
 A fresh local copy of remote state, with its age and status, for threads
 and asyncio. [`docs/polling.md`](../../docs/polling.md) has the calls, the

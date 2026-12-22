@@ -7,10 +7,10 @@ What is being built, in order. This page is the public roadmap.
 | 1 | [Packaging spike](milestones/packaging-spike.md) | Proof that separately installed packages share the `aloy.` prefix on GIL and free-threaded Python | Released 2026-12-15 |
 | 2 | [Foundation](milestones/foundation.md) | The workspace, the checks, CI and the workflow every later milestone uses | Released 2026-12-15 |
 | 3 | [aloy-structures 0.1](milestones/structures-0.1.md) | The first released package, and the `aloy` bundle | Released 2026-12-22 |
-| 4 | [aloy-geometry 0.1](milestones/geometry-0.1.md) | Vectors, rotations and shapes to measure and query | Planned |
-| 5 | [aloy-polling 0.1](milestones/polling-0.1.md) | A fresh local copy of remote state, with its age and status | Planned |
-| 6 | [aloy-graphs 0.1](milestones/graphs-0.1.md) | Shortest paths and structure, on grids, implicit graphs and stored graphs | Planned |
-| 7 | [aloy-concurrency 0.1](milestones/concurrency-0.1.md) | Channels with `select`, atomics and locks, for threads and asyncio | Planned |
+| 4 | [aloy-polling 0.1](milestones/polling-0.1.md) | A fresh local copy of remote state, with its age and status | Open |
+| 5 | [aloy-concurrency 0.1](milestones/concurrency-0.1.md) | Channels with `select`, atomics and locks, for threads and asyncio | Planned |
+| 6 | [aloy-geometry 0.1](milestones/geometry-0.1.md) | Vectors, rotations and shapes to measure and query | Planned |
+| 7 | [aloy-graphs 0.1](milestones/graphs-0.1.md) | Shortest paths and structure, on grids, implicit graphs and stored graphs | Planned |
 | 8 | Prune and plan | Anything that failed an admission test in practice is removed, and the deferred candidates are weighed for 0.2 | Planned |
 
 Deferred, to be weighed again at milestone 8: optimisation (an
