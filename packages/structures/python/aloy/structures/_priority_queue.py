@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable
-from typing import TypeVar
+from typing import ClassVar, TypeVar
 
 from aloy.structures import _core
 
@@ -65,11 +65,11 @@ class PriorityQueue(_core.PriorityQueue[_T, _P]):
     that starts empty, or that starts with ints and will take floats:
     ``frontier: PriorityQueue[str, float] = PriorityQueue({"a": 0})``.
 
-    Equal priorities pop first in, first out; ``ties="lifo"`` pops the most
-    recent first. Pushing a queued item with the priority it already has
-    changes nothing. With a new priority, it moves as though just pushed.
-    Items are any hashable objects, and equal items are one entry, as equal
-    keys are in a dict.
+    Equal priorities pop first in, first out, with ``reverse=True`` too;
+    ``ties="lifo"`` pops the most recent first. Pushing a queued item with
+    the priority it already has changes nothing. With a new priority, it
+    moves as though just pushed. Items are any hashable objects, and equal
+    items are one entry, as equal keys are in a dict.
 
     Calls and their cost, for a queue of n items:
 
@@ -88,7 +88,8 @@ class PriorityQueue(_core.PriorityQueue[_T, _P]):
       it with ``reverse=True``. O(log n) per item.
     - ``for item in queue``, ``items()``: the items, or the pairs, in pop
       order, left queued. The order is a snapshot, so the queue may change
-      during the loop. O(n log n).
+      during the loop. ``reversed(queue)`` is refused; use
+      ``list(queue)[::-1]``. O(n log n).
     - ``clear()``: O(n).
     - ``queue == other``: true when both have the same settings and would
       pop the same pairs in the same order. O(n log n).
@@ -114,3 +115,8 @@ class PriorityQueue(_core.PriorityQueue[_T, _P]):
     # Pickles name the public path, as collections.abc does for its classes.
     __module__ = "aloy.structures"
     __slots__ = ()
+
+    # Without this, reversed() looks up queue[n - 1] down to queue[0], and
+    # gives priorities if those ints are queued. collections.abc.Mapping does
+    # the same.
+    __reversed__: ClassVar[None] = None

@@ -70,6 +70,7 @@ class aloy.structures.PriorityQueue(items=None, *, reverse=None, ties=None)
     def __new__(*args, **kwargs)
     def __reduce__(self, /)
     def __repr__(self, /)
+    __reversed__: NoneType
     def __setstate__(self, /, state)
     def clear(self, /)
     def items(self, /)
