@@ -33,7 +33,7 @@ pure-Python wheel, if Python holds.
 
 ## Commit points
 
-- [ ] `docs(polling): settle empty snapshots and read timeouts`
+- [x] `docs(polling): settle empty snapshots and read timeouts`
 - [ ] `test(polling): race a python scheduler against a rust one`
 - [ ] `build(polling): ship one pure-python wheel`
 - [ ] `ci: release a pure-python package whole`
@@ -41,5 +41,4 @@ pure-Python wheel, if Python holds.
 
 ## Next step
 
-Settle the two defaults in
-`docs/polling.md`.
+Write the two prototype schedulers and the benchmark that times them.

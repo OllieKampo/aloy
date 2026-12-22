@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-22 · A polling snapshot's `oldest_age` and `skew` raise `EmptyReadingError` while any of its readings is empty. On a read, `timeout` may be left out of `get`, `refresh` and `snapshot`, which then wait for the fetch they need, and must be given to `wait_for` and `wait_until_ready`, where `None` means no limit.
+  Why: an age that skips the empty readings makes a snapshot look complete. A source's own `timeout` ends every fetch, so a wait for one is limited already, and a wait that nothing limits should be asked for, not forgotten.
+
 2026-12-22 · In polling, a `timeout` on a read is the longest the call waits, and the return type says what happens at the limit: a call that returns a reading returns the stored one, `wait_until_ready` returns `False`, and `wait_for` raises `TimeoutError`. A new subscriber is given the stored reading first, and a value that turns stale or expires is delivered as an update. Callbacks run on the poller, in order, and one that raises is logged and skipped. A source with no running poller answers from what it holds and raises nothing, a stopped poller starts again, and sources are added and removed while it runs. Blocking fetches run on the poller's own threads, one at most for each source, and asyncio is the one event loop supported.
   Why: the design left each of these unstated, and a caller would otherwise learn the answer from an outage.
 
