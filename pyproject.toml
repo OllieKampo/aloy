@@ -37,7 +37,7 @@ bench = [
 
 [tool.pytest.ini_options]
 # The benchmarks in packages/*/benches run only through `just bench`.
-testpaths = ["packages/*/tests", "packages/*/python"]
+testpaths = ["packages/*/tests", "packages/*/python", "tools/tests"]
 # importlib mode lets every package keep a tests/test_package.py of its own.
 addopts = ["--import-mode=importlib", "--doctest-modules", "--strict-markers"]
 xfail_strict = true
