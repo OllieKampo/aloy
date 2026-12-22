@@ -8,26 +8,27 @@ The agreed design of `aloy-polling`, with the reasoning behind it. It is the ref
 
 | Name | What it is |
 | --- | --- |
-| `Source` | A fetch function, `def` or `async def`, plus its policy: interval and jitter, timeout, retry and backoff, how long a value stays fresh, an optional idle timeout, an optional cooldown and expiry, and an optional name used in health reports. A source with no fetch function holds pushed values |
+| `Source` | A fetch function, `def` or `async def`, plus its policy: interval and jitter, timeout, the wait before a retry, how long a value stays fresh, an optional idle timeout, an optional cooldown and expiry, and an optional name used in health reports. A source with no fetch function holds pushed values |
 | `Reading` | An immutable result, fixed when it is handed out: the value, when it was obtained, its age, whether it is fresh, stale or empty, and the error from the latest fetch if that fetch failed |
 | `EmptyReadingError` | The `LookupError` raised by asking an empty reading for its value, its age or its time |
 | `Poller` | Runs many sources, each at its own rate, on threads or on an event loop. A context manager that starts and stops them cleanly |
 | `SourceHealth`, `Health` | The state of one source, and of every source a poller runs, as fixed records |
 | `FetchEvent` | What a poller's `on_fetch` hook receives for each finished fetch |
 | `derive` | A source computed from other sources, recomputed when any input updates |
-| `snapshot`, `Snapshot` | Several sources read together, with the age of the oldest and the spread between them. Each reading is looked up by its source |
+| `snapshot`, `Snapshot` | Several sources read together, with the age of the oldest and the spread between them. Each reading is looked up by its source. Given a `max_age`, `snapshot` fetches as `get` does |
 | `SourceGroup` | A base class whose methods declare the sources of one device or service. A poller runs any number of groups |
 | `polled`, `derived` | Decorators that turn a method of a group into a source or a derived source |
+| `pushed` | Declares a push-only source on a group, as a class attribute |
 | `Collector` | A window of a source's past readings, limited by count and by age |
 | `ManualClock` | A clock for tests, on which time moves only when the test advances it |
 
 The poller does the polling. A source describes what to fetch and holds its most recent reading, and does no work by itself. A running poller calls each source's fetch function on that source's schedule and stores the result in the source, which is where consumers read it. A source with no running poller is never refreshed.
 
-A source is read in several ways. `latest()` returns the stored reading and never blocks. `get(max_age=...)` returns a reading that is fresh enough, fetching one if needed, and its `timeout` bounds the wait. `subscribe(callback)` is for side effects such as logging, and returns a handle whose `close()` ends the subscription. `get_many(..., max_age=...)` does the same as `get` across several sources at once and returns a `Snapshot`. Each call that can wait has an async twin, such as `get_async`.
+A source is read in several ways. `latest()` returns the stored reading and never blocks. `get(max_age=...)` returns a reading that is fresh enough, fetching one if needed, and its `timeout` bounds the wait. `subscribe(callback)` is for side effects such as logging, and returns a handle whose `close()` ends the subscription. `snapshot(a, b)` reads the stored readings of several sources together and never waits, and `snapshot(a, b, max_age=...)` does the same as `get` across them at once. Each call that can wait has an async twin, such as `get_async` and `snapshot_async`.
 
-`updates()` is the async form of `subscribe`: an async iterator that yields each new reading. A slow consumer skips to the newest reading and never builds a backlog. It is also an async context manager, and a service uses it as one, so the subscription closes at a known point. An open subscription counts as demand for the idle timeout.
+`updates()` is the async form of `subscribe`: an async iterator that yields each new reading. Both start with the stored reading when the source has one, so a watcher never has to pair `latest()` with the stream and cannot miss a change between the two. A slow consumer skips to the newest reading and never builds a backlog. It is also an async context manager, and a service uses it as one, so the subscription closes at a known point. An open subscription counts as demand for the idle timeout.
 
-Three further calls cover common needs. `wait_for(predicate, timeout=...)` returns the first reading whose value satisfies the predicate, and raises `TimeoutError` if none arrives in time. `refresh()` fetches now and returns a reading whose fetch started after the call, which is what a caller needs after sending a command: a fetch already in flight started before the command, so it is not reused. A source with a [cooldown](#limits-on-fetching-and-on-old-values) makes `refresh()` wait its turn. `subscribe` and `updates` take `changed=True` to report only a reading whose value or error differs from the one before.
+Three further calls cover common needs. `wait_for(predicate, timeout=...)` returns the first reading whose value satisfies the predicate, and raises `TimeoutError` if none arrives in time. `refresh()` fetches now and returns a reading whose fetch started after the call, which is what a caller needs after sending a command: a fetch already in flight started before the command, so it is not reused. A source with a [cooldown](#limits-on-fetching-and-on-old-values) makes `refresh()` wait its turn. `subscribe` and `updates` take `changed=True` to report only a reading whose value, error or status differs from the one before.
 
 ```python
 from aloy.polling import Poller, Source, derive, snapshot
@@ -67,7 +68,33 @@ level = battery.latest().value              # raises EmptyReadingError while emp
 - **`at` is for records.** A history and a database row need the time a value was obtained, which an age cannot give once the reading is stored. `at` is read from the wall clock. Age and freshness are still measured on the monotonic clock.
 - **An empty reading holds no value.** It has a status and the error from the latest fetch, and nothing else. Asking it for `value`, `age` or `at` raises `EmptyReadingError`, a `LookupError` whose message says to check `status` first, or to wait until the source is ready. `value_or(default)` serves a caller that has a fallback.
 - **Empty is not `None`.** A fetch may return `None` as its value, so `None` cannot also mean that there is no value. The type of `value` stays `T`, so a checker asks for no narrowing. A forgotten check fails loudly at the line that forgot it, where a `None` would be served to a client as `null`.
+- **Status is a plain string.** `status` is typed as a `Literal` of its three values, and a health `state` as one of its five. A checker can catch a misspelt value, the string goes into JSON or a protobuf field as it is, and there is no enum to import.
 - **A reading is a plain value.** It holds no clock and no link to its source, so it pickles and copies whenever its value and its error do, as a tuple does. Two readings are equal when their members are, and their errors are compared by type and arguments, so a reading that has been pickled and loaded equals the one it came from.
+
+## The schedule
+
+A source's settings are in seconds, except `jitter`, which is a fraction of the interval.
+
+| Setting | Default | What it sets |
+| --- | --- | --- |
+| `interval` | No default | How often the source is polled |
+| `jitter` | None | The most a poll is delayed at random, as a fraction of the interval |
+| `timeout` | The interval | How long one fetch may take |
+| `retry_after` | 1 s | The wait before the first retry of a failed fetch |
+| `fresh_for` | Twice the interval | How long a reading stays fresh |
+| `idle_timeout` | None | How long after the last read polling stops |
+| `cooldown` | None | The least time between two fetches |
+| `expires_after` | None | How old a value may grow before it is dropped |
+
+- **Polls keep a fixed rate.** Each poll is due one interval after the last was due, not after it finished. A slow fetch pushes nothing back, so the rate does not drift.
+- **A poll that would overlap is skipped.** If a poll falls due while the source's fetch is still running, that poll does not happen, and the next is due on schedule. Fetches never queue behind a slow upstream.
+- **A fetch on demand restarts the count.** A fetch started by `get`, by `refresh()` or by a wake-up counts as a poll, and the next is due one interval after it started. A refresh is then not followed a moment later by a poll that learns nothing.
+- **Jitter is a fraction of the interval.** `jitter=0.1` delays each poll by a random amount of up to 10% of the interval, counted from when the poll was due. It spreads sources apart without changing their rate. There is none by default, since a control loop wants its samples evenly spaced.
+- **A failed fetch is retried before the next poll.** The source tries again `retry_after` seconds after a failure, 1 s by default, and doubles the wait after each further failure: 1 s, 2 s, 4 s. Once the wait reaches the interval, the normal schedule takes over. A source polled every second or faster therefore keeps its schedule, and one polled every five minutes does not wait five minutes to recover.
+- **A failing source never polls slower than its interval.** An upstream in trouble sees the usual load and a few early retries, no more. Slowing down further while it fails belongs with rates that adapt, which are a candidate for later.
+- **Every fetch has a timeout.** `timeout` defaults to the interval, so a fetch that hangs is recorded as a failure by the time the next poll is due, and cannot stall its source for good. A fetch that needs longer than the interval says so with its own `timeout`.
+- **A reading is fresh for two intervals.** `fresh_for` defaults to twice the interval, so a reading turns stale once a poll has been missed. A push-only source has no interval, so its readings never turn stale unless it sets `fresh_for`.
+- **Age counts from arrival.** A reading's `at` and `age` are measured from when its value arrived: when its fetch finished, or when it was pushed. Which of two readings is newer is still decided by when their fetches started.
 
 ## Sources declared on a class
 
@@ -170,7 +197,15 @@ with Poller(temperature):
 - **Silence shows as staleness.** A pushed reading goes stale when nothing arrives within the source's freshness window, which detects a device that has stopped reporting.
 - **A push is an ordinary reading.** It wakes waiters, reaches subscribers and recomputes derived sources as a fetched reading does.
 - **Polled sources take pushes too.** An upstream that both pushes and answers requests uses one source, and a pushed value counts as newer than a fetch that started before it.
-- **The group form is not yet settled.** How a push-only source is declared on a `SourceGroup` is an open detail.
+- **A group declares one with `pushed`.** `pushed(...)` as a class attribute gives each instance a push-only source, named from the group and the attribute as a polled source is. The annotation gives its value type, since there is no method to take it from.
+
+```python
+class Greenhouse(SourceGroup):
+    temperature: Source[float] = pushed(fresh_for=5.0)
+
+    def on_message(self, client, userdata, message):          # an MQTT client's callback
+        self.temperature.push(float(message.payload))
+```
 
 ### Starting from a saved value
 
@@ -217,26 +252,39 @@ with Poller(robot, clock=clock):
     clock.advance(10.0)                           # runs every poll due in those 10 s, in order
     assert robot.battery.latest().age == 0.0      # fetched at t = 10
     robot.pose.push(Pose(1.0, 2.0, 0.0))          # set a reading directly
+
+async with Poller(robot, clock=clock):
+    await clock.advance_async(10.0)               # the same, on an event loop
 ```
 
 - **`advance` returns when the polls have finished.** The next line can assert on the result.
+- **On an event loop, `advance_async` is awaited.** The polls it runs need the loop, so the blocking `advance` called inside a running loop raises an error that points to `advance_async`, as `get` does to `get_async`.
 - **`push` sets a reading directly.** A test of a consumer needs no fake upstream.
 - **The package's own scheduling tests run on it.** That keeps them fast and repeatable.
 
 ## What it guarantees
 
 - **Freshness travels with the value.** Ages come from the monotonic clock, so a wall-clock change cannot make data look newer. A derived reading is as old as its oldest input, stale when any input is, and carries an error when any input does.
-- **A failure is a reading, not a crash.** A timeout or exception is never raised in a background thread. The status describes the value, so the reading keeps the last good value with its true age, and carries the exception as `reading.error` until a fetch succeeds. The source retries with backoff. The last good value is kept without limit unless the source sets an [expiry](#limits-on-fetching-and-on-old-values).
+- **A failure is a reading, not a crash.** A timeout or exception is never raised in a background thread. The status describes the value, so the reading keeps the last good value with its true age, and carries the exception as `reading.error` until a fetch succeeds. The source retries, as [the schedule](#the-schedule) describes. The last good value is kept without limit unless the source sets an [expiry](#limits-on-fetching-and-on-old-values).
 - **One fetch in flight per source.** A scheduled poll and any number of `get` callers share one request, and a slow fetch never overlaps its next.
 - **A caller that stops waiting cancels nothing.** The poller owns the shared fetch. A caller whose timeout passes, whose task is cancelled or whose client disconnects stops waiting, and the fetch runs on for everyone else and stores its result. Only the source's own `timeout`, or stopping the poller, ends a fetch early.
 - **A subscription closes with its handle.** `subscribe` and `updates` each return a handle. Closing it, or leaving its `with` or `async with` block, ends the subscription and its demand on the source at that point. A bare `async for` over `updates()` still works, and its subscription closes when the iterator is dropped.
 - **Stopping the poller releases everyone.** Each open `updates()` iterator ends, so its loop exits normally, and each call waiting in `get` or `refresh` returns the stored reading as it stands.
+- **A change of status is an update.** A stored value that turns stale, or expires, is delivered to subscribers as a reading with its new status, though nothing was fetched. That is how a watcher sees a device go quiet.
+- **Callbacks run on the poller, in order.** A `subscribe` callback, a `derive` function and the `on_fetch` hook run on the poller's own thread, or on its event loop, one at a time and in the order the readings arrived. Each must return quickly, because the next waits for it. A callback or hook that raises is logged on `aloy.polling` and skipped, and the poller carries on. A `derive` function that raises gives a derived reading with that exception as its error, as a failed fetch does.
+- **One rule for every `timeout`.** On a read, `timeout` is the longest the call waits, in seconds, and the return type says what happens at the limit. A call that returns a reading returns the stored one, since a reading always says how good it is. `wait_until_ready` returns `False`. `wait_for` promises a reading that satisfies its predicate, so it raises `TimeoutError`. A source's own `timeout` is a different setting: the longest one fetch may take.
 - **Newer never loses to older.** Readings are ordered by when their fetch started, so a late result cannot replace a fresher one.
 - **One poller per source.** Any number of consumers read a source, but only one poller drives it. Attaching it to a second is an error that says what to do instead.
-- **Threads and asyncio alike.** `with` runs on threads and `async with` on the running event loop. A blocking fetch in an asyncio program runs on a worker thread, and an async fetch in a threaded program runs on a private loop. An async fetch must be written as an async def: a plain function that returns an awaitable, such as a lambda around a gRPC stub call, raises an error that says to wrap it. Calling the blocking `get()` inside a running loop raises an error that points to `get_async()`.
-- **Timeouts are stated honestly.** An async fetch is cancelled. A thread cannot be killed, so a blocking fetch that times out is recorded as an error and its late result is ignored.
+- **Threads and asyncio alike.** `with` runs on threads and `async with` on the running event loop. A blocking fetch in an asyncio program runs on a thread of the poller's own pool, not of the pool asyncio shares with the application, and an async fetch in a threaded program runs on a private loop. asyncio is the one event loop supported, and uvloop counts, since it is an asyncio loop. An async fetch must be written as an async def: a plain function that returns an awaitable, such as a lambda around a gRPC stub call, raises an error that says to wrap it. Calling the blocking `get()` inside a running loop raises an error that points to `get_async()`.
+- **Timeouts are stated honestly.** An async fetch is cancelled. A thread cannot be killed, so a blocking fetch that times out is recorded as an error and its late result is ignored. It keeps its thread until it returns, and its source starts no other fetch until then, so a dead upstream costs one thread for each source and not one for each poll.
 - **Values are shared, not copied.** Every reader of a source receives the same value object, so a value is treated as read-only. A consumer that needs to change one copies it first.
 - **Logs record transitions, not polls.** One standard logger, `aloy.polling`, records a source starting to fail, recovering or being dropped. A successful poll logs nothing.
+
+## Starting, stopping and changing a poller
+
+- **A source with no running poller still answers.** `latest()` returns what the source holds. `get` and `refresh` return the stored reading at once, since no fetch can come, and nothing raises. Asking an empty reading for its value then raises `EmptyReadingError` with a message that says no poller is running the source, which is the usual mistake.
+- **A stopped poller starts again.** `with poller:` can be entered again after it has exited, on threads or on whichever event loop is running by then. Its sources keep their readings in between, and the readings go on ageing. A test that starts an application several times needs this.
+- **Sources come and go while it runs.** `poller.add(robot)` starts polling a source or a group at once, and `poller.remove(robot)` stops it. A group's `open` and `close` run as they do when the poller starts and stops. A fleet whose devices connect and disconnect needs one poller, not one for each change.
 
 ## Behind a low-latency service
 
@@ -353,7 +401,7 @@ report = Source(fetch_report, interval=5.0, idle_timeout=10.0)
 | 22 s | Nothing has read it for 10 s | Polling stops. The last reading stays stored and ages |
 | 60 s | A client reads it | It wakes and fetches at once |
 
-- **Any read counts as access.** `latest`, `get`, `snapshot` and `get_many` each reset the countdown, and reading a derived source counts for its inputs. `health()` does not count, so monitoring cannot keep a source awake.
+- **Any read counts as access.** `latest`, `get` and `snapshot` each reset the countdown, and reading a derived source counts for its inputs. `health()` does not count, so monitoring cannot keep a source awake.
 - **A subscription is standing demand.** A source with an open subscription stays awake until the subscription is closed.
 - **A read wakes a sleeping source.** `latest()` returns the stored reading with its true age and starts a fetch without blocking. `get(max_age=..., timeout=...)` waits for that fetch, up to its timeout.
 - **A source starts awake.** Starting the poller counts as an access, so `wait_until_ready` works and the first client has data.
@@ -606,11 +654,12 @@ asyncio.run(main())
 
 ## Patterns the package documentation shows
 
-Three common needs are met by the existing API, and the package documentation gives each a worked example.
+Four common needs are met by the existing API, and the package documentation gives each a worked example.
 
 - **One fetch, many values.** A device's state message often holds several values, such as battery, pose and faults. It is polled as one source and its parts are exposed with `@derived`, so there is one upstream call and each part carries the right age.
 - **An auth token.** A token that expires is itself a polled source. Other fetches in the group read it through `self.token.latest().value`.
 - **Storing readings.** A `Collector` is drained in batches into a database. Recipes cover SQLite, PostgreSQL and a time-series store.
+- **A job on a timer.** A function to run every so often, such as one that clears expired sessions, is a source whose value nobody reads: `Source(clear_sessions, interval=30.0)`. The poller starts and stops it with everything else, its health says whether the last run worked and how long it took, and `refresh()` runs it now. Each process that runs a poller runs the job, so a server with four worker processes runs it four times.
 
 ## What it does not cover
 
@@ -619,6 +668,7 @@ Three common needs are met by the existing API, and the package documentation gi
 
 ## Candidates for later
 
+- **A name for a periodic job.** A call such as `every(30.0, clear_sessions)` would say what a job on a timer is more plainly than a source does. It is added only if the recipe for a job as a source reads badly.
 - **Rates that adapt.** A source that polls faster or slower as conditions change. It is hard to define well, and it would only be added in a form whose behaviour is fully visible: the current rate and the reason for it would have to be readable at any time.
 - **Conditional fetches.** A fetch that can answer "unchanged", such as an HTTP request that returns 304, and so renews a reading's age without sending the value again.
 - **Long-term schedules.** Schedules tied to the wall clock, such as every day at 09:00. They would be a separate tool, and would have to offer something that job schedulers such as APScheduler do not.
