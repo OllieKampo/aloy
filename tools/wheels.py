@@ -40,9 +40,15 @@ MATURIN = ["uvx", "--from", f"maturin{'[zig]' if LINUX else ''}>=1.14,<2", "matu
 # PyPI takes a Linux wheel only with a manylinux tag, and a wheel linked on
 # a new glibc would not load on an older one.
 MANYLINUX = ["--zig", "--compatibility", "manylinux_2_28"] if LINUX else []
-BUILD_WITH = ["3.12", "3.14t", "3.15"]
-# The tags of the wheels those builds give, as in the table above.
-WHEEL_KINDS = ["cp312-abi3", "cp314-cp314t", "cp315-abi3.abi3t"]
+# The interpreter each wheel kind is built with and the tags its file name
+# carries, as in the table above. A release must hold each kind for each
+# platform: tools/release.py checks the names.
+WHEEL_KINDS = {
+    "3.12": "cp312-abi3",
+    "3.14t": "cp314-cp314t",
+    "3.15": "cp315-abi3.abi3t",
+}
+BUILD_WITH = list(WHEEL_KINDS)
 TEST_ON = ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
 
 SMOKE = """

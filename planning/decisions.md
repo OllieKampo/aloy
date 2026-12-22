@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-22 · A package is released only whole: each of its three wheel kinds for each of the five platforms, or nothing. The release run checks the built files by name and stops before the approval if any is missing, and the bundle is held to the same for the packages it installs. A platform is added or dropped in the workflow's matrix and in `tools/release.py` together.
+  Why: GitHub dropped the macOS arm64 wheel job of the first release run for want of a runner, and the run still asked for approval. PyPI would have taken the version without that platform, and no registry takes a version back.
+
 2026-12-21 · Releases publish from CI. A merge to `main` publishes, by trusted publishing, each package or bundle whose changelog has a dated section for its version and each publishable crate, when that version is not tagged yet. One approval of the `release` environment gates it, and CI tags each release and writes its GitHub release. This replaces publishing crates by hand, except a crate's first version, which crates.io takes only that way.
   Why: a release by hand took a token, a publish, a tag and a GitHub release for each crate, and no registry takes a version back, so the approval guards against a stray version bump.
 

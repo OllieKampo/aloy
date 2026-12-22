@@ -20,7 +20,6 @@ on:
       - tools/release.py
       - tools/wheels.py
       - bundle/**
-      - packages/*/CHANGELOG.md
       - packages/*/Cargo.toml
       - packages/*/core/Cargo.toml
       - crates/*/Cargo.toml
@@ -72,9 +71,14 @@ jobs:
     if: needs.plan.outputs.build-areas != ''
     runs-on: ${{ matrix.os }}
     strategy:
+      # One platform's failure leaves the others to finish, so that only
+      # the failed job is run again.
+      fail-fast: false
       matrix:
         # Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64.
         # GitHub retires its last Intel Mac runner in autumn 2027.
+        # PLATFORMS in tools/release.py lists the same runners, and a
+        # release is refused unless each one's wheels are there.
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
     steps:
       - uses: actions/checkout@v6
@@ -161,7 +165,7 @@ jobs:
           pattern: wheels-*
           path: target/wheels
           merge-multiple: true
-      # Staging refuses a package that lacks a wheel for any platform, so this
+      # Staging refuses a release that lacks a wheel for any platform, so this
       # holds whatever the results above say.
       - name: Check that every wheel is there
         if: needs.plan.outputs.build-areas != ''

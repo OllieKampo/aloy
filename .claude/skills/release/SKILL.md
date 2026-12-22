@@ -50,9 +50,9 @@ description: Release a version of one package once its milestone's goals are set
    `chore(<area>): release <version>`. Its description lists what
    `just release-plan` prints, which must be exactly the releases meant.
 
-8. **Publish.** The merge starts the release workflow, which builds and
-   tests every wheel, waits for the developer to approve the `release`
-   environment, then publishes each due version, tags it and writes its
-   GitHub release. If a step fails, fix the cause and rerun the failed
-   job: what was published is skipped. Never tag or publish by hand
-   unless the developer asks.
+8. **Publish.** The merge starts the release workflow. It builds and
+   tests every wheel, stops unless every platform's are there, waits
+   for the developer to approve the `release` environment, publishes
+   each due version, tags it and writes its GitHub release. If a job
+   fails or gets no runner, rerun the failed jobs: what was published
+   is skipped. Never tag or publish by hand unless the developer asks.

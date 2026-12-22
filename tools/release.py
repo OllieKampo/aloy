@@ -10,7 +10,7 @@ when `rust-<crate>-v<version>` is not tagged yet. The release workflow,
 
     plan            say what is due
     stage           copy the files PyPI takes into dist/packages and dist/bundle,
-                    refusing a package that lacks a wheel for any platform
+                    refusing a release that lacks a wheel for any platform
     publish-crates  publish each due crate not on crates.io yet, cores first
     github          tag each release and write its GitHub release
 
@@ -37,16 +37,17 @@ from typing import Any
 
 from wheels import BUNDLE, ROOT, WHEEL_KINDS, bundle_areas
 
-# The platforms a package is released for, as the system and the machine in
-# a wheel's tag: the matrix of the release workflow's wheels job. Staging
-# refuses a package that lacks a wheel for any of them.
-PLATFORMS = [
-    ("manylinux", "x86_64"),
-    ("manylinux", "aarch64"),
-    ("macosx", "arm64"),
-    ("macosx", "x86_64"),
-    ("win", "amd64"),
-]
+# The platforms a package is released for: each runner in the matrix of the
+# release workflow's wheels job, with the system and the machine in the tags
+# of the wheels it builds. Staging refuses a package that lacks a wheel for
+# any of them, and tools/tests checks this list against the matrix.
+PLATFORMS = {
+    "ubuntu-latest": ("manylinux", "x86_64"),
+    "ubuntu-24.04-arm": ("manylinux", "aarch64"),
+    "macos-latest": ("macosx", "arm64"),
+    "macos-15-intel": ("macosx", "x86_64"),
+    "windows-latest": ("win", "amd64"),
+}
 
 
 @dataclass(frozen=True)
@@ -237,49 +238,78 @@ def command_plan(arguments: argparse.Namespace) -> None:
             summary.write("\n".join(parts) + "\n")
 
 
+def file_stem(release: Release) -> str:
+    # Wheel and sdist names normalise the project name's hyphens.
+    return f"{release.name.replace('-', '_')}-{release.version}"
+
+
 def missing_wheels(wheels: list[Path]) -> list[str]:
-    """Name each wheel kind and platform that a package's wheels lack."""
+    """Name each wheel kind that a package's wheels lack, and its runner."""
     found = set()
     for wheel in wheels:
         # aloy_structures-0.1.0-cp312-abi3-manylinux_2_28_x86_64.whl
-        python, abi, platform = wheel.stem.split("-")[2:]
-        for system, machine in PLATFORMS:
+        *_, python, abi, platform = wheel.stem.split("-")
+        for runner, (system, machine) in PLATFORMS.items():
             if platform.startswith(system) and platform.endswith(f"_{machine}"):
-                found.add((f"{python}-{abi}", system, machine))
+                found.add((f"{python}-{abi}", runner))
     return [
-        f"{kind} for {system} {machine}"
-        for system, machine in PLATFORMS
-        for kind in WHEEL_KINDS
-        if (kind, system, machine) not in found
+        f"{kind} from {runner}"
+        for runner in PLATFORMS
+        for kind in WHEEL_KINDS.values()
+        if (kind, runner) not in found
     ]
 
 
+def check_whole(dist: Path, package: Release, why: str = "") -> None:
+    """Refuse a package that lacks a wheel of any kind for any platform.
+
+    A runner that never came leaves its platform out without failing
+    anything else, and PyPI would take the release without it.
+    """
+    stem = file_stem(package)
+    missing = missing_wheels(sorted(dist.glob(f"{stem}-*.whl")))
+    if missing:
+        count = "1 wheel" if len(missing) == 1 else f"{len(missing)} wheels"
+        sys.exit(
+            f"{why}{stem} lacks {count}: {', '.join(missing)}; "
+            "re-run the wheel jobs that did not finish"
+        )
+
+
 def command_stage(arguments: argparse.Namespace) -> None:
-    staged = {"packages": False, "bundle": False}
+    packages = {r.area: r for r in candidates() if r.kind == "package"}
+    files = []
+    # Everything is checked before anything is copied.
     for release in plan(arguments.dry_run):
         if release.kind == "crate":
             continue
-        # Wheel and sdist names normalise the project name's hyphens.
-        stem = f"{release.name.replace('-', '_')}-{release.version}"
+        stem = file_stem(release)
         wheels = sorted(arguments.dist.glob(f"{stem}-*.whl"))
         sdist = arguments.dist / f"{stem}.tar.gz"
         if not wheels or not sdist.is_file():
             sys.exit(f"{arguments.dist} lacks the wheels or the sdist of {stem}")
-        # A runner that never came leaves its platform out without failing
-        # anything else, and PyPI would take the release without it.
-        missing = missing_wheels(wheels) if release.kind == "package" else []
-        if missing:
-            sys.exit(
-                f"{stem} lacks {len(missing)} wheels: {', '.join(missing)}; "
-                "re-run the wheel jobs that did not finish"
-            )
+        if release.kind == "package":
+            check_whole(arguments.dist, release)
+        else:
+            # The bundle's one wheel is built once. The wheel jobs test it
+            # with the packages it installs, so a platform that lacks their
+            # wheels is one the bundle was not tested on.
+            for area in bundle_areas():
+                if area not in packages:
+                    sys.exit(f"the bundle installs aloy-{area}, not a package here")
+                why = f"{stem} was not tested on every platform: "
+                check_whole(arguments.dist, packages[area], why)
+        files.append((release, [*wheels, sdist]))
+
+    staged = {"packages": False, "bundle": False}
+    for release, paths in files:
         kind = "bundle" if release.kind == "bundle" else "packages"
         folder = arguments.out / kind
         folder.mkdir(parents=True, exist_ok=True)
-        for path in [*wheels, sdist]:
+        for path in paths:
             shutil.copy2(path, folder)
         staged[kind] = True
-        print(f"staged {release.name} {release.version}, wheels: {len(wheels)}")
+        print(f"staged {release.name} {release.version}, wheels: {len(paths) - 1}")
     # A rerun stages only what was not released, so the uploads go by this.
     write_outputs(arguments.github_output, staged)
 
