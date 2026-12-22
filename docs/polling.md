@@ -8,9 +8,12 @@ The agreed design of `aloy-polling`, with the reasoning behind it. It is the ref
 
 | Name | What it is |
 | --- | --- |
-| `Source` | A fetch function, `def` or `async def`, plus its policy: interval and jitter, timeout, retry and backoff, how long a value stays fresh, an optional idle timeout, and an optional name used in health reports. A source with no fetch function holds pushed values |
-| `Reading` | An immutable result: the value, when it was obtained, its age, whether it is fresh, stale or empty, and the error from the latest fetch if that fetch failed |
+| `Source` | A fetch function, `def` or `async def`, plus its policy: interval and jitter, timeout, retry and backoff, how long a value stays fresh, an optional idle timeout, an optional cooldown and expiry, and an optional name used in health reports. A source with no fetch function holds pushed values |
+| `Reading` | An immutable result, fixed when it is handed out: the value, when it was obtained, its age, whether it is fresh, stale or empty, and the error from the latest fetch if that fetch failed |
+| `EmptyReadingError` | The `LookupError` raised by asking an empty reading for its value, its age or its time |
 | `Poller` | Runs many sources, each at its own rate, on threads or on an event loop. A context manager that starts and stops them cleanly |
+| `SourceHealth`, `Health` | The state of one source, and of every source a poller runs, as fixed records |
+| `FetchEvent` | What a poller's `on_fetch` hook receives for each finished fetch |
 | `derive` | A source computed from other sources, recomputed when any input updates |
 | `snapshot`, `Snapshot` | Several sources read together, with the age of the oldest and the spread between them. Each reading is looked up by its source |
 | `SourceGroup` | A base class whose methods declare the sources of one device or service. A poller runs any number of groups |
@@ -20,11 +23,11 @@ The agreed design of `aloy-polling`, with the reasoning behind it. It is the ref
 
 The poller does the polling. A source describes what to fetch and holds its most recent reading, and does no work by itself. A running poller calls each source's fetch function on that source's schedule and stores the result in the source, which is where consumers read it. A source with no running poller is never refreshed.
 
-A source is read in several ways. `latest()` returns the stored reading and never blocks. `get(max_age=...)` returns a reading that is fresh enough, fetching one if needed, and its `timeout` bounds the wait. `subscribe(callback)` is for side effects such as logging. `get_many(..., max_age=...)` does the same as `get` across several sources at once and returns a `Snapshot`. Each call that can wait has an async twin, such as `get_async`.
+A source is read in several ways. `latest()` returns the stored reading and never blocks. `get(max_age=...)` returns a reading that is fresh enough, fetching one if needed, and its `timeout` bounds the wait. `subscribe(callback)` is for side effects such as logging, and returns a handle whose `close()` ends the subscription. `get_many(..., max_age=...)` does the same as `get` across several sources at once and returns a `Snapshot`. Each call that can wait has an async twin, such as `get_async`.
 
-`updates()` is the async form of `subscribe`: an async iterator that yields each new reading. A slow consumer skips to the newest reading and never builds a backlog. The subscription ends when the loop exits, and an open iterator counts as demand for the idle timeout.
+`updates()` is the async form of `subscribe`: an async iterator that yields each new reading. A slow consumer skips to the newest reading and never builds a backlog. It is also an async context manager, and a service uses it as one, so the subscription closes at a known point. An open subscription counts as demand for the idle timeout.
 
-Three further calls cover common needs. `wait_for(predicate, timeout=...)` returns the first reading whose value satisfies the predicate, and raises `TimeoutError` if none arrives in time. `refresh()` fetches now and returns a reading whose fetch started after the call, which is what a caller needs after sending a command: a fetch already in flight started before the command, so it is not reused. `subscribe` and `updates` take `changed=True` to report only a reading whose value or error differs from the one before.
+Three further calls cover common needs. `wait_for(predicate, timeout=...)` returns the first reading whose value satisfies the predicate, and raises `TimeoutError` if none arrives in time. `refresh()` fetches now and returns a reading whose fetch started after the call, which is what a caller needs after sending a command: a fetch already in flight started before the command, so it is not reused. A source with a [cooldown](#limits-on-fetching-and-on-old-values) makes `refresh()` wait its turn. `subscribe` and `updates` take `changed=True` to report only a reading whose value or error differs from the one before.
 
 ```python
 from aloy.polling import Poller, Source, derive, snapshot
@@ -39,6 +42,32 @@ with Poller(battery, pose) as poller:
     reading = pose.get(max_age=0.1, timeout=0.02)   # may fetch; waits 20 ms at most
     snap = snapshot(pose, battery)                  # snap[pose], snap.oldest_age, snap.skew
 ```
+
+## What a reading holds
+
+| Member | What it is |
+| --- | --- |
+| `value` | The value from the latest fetch that succeeded, or the latest push |
+| `at` | When that value was obtained, as a UTC `datetime` |
+| `age` | Seconds since then, as they stood when the reading was handed out |
+| `status` | `"fresh"`, `"stale"` or `"empty"`, as it stood at the same moment |
+| `error` | The exception from the latest fetch if it failed, otherwise `None` |
+| `value_or(default)` | The value, or `default` when the reading is empty |
+
+```python
+reading = battery.latest()
+if reading.status != "empty":               # empty: nothing fetched yet, or the value expired
+    store(reading.at, reading.value)        # the time to store beside the value
+
+level = battery.latest().value_or(0.0)      # for a caller with a fallback
+level = battery.latest().value              # raises EmptyReadingError while empty
+```
+
+- **A reading is a photograph.** Its age and status are fixed when it is handed out, so two looks at one reading never disagree. Each call to `latest()` returns a new reading with the age at that moment. A reading that is kept says how things stood when it was taken, and the source is read again to learn how they stand now.
+- **`at` is for records.** A history and a database row need the time a value was obtained, which an age cannot give once the reading is stored. `at` is read from the wall clock. Age and freshness are still measured on the monotonic clock.
+- **An empty reading holds no value.** It has a status and the error from the latest fetch, and nothing else. Asking it for `value`, `age` or `at` raises `EmptyReadingError`, a `LookupError` whose message says to check `status` first, or to wait until the source is ready. `value_or(default)` serves a caller that has a fallback.
+- **Empty is not `None`.** A fetch may return `None` as its value, so `None` cannot also mean that there is no value. The type of `value` stays `T`, so a checker asks for no narrowing. A forgotten check fails loudly at the line that forgot it, where a `None` would be served to a client as `null`.
+- **A reading is a plain value.** It holds no clock and no link to its source, so it pickles and copies whenever its value and its error do, as a tuple does. Two readings are equal when their members are, and their errors are compared by type and arguments, so a reading that has been pickled and loaded equals the one it came from.
 
 ## Sources declared on a class
 
@@ -143,6 +172,26 @@ with Poller(temperature):
 - **Polled sources take pushes too.** An upstream that both pushes and answers requests uses one source, and a pushed value counts as newer than a fetch that started before it.
 - **The group form is not yet settled.** How a push-only source is declared on a `SourceGroup` is an open detail.
 
+### Starting from a saved value
+
+A service that restarts while its upstream is down has nothing to serve. Pushing the last known good value before the poller starts seeds the source. It needs no call of its own.
+
+```python
+flags = Source(fetch_flags, name="flags", interval=30.0)
+
+saved = load_saved_flags()                      # None on a first run
+if saved is not None:
+    flags.push(saved.value, at=saved.at)        # as old as the file says
+
+with Poller(flags) as poller:
+    poller.wait_until_ready(timeout=5.0)        # True at once when seeded
+```
+
+- **`push` works before the poller starts.** The source holds the value from that moment, so it is ready as soon as the poller runs.
+- **`at` says when the value was obtained.** The reading's age is counted from that time, so a value saved an hour ago reads as an hour old, and as stale if that is past its freshness window. Without `at`, a pushed value is new.
+- **The first fetch replaces it.** A source starts awake and fetches at once. A seed never replaces a newer reading, since newer never loses to older.
+- **Saving is a few lines.** A subscriber writes each good reading's value and `at` to a file. The package ships no storage.
+
 ## Collecting a history
 
 `Collector` keeps a window of a source's readings, limited by count, by age or by both. It is built on `subscribe`, so it adds nothing to the scheduler and costs nothing when unused.
@@ -156,7 +205,7 @@ with Collector(robot.battery, max_len=1000, max_age=600.0) as history:
 
 - **A collector is standing demand.** Its source stays awake until the collector is closed.
 - **`changed=True` records changes only.** It is the same option that `updates` takes.
-- **`drain` is the route to storage.** Writing to a database is a short loop: drain a batch, insert it. The package ships no database adapters, since each would be a dependency to track and the set would never be complete.
+- **`drain` is the route to storage.** Writing to a database is a short loop: drain a batch, insert it. Each reading carries `at`, the time for its row. The package ships no database adapters, since each would be a dependency to track and the set would never be complete.
 
 ## Testing without waiting
 
@@ -177,8 +226,11 @@ with Poller(robot, clock=clock):
 ## What it guarantees
 
 - **Freshness travels with the value.** Ages come from the monotonic clock, so a wall-clock change cannot make data look newer. A derived reading is as old as its oldest input, stale when any input is, and carries an error when any input does.
-- **A failure is a reading, not a crash.** A timeout or exception is never raised in a background thread. The status describes the value, so the reading keeps the last good value with its true age, and carries the exception as `reading.error` until a fetch succeeds. The source retries with backoff.
+- **A failure is a reading, not a crash.** A timeout or exception is never raised in a background thread. The status describes the value, so the reading keeps the last good value with its true age, and carries the exception as `reading.error` until a fetch succeeds. The source retries with backoff. The last good value is kept without limit unless the source sets an [expiry](#limits-on-fetching-and-on-old-values).
 - **One fetch in flight per source.** A scheduled poll and any number of `get` callers share one request, and a slow fetch never overlaps its next.
+- **A caller that stops waiting cancels nothing.** The poller owns the shared fetch. A caller whose timeout passes, whose task is cancelled or whose client disconnects stops waiting, and the fetch runs on for everyone else and stores its result. Only the source's own `timeout`, or stopping the poller, ends a fetch early.
+- **A subscription closes with its handle.** `subscribe` and `updates` each return a handle. Closing it, or leaving its `with` or `async with` block, ends the subscription and its demand on the source at that point. A bare `async for` over `updates()` still works, and its subscription closes when the iterator is dropped.
+- **Stopping the poller releases everyone.** Each open `updates()` iterator ends, so its loop exits normally, and each call waiting in `get` or `refresh` returns the stored reading as it stands.
 - **Newer never loses to older.** Readings are ordered by when their fetch started, so a late result cannot replace a fresher one.
 - **One poller per source.** Any number of consumers read a source, but only one poller drives it. Attaching it to a second is an error that says what to do instead.
 - **Threads and asyncio alike.** `with` runs on threads and `async with` on the running event loop. A blocking fetch in an asyncio program runs on a worker thread, and an async fetch in a threaded program runs on a private loop. An async fetch must be written as an async def: a plain function that returns an awaitable, such as a lambda around a gRPC stub call, raises an error that says to wrap it. Calling the blocking `get()` inside a running loop raises an error that points to `get_async()`.
@@ -188,14 +240,102 @@ with Poller(robot, clock=clock):
 
 ## Behind a low-latency service
 
-A service that answers many clients from polled data reads with `latest()`, so its response time never depends on an upstream. Polling runs off the request path, concurrent callers of `get` share one fetch, and an outage leaves handlers serving the last good value with its age. Four features exist for this case.
+A service that answers many clients from polled data reads with `latest()`, so its response time never depends on an upstream. Polling runs off the request path, concurrent callers of `get` share one fetch, and an outage leaves handlers serving the last good value with its age. Five features exist for this case.
 
 | Need | What the package provides |
 | --- | --- |
 | Cold start | A reading has the status empty until the first fetch finishes. `poller.wait_until_ready(timeout)` blocks until every source has a value or the timeout passes, and returns whether every source is ready. It serves startup and readiness probes |
 | Bounded waits | `get(max_age=..., timeout=...)` waits no longer than the timeout, then returns the stored reading as it stands, and the caller checks its age |
-| Health and metrics | Each source reports its update rate, last fetch duration and failure count. `poller.health()` summarises every source by name in one call |
+| Health and metrics | `source.health()` gives a source's named state, how long it has held it, its run of failures and its latest fetch duration. `poller.health()` holds every source's record by name and says whether all are ready. `Poller(on_fetch=...)` feeds a metrics library |
+| An upstream to protect | A source's `cooldown` spaces its fetches however many callers ask, and its `expires_after` stops a value being served once it is too old to trust |
 | Many sources, one upstream | Intervals take jitter so sources do not fire together, and a group's max_concurrent setting caps how many of its fetches run at once |
+
+## Limits on fetching and on old values
+
+Two settings bound what a source does when callers or outages push it. Both are off unless set.
+
+```python
+keys = Source(
+    fetch_key_set, name="keys", interval=300.0, timeout=5.0,
+    cooldown=30.0,              # no two fetches start within 30 s, whoever asks
+    expires_after=86400.0,      # a key set a day old is not served at all
+)
+
+
+async def signing_key(key_id: str) -> Key | None:
+    key = keys.latest().value_or({}).get(key_id)
+    if key is None:
+        # An unknown id may mean the keys have rotated, so look again.
+        # While the cooldown has longer to run than this timeout, the call
+        # returns at once, so a flood of made-up ids costs the upstream
+        # one fetch every 30 s.
+        reading = await keys.refresh_async(timeout=2.0)
+        key = reading.value_or({}).get(key_id)
+    return key
+```
+
+- **A cooldown spaces every fetch.** No fetch of the source starts within `cooldown` seconds of the last one starting, whether a poll, a `get`, a `refresh()` or a wake-up asks for it. Without one, a caller who can trigger `refresh()`, such as a client sending tokens signed by unknown keys, makes the service fetch from its upstream as fast as the upstream answers.
+- **A call inside the cooldown waits its turn.** `refresh()` and `get()` wait for the next fetch the cooldown allows, up to their own `timeout`, then return the stored reading as it stands. When the cooldown will outlast the timeout, the wait cannot succeed, so the call returns at once. The fetch still runs when the cooldown ends, and one fetch serves every caller that asked during it.
+- **There is no cooldown by default.** A `refresh()` after a command to a robot must fetch now, so the limit is set by the services that need it.
+- **An expiry stops a stale value being served for ever.** Once the stored value is older than `expires_after`, the source drops it and reads as empty again, with the error from its latest fetch. Without one, a revoked key or a withdrawn permission would be honoured for as long as the upstream stayed unreachable.
+- **Expired is empty, not a fourth status.** One check for `"empty"` covers a cold start and an expiry alike, and the dropped value is freed. A source whose value has expired is no longer ready, so `wait_until_ready` and `health().ready` report it.
+- **There is no expiry by default.** A robot's last known pose stays available, with its age, for as long as the program runs.
+- **The names avoid `max_age`.** `max_age` is the oldest reading one call will accept. `expires_after` is the oldest value the source will hold for anyone.
+
+## Health and metrics
+
+Every source reports a named state, and a poller reports them together. Reading health never counts as a read, so monitoring cannot keep a source awake.
+
+```python
+health = robot.battery.health()     # a SourceHealth, fixed when it is handed out
+health.state                        # "starting", "ok", "failing", "idle" or "stopped"
+health.since                        # when the source entered that state, as a UTC datetime
+health.consecutive_failures         # 0 while fetches succeed
+health.last_error                   # the latest fetch error, or None if none has failed
+health.last_duration                # how long the latest fetch took, in seconds
+
+overall = poller.health()           # a Health
+overall.ready                       # True when every source has a value
+overall.ok                          # True when no source is failing
+overall.sources["spot-3.battery"]   # each source's SourceHealth, by name
+overall.as_dict()                   # plain JSON types, for a health endpoint
+```
+
+| State | The source |
+| --- | --- |
+| `starting` | Is awake, and its first fetch has not finished |
+| `ok` | Succeeded at its latest fetch. A pushed value counts as a success |
+| `failing` | Failed at its latest fetch, and is retrying |
+| `idle` | Is asleep under its idle timeout |
+| `stopped` | Has no running poller |
+
+- **Health is a fixed record, as a reading is.** It is a snapshot of the moment it was asked for, and it pickles and compares.
+- **`ready` is for a readiness probe.** It asks whether every source has a value to serve. A source that is failing while it still holds a value stays ready, so one upstream outage does not take the service out of rotation. A source that is empty, at a cold start or after an expiry, is not ready.
+- **`ok` is for a dashboard or an alert.** It turns false on the first failed fetch of any source.
+- **There are no streak thresholds.** A caller who wants to ignore a single failure compares `consecutive_failures` with its own limit.
+- **`as_dict()` is safe to serialise.** It holds strings, numbers, booleans and `None`, with no `nan` or `inf`, and each error as its type and message.
+
+A poller's `on_fetch` hook is the route to metrics. It is called once for each fetch that finishes, whether it worked or not.
+
+```python
+def record(event: FetchEvent) -> None:
+    FETCH_SECONDS.labels(event.source.name).observe(event.duration)
+    if event.error is not None:
+        FETCH_FAILURES.labels(event.source.name).inc()
+
+
+poller = Poller(fleet, jobs, summary, on_fetch=record)
+```
+
+| Member | What it is |
+| --- | --- |
+| `source` | The source that was fetched |
+| `started` | When the fetch started, as a UTC `datetime` |
+| `duration` | How long it took, in seconds |
+| `error` | The exception if it failed, otherwise `None` |
+
+- **One hook serves any metrics library.** A Prometheus histogram and an OpenTelemetry span are each a few lines in a recipe, and the package depends on neither.
+- **There is no callback for transitions.** `subscribe(callback, changed=True)` already reports a source that starts to fail or recovers, and the `aloy.polling` logger records the same transitions.
 
 ## Polling only while the data is wanted
 
@@ -214,7 +354,7 @@ report = Source(fetch_report, interval=5.0, idle_timeout=10.0)
 | 60 s | A client reads it | It wakes and fetches at once |
 
 - **Any read counts as access.** `latest`, `get`, `snapshot` and `get_many` each reset the countdown, and reading a derived source counts for its inputs. `health()` does not count, so monitoring cannot keep a source awake.
-- **A subscription is standing demand.** A source with an active subscriber stays awake until the subscription is removed.
+- **A subscription is standing demand.** A source with an open subscription stays awake until the subscription is closed.
 - **A read wakes a sleeping source.** `latest()` returns the stored reading with its true age and starts a fetch without blocking. `get(max_age=..., timeout=...)` waits for that fetch, up to its timeout.
 - **A source starts awake.** Starting the poller counts as an access, so `wait_until_ready` works and the first client has data.
 - **The first read after a quiet period cannot be fresh.** The idle timeout should be longer than the usual gap between bursts of requests, and a source that must always be fresh takes no idle timeout.
@@ -280,6 +420,8 @@ app = FastAPI(lifespan=lifespan)
 
 
 def part(reading: Reading) -> dict:
+    if reading.status == "empty":            # not yet read: it has no value or age
+        return {"status": "empty"}
     return {"data": reading.value, "age": reading.age, "status": reading.status}
 
 
@@ -292,7 +434,6 @@ async def overview() -> dict:
         "fleet": part(snap[fleet]),
         "jobs": part(snap[jobs]),
         "summary": part(snap[summary]),
-        "oldest_age": snap.oldest_age,
     }
 
 
@@ -311,9 +452,9 @@ async def usage_summary(response: Response) -> dict:
 @app.get("/ready")
 async def ready(response: Response) -> dict:
     health = poller.health()                 # does not count as a read
-    if not health.ready:
+    if not health.ready:                     # some source has no value yet
         response.status_code = 503
-    return health.as_dict()
+    return health.as_dict()                  # each source's state, by name
 ```
 
 | Source | When it is fetched |
@@ -324,7 +465,8 @@ async def ready(response: Response) -> dict:
 
 - **No handler waits on an upstream.** `/overview` reads three stored values, and `/summary` waits 200 ms at most.
 - **A combined endpoint keeps its sources awake.** `/overview` reads all three, so a dashboard that refreshes it every 10 seconds means `jobs` and `summary` never sleep. An idle timeout only saves load on a source read less often than its timeout.
-- **The health object is not yet settled.** `health.ready` and `health.as_dict()` stand in for whatever shape it takes.
+- **A part that is not yet read says so.** The service starts serving before every source has a first reading, and an empty reading has no value or age to return, so `part` checks for it. `/summary` answers 503 instead.
+- **Readiness follows the data, not the upstreams.** `/ready` fails only while some source has nothing to serve. An upstream that goes down later leaves its source failing but ready, with its last good value.
 
 ## Example: a gRPC service over the same upstreams
 
@@ -428,10 +570,12 @@ class SiteService(site_pb2_grpc.SiteServicer):
         )
 
     async def WatchFleet(self, request, context):
-        # One message per new reading, until the client disconnects.
-        async for reading in self.up.fleet.updates():
-            if reading.status == "fresh":
-                yield reading.value
+        # One message per new reading. Leaving the block closes the
+        # subscription, however the call ends.
+        async with self.up.fleet.updates() as readings:
+            async for reading in readings:
+                if reading.status == "fresh":
+                    yield reading.value
 
 
 async def main() -> None:
@@ -453,7 +597,9 @@ asyncio.run(main())
 - **The group owns its connections.** `open` creates the three channels and their stubs on the event loop when polling starts, and `close` shuts the channels when it stops.
 - **Each fetch is a method.** A stub method is a callable object, not a coroutine function, so each source is an `async def` method that awaits one stub call and reaches its stub through `self`.
 - **A timeout cancels the call.** A source's `timeout` cancels its async fetch, which cancels the RPC the fetch is waiting on.
-- **A watcher keeps its source awake.** An open `updates()` iterator counts as demand, so `fleet` would stay awake for a connected client even if it had an idle timeout.
+- **A watcher keeps its source awake.** An open `updates()` subscription counts as demand, so `fleet` would stay awake for a connected client even if it had an idle timeout.
+- **A watcher that leaves is let go at once.** The `async with` closes the subscription when the handler exits, whether the client disconnects, the call is cancelled or its deadline passes, so a finished call cannot keep a source polling.
+- **Stopping the poller ends every watch.** Each open `updates()` iterator ends when the poller stops, so `WatchFleet` returns and its stream closes cleanly.
 - **Messages are shared between readers.** Protobuf messages are mutable. Building `Overview` and `UsageSummary` copies them, so no handler changes the stored value.
 - **A threaded server works the same way.** The classic `grpc.server` runs handlers on a thread pool. There the methods are plain `def`s around blocking stub calls, the poller is started with `with`, and handlers call `latest()` or `snapshot`.
 - **An upstream stream is the pushed case.** A fleet service with its own streaming call would feed a pushed source: a task reads the stream and calls push for each message.
@@ -483,5 +629,7 @@ Three common needs are met by the existing API, and the package documentation gi
 - **The problem recurs and is usually hand-rolled.** Integrating a robot, a sensor or a service tends to end in the same code: a thread, a loop, a lock and a timestamp, with failure handling added after the first outage.
 - **Existing libraries treat it as caching.** [advanced-caching](https://pypi.org/project/advanced-caching/), the closest, offers TTL, stale-while-revalidate and background refresh for function results, and hands back the bare value. For device data the age and the failure state are the point, so here they are part of every reading.
 - **Derived values replace shared structures.** A callback that updates a structure read elsewhere needs its own locking and loses track of how old its inputs are. `derive` gives the same result with neither problem.
-- **It is pure Python on purpose.** The work is waiting on I/O and calling Python functions, which Rust cannot speed up. The package keeps the standard shape, so a Rust scheduler can replace the Python one, with no change to the API, if a tick-jitter benchmark shows it keeps better time.
+- **It is pure Python on purpose.** The work is waiting on I/O and calling Python functions, which Rust cannot speed up. A tick-jitter benchmark is the first thing built, so the question of a Rust scheduler is closed before the first release. If Rust keeps better time, it replaces the Python scheduler with no change to the API.
+- **It ships as one wheel for every platform.** A package with no compiled code is built without maturin, as a single `py3-none-any` wheel. It installs wherever Python does, Alpine Linux included, and it claims no Rust that it does not have.
+- **The contract is settled before the build.** What a reading holds, what a waiting caller can and cannot do, and what health reports are the package's value, so each is decided here and tested, not left to the branch that builds it.
 - **A known set of sources is the main case.** A kind of device is a `SourceGroup` class, and a fleet is a dictionary of its instances. A keyed source covers a set that is not fixed, within a cap.
