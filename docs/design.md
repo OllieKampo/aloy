@@ -1,9 +1,8 @@
 # Design
 
-Aloy is a family of small, separately installable Python packages with Rust
-cores. Each does one job, proves its speed with a benchmark, and is
-documented so that an AI agent picks the right tool and uses it correctly
-first time.
+Aloy is a family of small, separately installable Python packages, with
+Rust where a benchmark earns it. Each does one job and is documented so
+that an AI agent picks the right tool and uses it correctly first time.
 
 ## What gets in
 
@@ -84,7 +83,11 @@ sixth package, is deferred.
 | Binding crate | `packages/<area>/src/` | Converts arguments, interns hashable objects to integer ids, maps Rust errors to Python exceptions. No algorithms |
 | Python layer | `packages/<area>/python/aloy/<area>/` | Public names, docstrings with examples, stubs for the compiled module, pure-Python conveniences |
 
-The same boundary rules apply in every package.
+A package whose items are all plain Python, as `aloy-polling`'s are, has
+the Python layer alone: no core crate, no binding crate and no compiled
+module.
+
+The same boundary rules apply in every package with a core.
 
 - **Intern at the edge.** Hashable Python objects become integer ids as
   they enter. Algorithms never touch a Python object.
@@ -138,6 +141,9 @@ or add an edge that uses it.
   anywhere, which lets separately installed distributions share the
   prefix. `just rules` refuses one.
 - Each compiled module is private: `aloy.<area>._core`.
+- A package with no compiled code is built without maturin and ships one
+  `py3-none-any` wheel. That wheel installs on every platform and is the
+  whole of the package's release.
 - Python 3.12 and later. Free-threaded builds are a first-class target.
 - Three wheels cover one platform: `abi3` for GIL builds from 3.12,
   `cp314t` for free-threaded 3.14, and `abi3t` for both builds from 3.15.

@@ -1,8 +1,9 @@
 # Working in this repository
 
-Aloy is a family of small Python packages with Rust cores. Each installs
-alone: `pip install aloy-graphs` gives `import aloy.graphs`. It is built so
-that an AI agent picks the right tool and uses it correctly first time.
+Aloy is a family of small Python packages, with Rust where a benchmark
+earns it. Each installs alone: `pip install aloy-graphs` gives
+`import aloy.graphs`. It is built so that an AI agent picks the right tool
+and uses it correctly first time.
 
 Read [`docs/design.md`](docs/design.md) once. It holds the four tests an
 item must pass to be added, the three layers of a package, and the rules

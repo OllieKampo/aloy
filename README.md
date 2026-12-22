@@ -1,8 +1,8 @@
 # aloy
 
-Small Python packages with Rust cores: data structures, algorithms and
-tools for everyday and demanding projects. Install only the parts you
-need.
+Small Python packages, with Rust where a benchmark earns it: data
+structures, algorithms and tools for everyday and demanding projects.
+Install only the parts you need.
 
 Aloy is designed to be easy for AI agents to use. Every public name
 carries a runnable example, complete type stubs ship in each wheel, and
