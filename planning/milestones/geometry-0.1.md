@@ -1,6 +1,6 @@
 # Milestone: aloy-geometry 0.1
 
-**Status:** Open
+**Status:** Planned
 
 Small geometric values and shapes to measure and query, with no
 dependencies. [`docs/geometry.md`](../../docs/geometry.md) has the
