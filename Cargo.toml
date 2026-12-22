@@ -9,7 +9,9 @@ default-members = ["packages/*/core", "crates/*"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+# The oldest Rust that builds every crate, published with each one. The
+# code uses let chains, which 1.88 brought. `just msrv` builds on it.
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/OllieKampo/aloy"
 authors = ["Ollie Kampo"]

@@ -5,6 +5,10 @@ says which packages a version adds, or which ranges it moves.
 
 ## Unreleased
 
+### Fixed
+
+- The wheel and the sdist now carry both licence texts.
+
 ## 0.3.0 - 2026-12-22
 
 ### Added

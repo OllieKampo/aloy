@@ -9,6 +9,8 @@ description = "Every released aloy package in one install: data structures and a
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT OR Apache-2.0"
+# Both licence texts ship in every wheel and sdist, as their terms ask.
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 authors = [{ name = "Ollie Kampo" }]
 keywords = ["aloy", "rust"]
 classifiers = [

@@ -1,5 +1,6 @@
 # One entry point for every check. Run `just` to list the recipes.
 # Needs: Rust (rustup), uv and just. Everything else is installed by uv.
+# On Linux, `just wheels` also takes Docker, to test the musl wheels.
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
@@ -14,7 +15,7 @@ setup:
     uv sync --all-packages
 
 # Everything CI checks, in the order that fails fastest.
-check: rules fmt-check lint test types api package
+check: rules fmt-check lint test types api package msrv
 
 # Format Rust and Python in place.
 fmt:
@@ -50,11 +51,15 @@ api:
 package:
     cargo publish --workspace --dry-run --allow-dirty
 
+# Build every crate on the oldest Rust it supports: rust-version in Cargo.toml.
+msrv:
+    uv run --no-project python tools/msrv.py
+
 # Rewrite API.txt from the code. Review the diff and add a changelog entry.
 api-update:
     {{ uv }} python tools/api.py update
 
-# Check the repository's own rules: word budgets, READMEs, crates.
+# Check the repository's own rules: word budgets, READMEs, licences, crates.
 rules:
     uv run --no-project python tools/rules.py
 

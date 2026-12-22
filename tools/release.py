@@ -39,14 +39,15 @@ from wheels import BUNDLE, ROOT, WHEEL_KINDS, bundle_areas
 
 # The platforms a package is released for: each runner in the matrix of the
 # release workflow's wheels job, with the system and the machine in the tags
-# of the wheels it builds. Staging refuses a package that lacks a wheel for
-# any of them, and tools/tests checks this list against the matrix.
+# of the wheels it builds. A Linux runner builds for glibc and for musl, as
+# tools/wheels.py says. Staging refuses a package that lacks a wheel for any
+# of them, and tools/tests checks this list against the matrix.
 PLATFORMS = {
-    "ubuntu-latest": ("manylinux", "x86_64"),
-    "ubuntu-24.04-arm": ("manylinux", "aarch64"),
-    "macos-latest": ("macosx", "arm64"),
-    "macos-15-intel": ("macosx", "x86_64"),
-    "windows-latest": ("win", "amd64"),
+    "ubuntu-latest": [("manylinux", "x86_64"), ("musllinux", "x86_64")],
+    "ubuntu-24.04-arm": [("manylinux", "aarch64"), ("musllinux", "aarch64")],
+    "macos-latest": [("macosx", "arm64")],
+    "macos-15-intel": [("macosx", "x86_64")],
+    "windows-latest": [("win", "amd64")],
 }
 
 
@@ -244,19 +245,24 @@ def file_stem(release: Release) -> str:
 
 
 def missing_wheels(wheels: list[Path]) -> list[str]:
-    """Name each wheel kind that a package's wheels lack, and its runner."""
+    """Name each wheel that a package's wheels lack, and the runner it is from."""
+    built = [
+        (runner, system, machine)
+        for runner, platforms in PLATFORMS.items()
+        for system, machine in platforms
+    ]
     found = set()
     for wheel in wheels:
         # aloy_structures-0.1.0-cp312-abi3-manylinux_2_28_x86_64.whl
         *_, python, abi, platform = wheel.stem.split("-")
-        for runner, (system, machine) in PLATFORMS.items():
+        for _, system, machine in built:
             if platform.startswith(system) and platform.endswith(f"_{machine}"):
-                found.add((f"{python}-{abi}", runner))
+                found.add((f"{python}-{abi}", system, machine))
     return [
-        f"{kind} from {runner}"
-        for runner in PLATFORMS
+        f"{kind} for {system} {machine} from {runner}"
+        for runner, system, machine in built
         for kind in WHEEL_KINDS.values()
-        if (kind, runner) not in found
+        if (kind, system, machine) not in found
     ]
 
 

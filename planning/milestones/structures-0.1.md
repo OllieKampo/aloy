@@ -31,7 +31,7 @@ to 2.0x faster. Every other workload clears 2x against both rivals.
 
 G5 is met for three modes, and 0.1.0 ships without the time window, as
 agreed on 2026-12-22. The first-use tester passed every task without it, and
-adding it later breaks no caller, so it follows in 0.1.1. The
+adding it later breaks no caller, so it follows in a later 0.1 release. The
 [RunningStats roadmap](../roadmaps/running-stats.md) tracks it.
 
 ## Not in this milestone

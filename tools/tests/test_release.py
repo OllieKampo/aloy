@@ -13,20 +13,23 @@ import pytest
 import release
 from wheels import ROOT, WHEEL_KINDS
 
-# The platform tag of each runner's wheels, as its release job names them.
+# The platform tags of each runner's wheels, as its release job names them.
 TAGS = {
-    "ubuntu-latest": "manylinux_2_28_x86_64",
-    "ubuntu-24.04-arm": "manylinux_2_28_aarch64",
-    "macos-latest": "macosx_11_0_arm64",
-    "macos-15-intel": "macosx_10_12_x86_64",
-    "windows-latest": "win_amd64",
+    "ubuntu-latest": ["manylinux_2_28_x86_64", "musllinux_1_2_x86_64"],
+    "ubuntu-24.04-arm": ["manylinux_2_28_aarch64", "musllinux_1_2_aarch64"],
+    "macos-latest": ["macosx_11_0_arm64"],
+    "macos-15-intel": ["macosx_10_12_x86_64"],
+    "windows-latest": ["win_amd64"],
 }
+# Three wheel kinds for each of the seven platforms.
+WHOLE = 21
 
 
 def wheel_names(stem: str, runners: list[str] | None = None) -> list[str]:
     return [
-        f"{stem}-{kind}-{TAGS[runner]}.whl"
+        f"{stem}-{kind}-{tag}.whl"
         for runner in (TAGS if runners is None else runners)
+        for tag in TAGS[runner]
         for kind in WHEEL_KINDS.values()
     ]
 
@@ -60,18 +63,24 @@ def test_platforms_are_the_release_workflows_runners() -> None:
     matrix = re.search(r"^ +os: \[(.+)\]$", workflow, re.MULTILINE)
     assert matrix is not None
     assert matrix[1].split(", ") == list(release.PLATFORMS) == list(TAGS)
+    for runner, platforms in release.PLATFORMS.items():
+        assert len(platforms) == len(TAGS[runner])
+        for (system, machine), tag in zip(platforms, TAGS[runner], strict=True):
+            assert tag.startswith(system) and tag.endswith(f"_{machine}")
 
 
 def test_whole_set_of_wheels_lacks_nothing() -> None:
     wheels = [Path(name) for name in wheel_names("aloy_structures-0.1.0")]
-    assert len(wheels) == 15
+    assert len(wheels) == WHOLE
     assert release.missing_wheels(wheels) == []
 
 
 def test_wheels_with_two_platform_tags_count() -> None:
     old = "manylinux_2_17_x86_64.manylinux2014_x86_64"
     wheels = [Path(name) for name in wheel_names("aloy_structures-0.1.0")]
-    wheels = [Path(wheel.name.replace(TAGS["ubuntu-latest"], old)) for wheel in wheels]
+    wheels = [
+        Path(wheel.name.replace("manylinux_2_28_x86_64", old)) for wheel in wheels
+    ]
     assert release.missing_wheels(wheels) == []
 
 
@@ -80,16 +89,28 @@ def test_dropped_runner_is_named_with_each_wheel_it_owed(runner: str) -> None:
     others = [name for name in TAGS if name != runner]
     wheels = [Path(name) for name in wheel_names("aloy_structures-0.1.0", others)]
     assert release.missing_wheels(wheels) == [
-        f"cp312-abi3 from {runner}",
-        f"cp314-cp314t from {runner}",
-        f"cp315-abi3.abi3t from {runner}",
+        f"{kind} for {system} {machine} from {runner}"
+        for system, machine in release.PLATFORMS[runner]
+        for kind in ("cp312-abi3", "cp314-cp314t", "cp315-abi3.abi3t")
     ]
 
 
 def test_one_missing_wheel_kind_is_named() -> None:
     wheels = [Path(name) for name in wheel_names("aloy_structures-0.1.0")]
     wheels = [wheel for wheel in wheels if "cp314t-win" not in wheel.name]
-    assert release.missing_wheels(wheels) == ["cp314-cp314t from windows-latest"]
+    assert release.missing_wheels(wheels) == [
+        "cp314-cp314t for win amd64 from windows-latest"
+    ]
+
+
+def test_glibc_wheel_does_not_stand_for_the_musl_one() -> None:
+    wheels = [Path(name) for name in wheel_names("aloy_structures-0.1.0")]
+    wheels = [wheel for wheel in wheels if "musllinux_1_2_aarch64" not in wheel.name]
+    assert release.missing_wheels(wheels) == [
+        "cp312-abi3 for musllinux aarch64 from ubuntu-24.04-arm",
+        "cp314-cp314t for musllinux aarch64 from ubuntu-24.04-arm",
+        "cp315-abi3.abi3t for musllinux aarch64 from ubuntu-24.04-arm",
+    ]
 
 
 def test_wheel_for_both_kinds_of_mac_stands_for_neither() -> None:
@@ -108,13 +129,15 @@ def test_stage_copies_a_whole_release(tmp_path: Path) -> None:
     bundle = sorted(path.name for path in (tmp_path / "dist/bundle").iterdir())
     released = [r for r in release.plan(dry_run=True) if r.kind == "package"]
     wheels = [name for name in packages if name.endswith(".whl")]
-    assert released and len(wheels) == 15 * len(released)
+    assert released and len(wheels) == WHOLE * len(released)
     assert len(bundle) == 2
     built = sorted(path.name for path in (tmp_path / "wheels").iterdir())
     assert sorted([*packages, *bundle]) == built
 
 
-@pytest.mark.parametrize("tag", ["macosx_11_0_arm64", "cp314t-win_amd64"])
+@pytest.mark.parametrize(
+    "tag", ["macosx_11_0_arm64", "cp314t-win_amd64", "musllinux_1_2_x86_64"]
+)
 def test_stage_refuses_a_release_that_lacks_a_wheel(tmp_path: Path, tag: str) -> None:
     build(tmp_path / "wheels", without=tag)
     with pytest.raises(SystemExit, match=r"lacks .* re-run the wheel jobs"):

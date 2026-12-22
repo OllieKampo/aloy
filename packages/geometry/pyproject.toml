@@ -8,6 +8,8 @@ description = "Vectors, rotations and shapes to measure and query, with Rust cor
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT OR Apache-2.0"
+# Both licence texts ship in every wheel and sdist, as their terms ask.
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 authors = [{ name = "Ollie Kampo" }]
 keywords = ["aloy", "geometry", "rust"]
 classifiers = [

@@ -4,6 +4,15 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-22 · Linux wheels are built for musl as well as glibc, as `musllinux_1_2` on x86_64 and aarch64, and tested in an Alpine Linux container. A whole release is now three wheel kinds for seven platforms, from the same five runners. This extends the entry on whole releases, which counted five.
+  Why: Alpine Linux is a common base for the services aloy is aimed at, and without a musl wheel pip builds the sdist there, which takes a Rust toolchain.
+
+2026-12-22 · Every wheel and sdist carries both licence texts. Each package and the bundle keeps exact copies beside its `pyproject.toml` and lists them in `license-files`, and `just wheels` refuses a built file without them.
+  Why: both licences ask that their text goes with every copy, a build backend cannot reach the copies at the root, and `aloy-structures` 0.1.0 and `aloy` 0.3.0 went to PyPI without them.
+
+2026-12-22 · Every crate declares Rust 1.88 as its minimum, and `just check` and CI build the workspace on it. The value rises on purpose, with a patch release of each published crate, not by accident.
+  Why: `aloy` 0.1.0 and `aloy-structures-core` 0.1.0 were published declaring 1.85 while their code used let chains, which need 1.88, and nothing built on the declared version to show it.
+
 2026-12-22 · `aloy-polling` 0.1 is the fourth milestone and `aloy-concurrency` 0.1 the fifth, with `aloy-geometry` and `aloy-graphs` after them. This replaces the roadmap's order of geometry, polling, graphs, concurrency.
   Why: aloy is to win developers who build services on libraries such as FastAPI and gRPC, with recipes that solve their common problems, and polling and concurrency are the packages those recipes are written with.
 

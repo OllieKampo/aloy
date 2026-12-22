@@ -9,37 +9,61 @@ Three wheels cover every supported interpreter on one platform:
     3.14t         cp314t       free-threaded 3.14
     3.15          abi3t        GIL and free-threaded builds, 3.15 and later
 
-On Linux the wheels are manylinux_2_28, as PyPI requires: zig links them
-against an old glibc, so they are the wheels a release publishes.
+On Linux each is built twice, once for each C library a Linux system may
+have: manylinux_2_28 for glibc, and musllinux_1_2 for musl, which Alpine
+Linux uses. zig links them against those versions, whatever this machine
+has, so they are the wheels a release publishes.
 
-The script also builds the `aloy` bundle in bundle/. For each interpreter
-under test, it makes a clean environment, installs every package and the
-bundle from the built wheels only, and checks that they import side by
-side under the shared aloy namespace. A bundle range that misses a
-package's version fails here. On a free-threaded build it also checks
-that the import leaves the GIL disabled.
+The script also builds the `aloy` bundle in bundle/, and refuses a wheel
+or sdist that lacks either licence text. For each interpreter under test,
+it makes a clean environment, installs every package and the bundle from
+the built wheels only, and checks that they import side by side under the
+shared aloy namespace. A bundle range that misses a package's version
+fails here. On a free-threaded build it also checks that the import
+leaves the GIL disabled. A musl wheel loads only where musl is the C
+library, so on Linux the same test runs again inside an Alpine Linux
+container, which takes Docker.
 
     just wheels --areas structures    # one package, and those the bundle installs
+    just wheels --no-alpine           # on a Linux machine without Docker
 """
 
 from __future__ import annotations
 
 import argparse
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLE = ROOT / "bundle"
 LINUX = sys.platform == "linux"
 MATURIN = ["uvx", "--from", f"maturin{'[zig]' if LINUX else ''}>=1.14,<2", "maturin"]
-# PyPI takes a Linux wheel only with a manylinux tag, and a wheel linked on
-# a new glibc would not load on an older one.
-MANYLINUX = ["--zig", "--compatibility", "manylinux_2_28"] if LINUX else []
+# The Rust target of a musl build on this machine, x86_64 or aarch64.
+MUSL = f"{platform.machine()}-unknown-linux-musl"
+# What maturin is told for each platform this machine builds for. PyPI takes
+# a Linux wheel only with a tag that names its C library and the oldest
+# version it loads on, and a wheel linked on a newer one would not load there.
+BUILDS = (
+    [
+        ["--zig", "--compatibility", "manylinux_2_28"],
+        ["--zig", "--compatibility", "musllinux_1_2", "--target", MUSL],
+    ]
+    if LINUX
+    else [[]]
+)
+# Alpine Linux with uv, which fetches a musl build of each interpreter.
+ALPINE = "ghcr.io/astral-sh/uv:alpine"
+# Exact copies of these two sit beside each pyproject.toml (tools/rules.py),
+# and every wheel and sdist must carry them.
+LICENCES = ("LICENSE-MIT", "LICENSE-APACHE")
 # The interpreter each wheel kind is built with and the tags its file name
 # carries, as in the table above. A release must hold each kind for each
 # platform: tools/release.py checks the names.
@@ -66,8 +90,9 @@ for area in areas:
     dist = distribution(f"aloy-{area}")
     assert module.__version__ == dist.version, area
     wheel = dist.read_text("WHEEL") or ""
+    # cp312-abi3-musllinux_1_2_x86_64 is reported without its first part.
     tags.update(
-        line.split(": ")[1].split("-")[1]
+        line.split(": ")[1].split("-", 1)[1]
         for line in wheel.splitlines()
         if line.startswith("Tag: ")
     )
@@ -109,15 +134,56 @@ def bundle_areas() -> list[str]:
 
 def build(areas: list[str], dist: Path, release: bool) -> None:
     profile = ["--release"] if release else []
+    if LINUX:
+        # The pinned toolchain comes without the standard library for musl.
+        # cargo installs that toolchain where it is missing; rustup alone
+        # would only say so.
+        run(["cargo", "--version"])
+        run(["rustup", "target", "add", MUSL])
     for area in areas:
         package = ROOT / "packages" / area
         for version in BUILD_WITH:
             print(f"building aloy-{area} with Python {version}", flush=True)
             target = ["--interpreter", interpreter(version), "--out", str(dist)]
-            run([*MATURIN, "build", *profile, *MANYLINUX, *target], cwd=package)
+            for system in BUILDS:
+                run([*MATURIN, "build", *profile, *system, *target], cwd=package)
         run([*MATURIN, "sdist", "--out", str(dist)], cwd=package)
     print("building the aloy bundle", flush=True)
     run(["uv", "build", str(BUNDLE), "--out-dir", str(dist)])
+
+
+def unlicensed(path: Path) -> list[str]:
+    """Name each licence text that a wheel or an sdist lacks.
+
+    A wheel holds them in its .dist-info/licenses folder and an sdist at
+    its top level, each the same as the copy at the root.
+    """
+    # aloy_structures-0.1.0-cp312-abi3-win_amd64.whl, aloy_structures-0.1.0.tar.gz
+    if path.suffix == ".whl":
+        folder = "-".join(path.name.split("-")[:2]) + ".dist-info/licenses"
+        with zipfile.ZipFile(path) as wheel:
+            names = set(wheel.namelist())
+            found = {
+                licence: wheel.read(f"{folder}/{licence}")
+                for licence in LICENCES
+                if f"{folder}/{licence}" in names
+            }
+    else:
+        folder = path.name.removesuffix(".tar.gz")
+        found = {}
+        with tarfile.open(path) as sdist:
+            for licence in LICENCES:
+                try:
+                    member = sdist.extractfile(f"{folder}/{licence}")
+                except KeyError:
+                    continue
+                if member is not None:
+                    found[licence] = member.read()
+    return [
+        licence
+        for licence in LICENCES
+        if found.get(licence) != (ROOT / licence).read_bytes()
+    ]
 
 
 def test(areas: list[str], dist: Path, versions: list[str]) -> list[tuple[str, str]]:
@@ -140,9 +206,34 @@ def test(areas: list[str], dist: Path, versions: list[str]) -> list[tuple[str, s
         rows.append((version, tags))
         print(
             f"Python {version:<6} imported {', '.join(names)} from {tags} wheels, "
-            "with the bundle"
+            "with the bundle",
+            flush=True,
         )
     return rows
+
+
+def find_docker() -> str:
+    """Find Docker, or stop: asked before the build, which takes minutes."""
+    docker = shutil.which("docker")
+    if not docker or subprocess.run([docker, "info"], capture_output=True).returncode:
+        sys.exit(
+            "testing the musl wheels takes Docker, which is not running here: "
+            "start it, or pass --no-alpine to leave those wheels untested"
+        )
+    return docker
+
+
+def test_on_alpine(
+    docker: str, areas: list[str], dist: Path, versions: list[str]
+) -> None:
+    """Run the same test inside Alpine Linux, where the musl wheels load."""
+    print(f"\nin {ALPINE}, with the musl wheels:", flush=True)
+    # Read-only: the test writes to the container's own scratch space.
+    mounts = ["--volume", f"{ROOT}:/aloy:ro", "--volume", f"{dist}:/wheels:ro"]
+    script = ["uv", "run", "--no-project", "--python", BUILD_WITH[0], "python"]
+    script += ["/aloy/tools/wheels.py", "--no-build", "--dist", "/wheels"]
+    script += ["--areas", *areas, "--test-on", *versions]
+    print(run([docker, "run", "--rm", *mounts, ALPINE, *script]), end="", flush=True)
 
 
 def main() -> None:
@@ -156,6 +247,16 @@ def main() -> None:
         metavar="AREA",
         help="build only these packages, and those the bundle installs",
     )
+    parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="test the wheels that --dist holds already",
+    )
+    parser.add_argument(
+        "--no-alpine",
+        action="store_true",
+        help="on Linux, leave the musl wheels untested: for a machine without Docker",
+    )
     arguments = parser.parse_args()
 
     every = sorted(path.parent.name for path in ROOT.glob("packages/*/pyproject.toml"))
@@ -164,20 +265,40 @@ def main() -> None:
         sys.exit(f"no such package: {', '.join(sorted(unknown))}; choose from {every}")
     areas = sorted(set(arguments.areas or every) | set(bundle_areas()))
     dist = arguments.dist.resolve()
+    if arguments.no_build:
+        test(areas, dist, arguments.test_on)
+        return
+    docker = find_docker() if LINUX and not arguments.no_alpine else None
     shutil.rmtree(dist, ignore_errors=True)
     dist.mkdir(parents=True)
 
     build(areas, dist, release=not arguments.debug)
     # Each package's wheels start aloy_<area>; the bundle's starts aloy-.
     wheels = sorted(path.name for path in dist.glob("aloy_*.whl"))
-    expected = len(areas) * len(BUILD_WITH)
+    expected = len(areas) * len(BUILD_WITH) * len(BUILDS)
     print(f"\nbuilt {len(wheels)} wheels:")
     for wheel in wheels:
         print(f"  {wheel}")
     if len(wheels) != expected:
-        sys.exit(f"expected {expected} wheels, one per package and wheel kind")
-    print()
+        sys.exit(
+            f"expected {expected} wheels, one per package, wheel kind and platform"
+        )
+    lacking = [
+        f"{path.name} lacks {licence}"
+        for path in sorted([*dist.glob("*.whl"), *dist.glob("*.tar.gz")])
+        for licence in unlicensed(path)
+    ]
+    if lacking:
+        sys.exit(
+            "every wheel and sdist must carry both licence texts, listed in "
+            "license-files in its pyproject.toml:\n  " + "\n  ".join(lacking)
+        )
+    print("every wheel and sdist carries both licence texts\n")
     test(areas, dist, arguments.test_on)
+    if docker:
+        test_on_alpine(docker, areas, dist, arguments.test_on)
+    elif LINUX:
+        print("\nthe musl wheels were built and not tested, as --no-alpine asks")
     print("\nevery package and the bundle install and import on every interpreter")
 
 

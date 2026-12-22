@@ -1,6 +1,6 @@
 [package]
 name = "aloy"
-version = "0.1.0"
+version = "0.1.1"
 description = "Data structures and algorithms from aloy, a family of Python packages with Rust cores: one feature per area, each re-exporting that area's pure-Rust core."
 readme = "README.md"
 keywords = ["priority-queue", "interval-tree", "trie", "union-find", "statistics"]
@@ -19,7 +19,7 @@ default = ["structures"]
 structures = ["dep:aloy-structures-core"]
 
 [dependencies]
-aloy-structures-core = { path = "../../packages/structures/core", version = "0.1.0", optional = true }
+aloy-structures-core = { path = "../../packages/structures/core", version = "0.1.1", optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

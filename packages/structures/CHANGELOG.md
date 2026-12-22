@@ -5,6 +5,17 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-22
+
+### Added
+
+- Wheels for Alpine Linux and other musl systems, on x86_64 and aarch64, so that `pip install` there no longer builds from source.
+
+### Fixed
+
+- Every wheel and the sdist now carry both licence texts.
+- The sdist declares Rust 1.88, the oldest version that builds it. 0.1.0 declared 1.85 and did not build there.
+
 ## 0.1.0 - 2026-12-22
 
 ### Added
