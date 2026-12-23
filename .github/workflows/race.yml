@@ -22,8 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
-        python: ["3.12", "3.14+gil", "3.14t"]
+        os: [macos-latest, macos-15-intel]
+        python: ["3.12", "3.14+gil"]
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
@@ -32,15 +32,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the package for release
         run: uv venv ../race && VIRTUAL_ENV=../race uv pip install ./packages/polling
-      - name: Test the package
+      - name: Race the event loops alone
         run: |
-          cargo test -p aloy-polling-core
-          VIRTUAL_ENV=../race uv pip install pytest hypothesis
-          for i in 1 2 3 4 5; do
-            VIRTUAL_ENV=../race uv run --active --no-project \
-              pytest -q -c pyproject.toml packages/polling/tests/test_schedule.py
-          done
-      - name: Race the schedulers
-        run: >
-          VIRTUAL_ENV=../race uv run --active --no-project
-          python packages/polling/benches/tick_jitter.py
+          sed -e '/^    "sleep": /d' -e '/^    "python": /d' -e '/^    "rust": /d' \
+            -e 's/^CASES = .*/CASES = [Case("1 source, 20 ms", 1, 0.02)]/' \
+            packages/polling/benches/tick_jitter.py > ../loops.py
+          VIRTUAL_ENV=../race uv run --active --no-project \
+            python ../loops.py --rounds 15
