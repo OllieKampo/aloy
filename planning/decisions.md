@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-23 · Polling's scheduler is written in Rust and is private: it keeps each source's schedule, and wakes the threads or the event loop that fetch. Sources, readings, the poller and every policy, such as retries and cooldowns, stay in Python. `aloy-polling` therefore ships the three wheel kinds, as every package does. This replaces the entries of 2026-12-13 and 2026-12-22 that make it pure Python, and nothing builds a `py3-none-any` wheel.
+  Why: raced on Linux, macOS and Windows, in an idle program it starts a lone asyncio poll at least three times as soon on Linux and nearly 20 times as soon on Windows, and it is mostly ahead with many polls at once. It waits without the interpreter, so a busy program holds it up less. It starts fewer asyncio polls than Python does beside a busy thread on macOS, which was accepted.
+
 2026-12-22 · A polling snapshot's `oldest_age` and `skew` raise `EmptyReadingError` while any of its readings is empty. On a read, `timeout` may be left out of `get`, `refresh` and `snapshot`, which then wait for the fetch they need, and must be given to `wait_for` and `wait_until_ready`, where `None` means no limit.
   Why: an age that skips the empty readings makes a snapshot look complete. A source's own `timeout` ends every fetch, so a wait for one is limited already, and a wait that nothing limits should be asked for, not forgotten.
 

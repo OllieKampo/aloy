@@ -38,9 +38,8 @@ replaces the branch's pure-Python outcome.
 - [x] `feat(polling): add the schedule to the rust core`
 - [x] `feat(polling): run the schedule on threads`
 - [x] `feat(polling): run the schedule on an event loop`
-- [ ] `docs(polling): record the rust scheduler`
+- [x] `docs(polling): record the rust scheduler`
 
 ## Next step
 
-Read the last `Race` run, which also tests every platform. Record the
-result, and remove `race.yml` and `probe.yml`.
+Finish the branch by the `finish-branch` skill.

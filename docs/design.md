@@ -83,9 +83,8 @@ sixth package, is deferred.
 | Binding crate | `packages/<area>/src/` | Converts arguments, interns hashable objects to integer ids, maps Rust errors to Python exceptions. No algorithms |
 | Python layer | `packages/<area>/python/aloy/<area>/` | Public names, docstrings with examples, stubs for the compiled module, pure-Python conveniences |
 
-A package whose items are all plain Python, as `aloy-polling`'s are, has
-the Python layer alone: no core crate, no binding crate and no compiled
-module.
+How much each layer holds varies. `aloy-polling` is mostly Python, and its
+core is the scheduler alone.
 
 The same boundary rules apply in every package with a core.
 
