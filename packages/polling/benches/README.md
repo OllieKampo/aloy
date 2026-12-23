@@ -1,7 +1,7 @@
 # Benchmarks: aloy-polling
 
 `just jitter` times how late polls start
-([`tick_jitter.py`](tick_jitter.py)). Leave the machine idle for the five
+([`tick_jitter.py`](tick_jitter.py)). Leave the machine idle for the four
 minutes it takes.
 
 ## Rust or Python
