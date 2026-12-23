@@ -65,7 +65,7 @@ rules:
 
 # Run a package's benchmarks against its named baseline.
 bench package:
-    {{ if path_exists("packages/" + package + "/core") == "true" { "cargo bench -p aloy-" + package + "-core" } else { "" } }}
+    cargo bench -p aloy-{{ if package == "polling" { error("polling has no crate to bench: `just jitter` times its scheduler") } else { package } }}-core
     {{ uv }} --group bench pytest packages/{{ package }}/benches --benchmark-only --benchmark-columns=min,mean,stddev,rounds --benchmark-sort=mean
 
 # Time how late polls start. Leave the machine idle for the four minutes it takes.

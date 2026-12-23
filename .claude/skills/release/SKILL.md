@@ -11,9 +11,9 @@ description: Release a version of one package once its milestone's goals are set
 
 2. **Test first use.** Run `just wheels`, then start the `first-use-tester`
    agent as a fresh sub-agent, giving it the area and `target/wheels`.
-   Report its first-attempt pass rate to the developer. Fix a docstring,
-   stub or error message that misled it; open a GitHub issue for anything
-   larger. The developer decides whether a failure blocks the release.
+   Report its first-attempt pass rate. Fix a docstring, stub or error
+   message that misled it; open a GitHub issue for anything larger. The
+   developer decides whether a failure blocks the release.
 
 3. **Choose the versions** with the developer. While a package is 0.x, a
    change that can break a user is a minor bump, and anything else a patch.
@@ -25,7 +25,8 @@ description: Release a version of one package once its milestone's goals are set
    core still `publish = false` drops that line. crates.io trusts a
    workflow only for a crate it has, so after the merge and before
    approving the run, the developer publishes its first version by hand and
-   sets up its trusted publisher. Run `cargo check` to update `Cargo.lock`.
+   sets up its trusted publisher. Update the lockfile with `cargo check` or
+   `uv lock`.
 
 4. **Close the changelog.** In `packages/<area>/CHANGELOG.md`, rename
    **Unreleased** to `## <version> - <YYYY-MM-DD>` and add an empty
