@@ -12,7 +12,7 @@ decided, and the rest is Python.
 | Id | Goal | Done when | Status |
 | --- | --- | --- | --- |
 | G1 | Rust or Python, and the wheel that follows | A tick-jitter benchmark of a prototype scheduler decides it. If Python holds, the package builds without maturin as one `py3-none-any` wheel, and `just wheels` and the release checks accept that as a whole release | Done |
-| G2 | `Source`, `Reading`, `Poller` and `ManualClock` | One test suite passes on threads, on asyncio and in both mixed modes, on GIL and free-threaded interpreters, with no real waits. A reading is fixed, pickles, and raises `EmptyReadingError` while empty | To do |
+| G2 | `Source`, `Reading`, `Poller` and `ManualClock` | One test suite passes on threads, on asyncio and in both mixed modes, on GIL and free-threaded interpreters, with no real waits. A reading is fixed, pickles, and raises `EmptyReadingError` while empty | In progress |
 | G3 | Every read call, pushed values and the idle timeout | Each guarantee in the design has a test: one fetch in flight, which no waiting caller can cancel, newer never loses to older, a failure is a reading, a closed subscription is no longer demand, stopping the poller releases every waiter, and a poller starts again and takes new sources while it runs | To do |
 | G4 | Cooldown, expiry, health and the fetch hook | A flood of `refresh()` calls starts one fetch for each cooldown, an expired source reads as empty and is not ready, each health state has a test, and `on_fetch` sees every finished fetch | To do |
 | G5 | `derive`, `snapshot` and `Collector` | A derived reading carries the age and error of its inputs, and a collector's window respects both its limits | To do |
