@@ -9,26 +9,26 @@ The agreed design of `aloy-concurrency`, with the reasoning behind it. It is the
 | Name | What it is |
 | --- | --- |
 | `Channel` | A queue that passes values between threads and asyncio tasks. It is bounded or unbounded, and it can be closed |
-| `select`, `select_async` | Wait on several channels and receive from whichever is ready first |
-| `tick`, `after` | Channels that receive on a timer, repeatedly or once |
+| `select`, `select_async` | Wait on several channels and tokens, and receive from whichever is ready first |
+| `tick` | A channel that receives on a timer, at a fixed rate |
+| `CancelToken` | A flag that is set once, by a call or by a timeout, and wakes every thread and task waiting on it |
 | `AtomicInt`, `AtomicRef` | A counter and a reference that change in one atomic step |
 | `RWLock` | A lock that admits many readers or one writer |
 | `ConcurrentMap` | A dictionary whose read-change-write operations are atomic |
-| `synchronized` | A decorator that runs a function or method under a lock |
-| `ChannelClosed` | The error a closed channel raises, a subclass of RuntimeError |
+| `ChannelClosed` | The error a closed channel raises, a subclass of `RuntimeError` |
 
 ## In use
 
 ```python
-from aloy.concurrency import Channel, select, tick
+from aloy.concurrency import CancelToken, Channel, select, tick
 
 commands = Channel()
-stop = Channel()
+stop = CancelToken()
 heartbeat = tick(1.0)                          # receives once a second
 
 while True:
     source, value = select(commands, heartbeat, stop)
-    if source is stop:
+    if source is stop:                         # stop.cancel() was called, on any thread
         break
     if source is commands:
         handle(value)
@@ -50,47 +50,140 @@ jobs.close()
 ```
 
 ```python
-frames = Channel(capacity=10)
+frames = Channel(capacity=1, overflow="drop_oldest")
 
-def camera_thread():                           # a blocking producer
+def camera_thread():                           # a blocking producer, never held up
     while running:
         frames.send(grab_frame())
 
 async def publisher():                         # an async consumer of the same channel
-    async for frame in frames:
+    async for frame in frames:                 # always the newest frame
         await publish(frame)
 ```
 
 ```python
-from aloy.concurrency import AtomicInt, ConcurrentMap, RWLock
+from aloy.concurrency import AtomicInt, AtomicRef, ConcurrentMap, RWLock
 
 served = AtomicInt()
 served.add(1)                                        # one atomic step
 served.value
 
+config = AtomicRef(load_config())
+config.value                                         # readers take no lock
+config.update(lambda old: replace(old, debug=True))  # swap in a changed copy
+
 hits = ConcurrentMap()
-hits.update("home", lambda n: n + 1, default=0)      # read, change and write as one step
+hits.update_value("home", lambda n: n + 1, default=0)   # read, change and write as one step
 session = hits.get_or_insert(user_id, make_session)
 
-routes = RWLock()
-with routes.read():                                  # many readers at once
+index = RWLock()
+with index.read():                                   # many readers at once
     ...
-with routes.write():                                 # one writer, alone
+with index.write():                                  # one writer, alone
     ...
 ```
 
+## Channels
+
+| Call | What it does |
+| --- | --- |
+| `Channel(capacity=None, overflow="wait")` | Makes a channel. With no capacity it is unbounded |
+| `send(value)`, `send_async(value)` | Adds a value, waiting while the channel is full |
+| `receive()`, `receive_async()` | Takes the oldest value, waiting while the channel is empty |
+| `receive_many(limit)`, `receive_many_async(limit)` | Waits for one value, then takes whatever else is there, up to `limit`, as a list |
+| `for value in channel`, `async for value in channel` | Receives until the channel is closed and empty |
+| `close()`, `closed` | Ends the channel, and says whether it has ended |
+| `len(channel)` | How many values are waiting |
+
+- **A channel is unbounded unless given a capacity.** A capacity gives back-pressure: a sender waits while the channel is full.
+- **A full channel can drop instead.** `overflow="drop_oldest"` makes room by dropping the value that has waited longest, so the sender is never held up. With a capacity of 1 the channel holds the newest value alone, which suits camera frames and sensor readings. To drop the new value instead, send with `timeout=0` and catch the `TimeoutError`.
+- **A capacity is at least 1.** `Channel(capacity=0)` raises `ValueError`. Zero means unbounded to `queue.Queue` and a direct hand-over to Go, so neither guess is taken.
+- **Each value goes to one receiver.** Values leave in the order they were sent. Which of several waiting receivers takes the next one is not promised.
+- **`close()` ends a channel cleanly.** Sending to a closed channel raises `ChannelClosed`, and so does a send that was already waiting for room. Receivers get what is left, and then iteration ends and `receive` raises `ChannelClosed`. Closing twice does no harm.
+- **`receive_many` is for batches.** A database insert or a model call takes many values at once, and this collects them without waiting for a full batch. There is no `send_many`, against the usual rule on bulk forms: a timeout halfway through could not say what had been sent.
+- **A channel is always true.** An empty one has a length of 0, but `if channel:` asks only whether there is a channel.
+- **A channel stays in its process.** It cannot be copied or pickled.
+
+## Waiting on several at once
+
+`select` waits on any number of channels and tokens, and returns `(source, value)`. For a token the value is `None`.
+
+- **A set token always comes first.** A worker told to stop does so before it takes another job, however many are waiting.
+- **No channel is starved.** Among the channels that are ready, `select` takes from the one it has gone longest without choosing. A quiet channel is served within as many calls as there are channels, whatever the backlog beside it, and a test sees the same order every time.
+- **Closed channels are skipped.** `select` goes on with the rest, as a program that merges the output of several workers needs. It raises `ChannelClosed` once every channel is closed and empty. Ticks and tokens do not count towards that, or a loop with a heartbeat would never end.
+- **A stop signal is a token, not a closed channel.** In Go a closed channel is always ready, which is how a stop reaches everyone. Here `CancelToken` does that job, and closing means only that no more values will come.
+- **The value has a type when every channel shares it.** Otherwise a type checker sees `Any`. A union of the types would make `if source is commands: handle(value)` an error in both mypy and pyright, since neither can tell the value's type from its source.
+
+Waiting to send on several channels is a later candidate.
+
+## Stopping and time limits
+
+A `CancelToken` carries one fact to any number of threads and tasks: stop. A value sent to a channel reaches one receiver, so stopping ten workers through a channel takes ten sends.
+
+```python
+token = CancelToken(timeout=5.0)               # sets itself after 5 s
+
+token.cancel()                                 # or set it now. Calling it again does no harm
+token.cancelled                                # True once it is set
+token.remaining                                # seconds left, for an outbound call's timeout
+
+while not token.wait(1.0):                     # a loop that stops promptly
+    refresh()
+
+source, value = select(results, token)         # one limit over many receives
+```
+
+- **A token is set once and stays set.** There is no way to clear it, so nobody can miss it.
+- **A timeout makes it a deadline.** `remaining` counts down to 0.0, is 0.0 once the token is set, and is `None` for a token with no timeout. One token passed down through a request gives every step the time that is left.
+- **`wait` answers rather than raises.** `wait(timeout)` returns whether the token is set, as `threading.Event` does. `wait_async` is its twin.
+- **There is no `after`.** `CancelToken(timeout=...)` does its job, and unlike a channel that receives once, it can be waited on again.
+
+## Ticks
+
+`tick(interval)` returns a `Channel` that receives at a fixed rate. Each value is the time the tick was due, by `time.monotonic()`.
+
+- **The rate does not drift.** Each tick is due one interval after the last was due, and the first is due one interval after the call.
+- **Missed ticks are not saved up.** A receiver that falls behind gets one tick, not a backlog, and the next is due on schedule.
+- **Nothing runs behind it.** Whoever waits on a tick works out when it is due, so there is no thread to stop, and a tick that is no longer wanted is simply dropped. A tick cannot be sent to.
+- **A test passes its own channel.** Code that takes its heartbeat as an argument is given an ordinary `Channel` in a test, which sends when it likes. No fake clock is needed.
+- **A tick is a signal, not a job.** Work that needs a timeout, retries or health on a schedule belongs to `aloy-polling`.
+
+## What it guarantees
+
+- **Nothing is lost when a wait ends early.** A receive that times out, is cancelled or is interrupted has taken nothing, and its value is there for the next receiver. A send that ends early has not sent. The same holds for `select`. A waiter that is woken takes the value itself, and none is handed to it, so a waiter that has gone holds nothing to lose.
+- **Every blocking call has an async twin on the same object.** The names end in `_async`, as in `aloy-polling`. One channel serves threads and tasks at once, and tasks on several event loops. asyncio is the one event loop supported, and uvloop counts.
+- **A blocking call on a running event loop is an error.** It raises `RuntimeError` and names the async twin, since it would freeze the loop. It raises even when a value is ready, so a test finds the mistake. A call that can never wait is allowed: a send to a channel that is unbounded or drops, and any call with `timeout=0`.
+- **One rule for `timeout`.** Every call that waits for a channel, a token or an `RWLock` takes one, in seconds, and raises `TimeoutError` at the limit. With none it waits for as long as it takes, and with 0 it does not wait. `CancelToken.wait` is the exception, since its return value says what happened.
+- **Ctrl-C ends a wait.** A call that blocks the main thread raises `KeyboardInterrupt` promptly, on every system.
+
+## Shared state
+
+- **Atomics replace a lock around one number.** On free-threaded Python `count += 1` is not safe, and a lock around it is slow. `AtomicInt` holds a 64-bit integer. `add` returns the new value, and raises `OverflowError` and changes nothing if it would not fit.
+- **`value` is read-only.** `count.value += 1` would read and write in two steps and lose counts, so it raises an error that points to `add`. `set` returns the value it replaced, so a counter is read and reset in one step. `compare_and_set(expected, new)` changes the value only if nobody else has.
+- **`AtomicRef` compares by identity.** `compare_and_set` expects the very object that was read, not one that equals it. `update(fn)` replaces the object with `fn(object)`. It runs `fn` again if another thread got in first, so `fn` must have no side effects.
+- **Settings that are read often belong in an `AtomicRef`.** Readers take no lock, and a writer swaps in a changed copy. `RWLock` is for a structure too large to copy.
+- **`RWLock` prefers writers.** A waiting writer holds back new readers, so a stream of readers cannot starve it. The lock is not reentrant. Both sides take a timeout, and `read_async()` and `write_async()` are used with `async with`.
+- **`ConcurrentMap` exists for compound steps.** A plain dict is already safe for single operations. This map has a dict's calls and adds two, which are easy to get wrong by hand. `update_value(key, fn, default=...)` replaces a value with `fn(value)`, and raises `KeyError` for a missing key with no default. `get_or_insert(key, make)` returns the value, and calls `make` for a missing key once, however many threads ask.
+- **A slow function holds up its own key alone.** While `fn` or `make` runs, other changes to that key wait, and changes to other keys and all reads go on. If the function raises, the map is unchanged. The function may read the map but not change it, which raises `RuntimeError` where it would otherwise deadlock.
+- **The map has no async twins and no timeouts.** It waits only while another thread runs a function on the same key, so the functions should be short, and a task may use it as it uses a dict.
+- **`ConcurrentMap` is plain Python.** It is there for convenience. A Rust prototype ran at 1.1 to 1.5 times the speed of a dict with a lock when four threads shared it without the GIL, short of the twofold gain that Rust has to show.
+
 ## Why it is designed this way
 
-- **Channels are the centrepiece.** Python's threading cannot wait on two queues at once, and no queue in the standard library serves a thread and an asyncio task together. Nothing maintained fills either gap for threads.
-- **A channel is unbounded unless given a capacity.** A capacity gives back-pressure: a sender waits while the channel is full.
-- **`close()` ends a channel cleanly.** Sending to a closed channel raises `ChannelClosed`. Receivers get what is left, and then iteration ends.
-- **`select` receives from whichever channel is ready first.** It returns the channel and the value, raises `TimeoutError` when a timeout passes, skips closed channels, raises `ChannelClosed` once every channel is closed, and never starves one channel in favour of another. Waiting to send on several channels is a later candidate.
-- **Every blocking call has an async twin on the same object.** `send_async`, `receive_async`, `select_async` and `async for` follow the pattern `aloy-polling` uses.
-- **Timers are channels.** `tick(interval)` and `after(delay)` make "wait for a message or for time to pass" an ordinary `select`.
-- **Atomics replace a lock around one number.** On free-threaded Python `count += 1` is not safe, and a lock around it is slow. `AtomicInt` holds a 64-bit integer. `AtomicRef` holds any object and offers compare-and-set.
-- **`RWLock` prefers writers.** A waiting writer holds back new readers, so a stream of readers cannot starve it. The lock is not reentrant, and both sides take a timeout.
-- **`ConcurrentMap` exists for compound steps.** A plain dict is already safe for single operations. This map adds `update` and `get_or_insert`, which read, change and write a value as one step. The function passed in must not touch the map itself.
-- **`synchronized` is plain Python.** It is a convenience and needs no Rust.
-- **Rust has a real job here.** Waiting on several channels correctly is hard to build from Python's locks, and a mature Rust library already does it.
+- **Channels are the centrepiece.** Python's threading cannot wait on two queues at once, and no established library fills that gap. Libraries that pass values between a thread and an asyncio task do exist, and none of them has `select`.
+- **Rust has a real job here.** Waiting on several channels correctly is hard to build from Python's locks. The core is the package's own, because the channels of [crossbeam](https://docs.rs/crossbeam-channel), the mature Rust library, cannot wake an asyncio task.
+- **The parts were tried before they were agreed.** A throwaway prototype on Linux, with CPython 3.14, passed values 2.6 to 10 times as fast as `queue.Queue` when unbounded or holding 100, and at least 2.7 times as fast as janus and culsans between a thread and a task. It was slower than `queue.Queue` at a capacity of 1 without the GIL, and slower throughout than `queue.SimpleQueue`, which is written in C and has no capacity and no `close`. Each of 100 runs that cut receives short delivered every value once.
+- **Some things are left out.** `synchronized` is, since [wrapt](https://pypi.org/project/wrapt/) has one that is widely used. Broadcasting to many subscribers is a short loop over channels that drop, and waits with the publish and subscribe hub.
 
-The rivals were checked on 13 December 2026. ft_utils is at 0.2.0, released on 22 September 2026, and cereggii at 1.0.1, released on 21 August 2026. Each has about 70 stars. Neither has a channel type or a way to wait on several queues. [pygolang](https://pypi.org/project/pygolang/0.0.0.dev4), which has channels and `select` for threads, last released in January 2022. Since Python 3.13 the standard `queue.Queue` can be shut down cleanly, so closing is not a gap by itself. One check remains before this package is built: whether any maintained library that bridges a queue between threads and asyncio also offers `select`.
+The rivals were checked on 23 December 2026.
+
+| Rival | What it offers | What it lacks |
+| --- | --- | --- |
+| `queue.Queue` | Threads, a capacity, and a clean shutdown since Python 3.13 | `select`, asyncio |
+| [janus](https://pypi.org/project/janus/) 2.1.1, [culsans](https://pypi.org/project/culsans/) 0.11.0 | One queue for threads and asyncio | `select`. culsans has a required dependency |
+| [pygolang](https://pypi.org/project/pygolang/) 0.1 | Channels and `select` for threads | A release since January 2022, and wheels |
+| [pygoroutine](https://pypi.org/project/pygoroutine/) 0.1.11 | Channels, and a `select` that threads can call | Speed, since every call goes through a hidden event loop, and use: its seven releases fell within three days in 2025 |
+| [frequenz-channels](https://pypi.org/project/frequenz-channels/) 2.0.1 | Channels, `select` and timers for asyncio | Threads. It has three required dependencies |
+| [cereggii](https://pypi.org/project/cereggii/) 1.0.1 | Atomics and a concurrent dictionary, with free-threaded wheels | Channels, asyncio |
+| [ft_utils](https://pypi.org/project/ft-utils/) 0.2.0 | Atomics, a concurrent dictionary and a reader-writer lock | Free-threaded wheels, channels, asyncio |
+| [readerwriterlock](https://pypi.org/project/readerwriterlock/) 1.0.10 | Reader-writer locks | Speed: a read cost at least 5 times as much as in the prototype |
