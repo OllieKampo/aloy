@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-23
 
 **Goal:** [aloy-polling 0.1](../../milestones/polling-0.1.md), G1
 
@@ -42,4 +42,4 @@ replaces the branch's pure-Python outcome.
 
 ## Next step
 
-Agree this plan with Oliver, then bring back the crates.
+Bring back the crates and the Rust contender.
