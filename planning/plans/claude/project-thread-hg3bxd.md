@@ -37,8 +37,8 @@ pure-Python wheel, if Python holds.
 - [x] `test(polling): race a python scheduler against a rust one`
 - [x] `ci: release a pure-python package whole`
 - [x] `build(polling): ship one pure-python wheel`
-- [ ] `docs: claim rust only where it is used`
+- [x] `docs: claim rust only where it is used`
 
 ## Next step
 
-Correct the family-wide "Rust cores" wording, then finish the branch.
+Finish the branch with the `finish-branch` skill.

@@ -1,9 +1,9 @@
 # aloy
 
 Data structures and algorithms from aloy, in pure Rust. Aloy is a family
-of small Python packages with Rust cores; this crate re-exports each core
-as a module named after its Python package, behind a feature of the same
-name.
+of small Python packages, with Rust where a benchmark earns it; this crate
+re-exports each Rust core as a module named after its Python package,
+behind a feature of the same name.
 
 | Feature | Module | Holds |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ codes.insert("+441481", "Guernsey");
 assert_eq!(codes.longest_prefix("+441481720000"), Some((7, &"Guernsey")));
 ```
 
-More areas join as their cores are released: geometry, graphs, polling and
+More areas join as their cores are released: geometry, graphs and
 concurrency. A minor release of a core is a minor release here. Rust 1.88
 or later.
 

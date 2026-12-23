@@ -1,8 +1,8 @@
 # aloy
 
 Every released aloy package in one install. Aloy is a family of small
-Python packages with Rust cores, built so that an AI agent picks the
-right tool and uses it correctly first time.
+Python packages, with Rust where a benchmark earns it, built so that an
+AI agent picks the right tool and uses it correctly first time.
 
 ```sh
 pip install aloy
