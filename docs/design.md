@@ -67,7 +67,7 @@ Each package says what it leaves to others, so its own job stays clear.
 | `aloy-geometry` | Combining shapes, mesh files and repair | Shapely, trimesh |
 | `aloy-polling` | Keyed caches of function results, jobs run by calendar, retries as a general tool | [advanced-caching](https://pypi.org/project/advanced-caching/) or cachebox, a job scheduler, a retry library |
 | `aloy-graphs` | Flows, matching, centrality, community detection | NetworkX, one conversion call away |
-| `aloy-concurrency` | Rate limiters and pub/sub. Timed loops are `aloy-polling`'s job | None named yet |
+| `aloy-concurrency` | Rate limiters, pub/sub, a `synchronized` decorator, and jobs on a timer that need retries or health | [pyrate-limiter](https://pypi.org/project/pyrate-limiter/) or [aiolimiter](https://pypi.org/project/aiolimiter/), a message broker, [wrapt](https://pypi.org/project/wrapt/), and `aloy-polling` |
 
 Some items were cut or moved to keep each package sharp. `BiMap` holds
 arbitrary Python objects, so Rust would not beat `bidict`; the pub/sub hub
