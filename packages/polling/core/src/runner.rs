@@ -208,6 +208,12 @@ impl Due<'_> {
         let mut state = lock(&self.runner.state);
         if std::mem::take(&mut self.coming) {
             state.coming -= 1;
+            // The poll it came for can be gone, and the watching thread has
+            // then left the next one to this thread.
+            let gone = state.next_due().is_none_or(|due| due > now);
+            if gone && state.watched {
+                self.runner.alarm.ring();
+            }
         }
         if let Some(poll) = self.begun.take() {
             let finish = |schedule: &mut Schedule| schedule.finish(poll.source, now);
@@ -349,6 +355,38 @@ mod tests {
                 assert_eq!(calls.recv(), Ok(()));
             }
             reached.store(true, Ordering::Relaxed);
+        });
+    }
+    #[test]
+    fn a_thread_that_finds_no_poll_hands_on_the_next() {
+        let runner = Runner::new().expect("a runner");
+        let ids = [Duration::ZERO, MS * 60, HOUR]
+            .map(|first| runner.update(|schedule| schedule.add(HOUR, first)));
+        let (sent, polls) = mpsc::channel();
+        let (came, arrivals) = mpsc::channel();
+        let gate = Mutex::new(());
+        thread::scope(|scope| {
+            let _stop = Stop(&runner);
+            let shut = lock(&gate);
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    runner.run(Clock::new(Duration::ZERO), |due| {
+                        came.send(()).unwrap_or_default();
+                        drop(lock(&gate));
+                        due.for_each(|poll| sent.send(poll).unwrap_or_default());
+                    });
+                });
+            }
+            // One thread comes for the first poll, and is held at the gate.
+            // Without that poll, the other takes it to be there for the next.
+            assert_eq!(arrivals.recv(), Ok(()));
+            runner.update(|schedule| schedule.remove(ids[0]));
+            thread::sleep(MS * 10);
+            runner.alarm.ring();
+            thread::sleep(MS * 10);
+            drop(shut);
+            let poll = polls.recv_timeout(Duration::from_secs(10));
+            assert_eq!(poll.map(|poll| poll.source), Ok(ids[1]));
         });
     }
 }
