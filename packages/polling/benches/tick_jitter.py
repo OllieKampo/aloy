@@ -10,8 +10,9 @@ first line of every fetch against that moment. Four things are timed:
   scheduler that calls a Python function can beat it, whatever it is written
   in, so it shows what the machine and the interpreter cost.
 - python and rust: the package's scheduler, in Rust, and the same design in
-  Python, each on its own threads. The threads take turns to watch the clock, and the one that sees a fetch fall
-  due runs it, so each fetch waits for one wake-up and not two.
+  Python, each on its own threads. The threads take turns to watch the clock,
+  and the one that sees a fetch fall due runs it, so each fetch waits for one
+  wake-up and not two.
 - python loop and rust loop: the same for an event loop. The Python one is
   a chain of `loop.call_at` timers, each set in two steps, since one step
   can be 2 ms late. The Rust one keeps time on a thread of its own and

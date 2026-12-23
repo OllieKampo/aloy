@@ -157,7 +157,7 @@ def test_a_time_that_cannot_be_is_refused(bad: float) -> None:
 
 @pytest.mark.parametrize("interval", [0.0, 1e-12])
 def test_an_interval_of_nothing_is_refused(interval: float) -> None:
-    with pytest.raises(ValueError, match="^interval must be from 1e-9 to "):
+    with pytest.raises(ValueError, match=r"^interval must be from 1e-9 to "):
         Schedule().add(interval, 0.0)
 
 
