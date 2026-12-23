@@ -30,7 +30,9 @@ import argparse
 import asyncio
 import contextlib
 import heapq
+import math
 import platform
+import select
 import socket
 import statistics
 import sys
@@ -56,6 +58,16 @@ NAP = 0.002
 # time.monotonic() moves in steps of 16 ms on Windows before Python 3.13.
 # Elsewhere this is the same clock.
 clock = time.perf_counter
+
+
+def pause(seconds: float) -> None:
+    """Block the thread, as a fetch does that waits for its reply."""
+    if sys.platform == "darwin":
+        # macOS ends a plain sleep late to save power, but not a poll of a
+        # socket. Fetches would otherwise overrun and hide the scheduler.
+        select.poll().poll(seconds * 1e3)
+    else:
+        time.sleep(seconds)
 
 
 @dataclass(frozen=True)
@@ -84,7 +96,7 @@ class Run:
 
     def fetch(self, _source: int, due: float) -> None:
         self.note(due)
-        time.sleep(FETCH)
+        pause(FETCH)
 
     async def fetch_async(self, due: float) -> None:
         self.note(due)
@@ -110,51 +122,38 @@ def bare_sleep(run: Run) -> None:
         due += run.case.interval
 
 
-class Ticker:
-    """The prototype in Python: threads that take turns to watch the clock."""
+class PythonThreads:
+    """The schedule in Python, run by threads that take turns to watch the clock."""
 
-    def __init__(
-        self,
-        on_tick: Callable[[int, float], object],
-        sources: int,
-        start: float,
-        interval: float,
-        threads: int,
-    ) -> None:
-        self._on_tick = on_tick
-        self._start = start
-        self._interval = interval
-        self._ticks = [(start, source, 0) for source in range(sources)]
-        self._running = [False] * sources
+    def __init__(self, run: Run) -> None:
+        self._run = run
+        self._ticks = [(run.start, source, 0) for source in range(run.case.sources)]
         self._watched = False
         self._stopped = False
         self._changed = threading.Condition(threading.Lock())
-        self._threads = [threading.Thread(target=self._work) for _ in range(threads)]
-        for thread in self._threads:
-            thread.start()
 
-    def _work(self) -> None:
+    def run(self) -> None:
+        start, interval = self._run.start, self._run.case.interval
         with self._changed:
             while not self._stopped:
                 now = clock()
-                due, source, count = self._ticks[0]
-                if due <= now:
-                    following = self._start + (count + 1) * self._interval
-                    heapq.heapreplace(self._ticks, (following, source, count + 1))
-                    # A tick that would overlap the last one is skipped.
-                    if self._running[source]:
-                        continue
-                    self._running[source] = True
+                due = self._ticks[0][0] if self._ticks else None
+                if due is not None and due <= now:
+                    due, source, count = heapq.heappop(self._ticks)
                     if not self._watched:
                         # Two for each one that wakes, while more are due.
-                        self._changed.notify(2 if self._ticks[0][0] <= now else 1)
+                        more = self._ticks and self._ticks[0][0] <= now
+                        self._changed.notify(2 if more else 1)
                     self._changed.release()
                     try:
-                        self._on_tick(source, due)
+                        self._run.fetch(source, due)
                     finally:
                         self._changed.acquire()
-                        self._running[source] = False
-                elif self._watched:
+                    # A tick that fell due in the meantime is skipped.
+                    count = max(count + 1, math.ceil((clock() - start) / interval))
+                    tick = (start + count * interval, source, count)
+                    heapq.heappush(self._ticks, tick)
+                elif due is None or self._watched:
                     self._changed.wait()
                 else:
                     self._watched = True
@@ -170,20 +169,34 @@ class Ticker:
         with self._changed:
             self._stopped = True
             self._changed.notify_all()
-        for thread in self._threads:
-            thread.join()
 
 
-def on_threads(make: Callable[..., Ticker | _core.Ticker]) -> Callable[[Run], None]:
-    def play(run: Run) -> None:
-        case = run.case
-        # A blocking fetch takes a thread, and one more watches the clock.
-        threads = case.sources + 1
-        ticker = make(run.fetch, case.sources, run.start, case.interval, threads)
-        time.sleep(max(0.0, run.end - clock()))
-        ticker.stop()
+def on_threads(run: Run, work: Callable[[], None], stop: Callable[[], None]) -> None:
+    # A blocking fetch takes a thread, and one more watches the clock.
+    threads = [threading.Thread(target=work) for _ in range(run.case.sources + 1)]
+    for thread in threads:
+        thread.start()
+    pause(max(0.0, run.end - clock()))
+    stop()
+    for thread in threads:
+        thread.join()
 
-    return play
+
+def python_threads(run: Run) -> None:
+    schedule = PythonThreads(run)
+    on_threads(run, schedule.run, schedule.stop)
+
+
+def rust_threads(run: Run) -> None:
+    schedule = rust_schedule(run)
+    on_threads(run, lambda: schedule.run(run.fetch), schedule.stop)
+
+
+def rust_schedule(run: Run) -> _core.Schedule:
+    schedule = _core.Schedule()
+    for _ in range(run.case.sources):
+        schedule.add(run.case.interval, run.start)
+    return schedule
 
 
 async def python_loop(run: Run) -> None:
@@ -212,49 +225,37 @@ async def python_loop(run: Run) -> None:
 
 async def rust_loop(run: Run) -> None:
     loop = asyncio.get_running_loop()
-    tasks: dict[int, asyncio.Task[None]] = {}
-    ticker = _core.LoopTicker(run.case.sources, run.start, run.case.interval)
+    tasks: set[asyncio.Task[None]] = set()
+    schedule = rust_schedule(run)
+
+    async def fetch(source: int, due: float) -> None:
+        await run.fetch_async(due)
+        schedule.finish(source, clock())
 
     def tick() -> None:
-        for source, due in ticker.take():
-            start_task(loop, tasks, run, source, due)
+        for source, due in schedule.take_due(clock()):
+            task = asyncio.Task(fetch(source, due), loop=loop, eager_start=True)
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
 
     async def read(wakes: socket.socket) -> None:
         while True:
             await loop.sock_recv(wakes, 64)
             tick()
 
-    with socket.socket(fileno=ticker.socket()) as wakes:
+    with socket.socket(fileno=schedule.watch()) as wakes:
         # Windows' default loop has no add_reader, but reads sockets itself.
         if sys.platform == "win32":
             reader = loop.create_task(read(wakes))
         else:
             loop.add_reader(wakes, tick)
         await asyncio.sleep(run.end - clock())
-        ticker.stop()
+        schedule.stop()
         if sys.platform == "win32":
             reader.cancel()
         else:
             loop.remove_reader(wakes)
-        await asyncio.gather(*tasks.values())
-
-
-def call_loop(make: Callable[..., Ticker | _core.Ticker]) -> Callable[[Run], None]:
-    """Keep time on a thread that calls the loop, and so needs the interpreter."""
-
-    async def play(run: Run) -> None:
-        loop = asyncio.get_running_loop()
-        tasks: dict[int, asyncio.Task[None]] = {}
-
-        def tick(source: int, due: float) -> None:
-            loop.call_soon_threadsafe(start_task, loop, tasks, run, source, due)
-
-        ticker = make(tick, run.case.sources, run.start, run.case.interval, 1)
-        await asyncio.sleep(run.end - clock())
-        ticker.stop()
-        await asyncio.gather(*tasks.values())
-
-    return lambda run: asyncio.run(play(run))
+        await asyncio.gather(*tasks)
 
 
 def start_task(
@@ -272,15 +273,11 @@ def start_task(
 
 CONTENDERS: dict[str, Callable[[Run], None]] = {
     "sleep": bare_sleep,
-    "python": on_threads(Ticker),
-    "rust": on_threads(_core.Ticker),
+    "python": python_threads,
+    "rust": rust_threads,
     "python loop": lambda run: asyncio.run(python_loop(run)),
     "rust loop": lambda run: asyncio.run(rust_loop(run)),
 }
-if sys.platform == "win32":
-    # asyncio's own timers there are up to 16 ms late.
-    CONTENDERS["python call"] = call_loop(Ticker)
-    CONTENDERS["rust call"] = call_loop(_core.Ticker)
 
 
 @contextlib.contextmanager

@@ -42,5 +42,6 @@ replaces the branch's pure-Python outcome.
 
 ## Next step
 
-Read the results of the `Race` workflow. If they pass criterion 1, build
-the schedule. Remove `.github/workflows/race.yml` before the pull request.
+The first race broke criterion 1, so Oliver asked for its slow cases to
+be fixed. Read the second `Race` run, then ask him. Remove `race.yml` and
+`probe.yml` before the pull request.

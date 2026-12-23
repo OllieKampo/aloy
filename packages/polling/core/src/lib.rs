@@ -5,7 +5,9 @@
 
 #![forbid(unsafe_code)]
 
-pub mod ticker;
+mod alarm;
+pub mod runner;
+pub mod schedule;
 
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
