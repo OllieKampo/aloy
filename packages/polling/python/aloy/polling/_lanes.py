@@ -170,6 +170,8 @@ class ThreadLane(Lane):
         # Each source can keep one thread, and one more watches the clock.
         self.limit = len(sources) + 1
         self.threads = 0
+        # A thread was needed and could not be started.
+        self.short = False
         # How many threads have no fetch, and a wait for that to be none.
         self.idle = 0
         self.all_busy = threading.Condition(self.lock)
@@ -251,7 +253,10 @@ class ThreadLane(Lane):
             try:
                 self._add_thread()
             except RuntimeError:
-                log.exception("could not start a thread, so some polls may be late")
+                # It is tried again at each poll, and logged once.
+                if not self.short:
+                    log.exception("could not start a thread, so polls may be late")
+                self.short = True
 
     def _fetch(self, source: Source[Any]) -> Fetch | None:
         fetch = self.begin(source)

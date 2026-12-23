@@ -1004,7 +1004,9 @@ def test_sources_wait_for_a_thread_when_no_more_can_start(
             patch.setattr(threading.Thread, "start", start)
             clock.advance(5.0)
         assert source.latest().value == 6
-    assert "could not start a thread, so some polls may be late" in caplog.text
+    assert [record.message for record in caplog.records] == [
+        "could not start a thread, so polls may be late"
+    ]
 
 
 def test_threads_read_a_source_while_it_is_polled() -> None:
