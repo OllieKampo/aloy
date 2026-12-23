@@ -1,7 +1,7 @@
 //! The schedule as Python sees it. Times are seconds by a clock of the
 //! caller's choice, as floats.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -20,6 +20,16 @@ fn seconds(name: &str, value: f64) -> PyResult<Duration> {
             "{name} must be a finite number of seconds, 0 or more, but was {value}"
         ))
     })
+}
+
+/// The same moment as a float, and never an earlier one. Past 104 days a float
+/// cannot hold every nanosecond, and a poll must be due by the time it says.
+fn float(time: Duration) -> f64 {
+    let near = time.as_secs_f64();
+    match Duration::try_from_secs_f64(near) {
+        Ok(read) if read < time => near.next_up(),
+        _ => near,
+    }
 }
 
 /// Reads `time.perf_counter()`, which counts by the same clock as Rust.
@@ -96,7 +106,7 @@ impl Schedule {
     /// When the next poll is due, or `None` if there is none to wait for.
     fn next_due(&self) -> Option<f64> {
         let due = self.runner.update(|schedule| schedule.next_due());
-        due.map(|due| due.as_secs_f64())
+        due.map(float)
     }
 
     /// Takes every poll due by `now`, earliest first, as `(source, due)`.
@@ -111,7 +121,7 @@ impl Schedule {
         let polls = self.runner.take_due(now);
         Ok(polls
             .iter()
-            .map(|poll| (poll.source, poll.due.as_secs_f64()))
+            .map(|poll| (poll.source, float(poll.due)))
             .collect())
     }
 
@@ -124,7 +134,7 @@ impl Schedule {
             self.runner.run(clock, |polls| {
                 Python::attach(|py| {
                     for Poll { source, due } in polls {
-                        if let Err(error) = on_poll.call1(py, (source, due.as_secs_f64())) {
+                        if let Err(error) = on_poll.call1(py, (source, float(due))) {
                             error.write_unraisable(py, Some(on_poll.bind(py)));
                         }
                     }
@@ -153,9 +163,10 @@ impl Schedule {
         let thread = thread::Builder::new()
             .name("aloy-polling".into())
             .spawn(move || {
-                runner.watch(clock, || {
+                runner.watch(clock, || match (&wake).write(&[0]) {
+                    Ok(_) => true,
                     // A full socket already holds a wake-up.
-                    let _ = (&wake).write(&[0]);
+                    Err(error) => error.kind() == io::ErrorKind::WouldBlock,
                 });
             })?;
         *watch = Some(Watch { wakes, thread });

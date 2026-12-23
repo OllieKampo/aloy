@@ -33,16 +33,15 @@ import heapq
 import math
 import platform
 import select
-import socket
 import statistics
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from functools import partial
 
 from aloy.polling import _core
+from aloy.polling._loop import polls
 
 FETCH = 0.002
 # Time for a scheduler's threads to start before the first fetch is due.
@@ -229,32 +228,18 @@ async def rust_loop(run: Run) -> None:
     tasks: dict[int, asyncio.Task[None]] = {}
     schedule = rust_schedule(run)
 
-    def tick() -> None:
-        for source, due in schedule.take_due(clock()):
-            start_task(loop, tasks, run, source, due)
-            tasks[source].add_done_callback(partial(finish, source))
-
-    def finish(source: int, _task: asyncio.Task[None]) -> None:
+    async def fetch(source: int, due: float) -> None:
+        run.note(due)
+        await asyncio.sleep(FETCH)
         schedule.finish(source, clock())
 
-    async def read(wakes: socket.socket) -> None:
-        while True:
-            await loop.sock_recv(wakes, 64)
-            tick()
+    def begin(source: int, due: float) -> None:
+        # Started here, as start_task does.
+        tasks[source] = asyncio.Task(fetch(source, due), loop=loop, eager_start=True)
 
-    with socket.socket(fileno=schedule.watch()) as wakes:
-        # Windows' default loop has no add_reader, but reads sockets itself.
-        if sys.platform == "win32":
-            reader = loop.create_task(read(wakes))
-        else:
-            loop.add_reader(wakes, tick)
+    async with polls(schedule, begin):
         await asyncio.sleep(run.end - clock())
-        schedule.stop()
-        if sys.platform == "win32":
-            reader.cancel()
-        else:
-            loop.remove_reader(wakes)
-        await asyncio.gather(*tasks.values())
+    await asyncio.gather(*tasks.values())
 
 
 def start_task(

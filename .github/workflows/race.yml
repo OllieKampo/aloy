@@ -32,6 +32,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the package for release
         run: uv venv ../race && VIRTUAL_ENV=../race uv pip install ./packages/polling
+      - name: Test the package
+        run: |
+          cargo test -p aloy-polling-core
+          VIRTUAL_ENV=../race uv pip install pytest hypothesis
+          for i in 1 2 3 4 5; do
+            VIRTUAL_ENV=../race uv run --active --no-project \
+              pytest -q -c pyproject.toml packages/polling/tests/test_schedule.py
+          done
       - name: Race the schedulers
         run: >
           VIRTUAL_ENV=../race uv run --active --no-project

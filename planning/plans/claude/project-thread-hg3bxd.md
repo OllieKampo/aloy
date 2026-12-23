@@ -22,8 +22,8 @@ replaces the branch's pure-Python outcome.
 
 1. The race runs on Linux, macOS and Windows. By the median of five
    rounds, Rust's 99th percentile is at most half of Python's for one
-   asyncio source on Linux, and nowhere over 10% later. If it is later
-   anywhere, work stops and Oliver decides.
+   asyncio source on Linux, and nowhere over 10% later. Eight of 96 cases
+   were later, six of them asyncio on Macs. Oliver accepted them.
 2. A property test holds the schedule to a simple model: fixed rate,
    skipped overlaps, a restarted count, sources added and removed.
 3. A manual clock can step the schedule, so tests never wait.
@@ -35,13 +35,12 @@ replaces the branch's pure-Python outcome.
 
 - [x] `build(polling): bring back the crates and the rust contender`
 - [x] `test(polling): race the schedulers on macos and windows`
-- [ ] `feat(polling): add the schedule to the rust core`
-- [ ] `feat(polling): run the schedule on threads`
-- [ ] `feat(polling): run the schedule on an event loop`
+- [x] `feat(polling): add the schedule to the rust core`
+- [x] `feat(polling): run the schedule on threads`
+- [x] `feat(polling): run the schedule on an event loop`
 - [ ] `docs(polling): record the rust scheduler`
 
 ## Next step
 
-The first race broke criterion 1, so Oliver asked for its slow cases to
-be fixed. Read the second `Race` run, then ask him. Remove `race.yml` and
-`probe.yml` before the pull request.
+Read the last `Race` run, which also tests every platform. Record the
+result, and remove `race.yml` and `probe.yml`.

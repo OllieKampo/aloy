@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 use crate::alarm::{Alarm, lock};
 use crate::schedule::{Poll, Schedule};
 
+/// How long to wait before calling an event loop again that was not reached.
+const RETRY: Duration = Duration::from_millis(1);
+
 /// The caller's clock, which counts from a moment of its own.
 #[derive(Clone, Copy, Debug)]
 pub struct Clock {
@@ -146,8 +149,9 @@ impl Runner {
 
     /// Watches the clock on this thread until the runner stops. Each time a
     /// poll falls due it calls `wake`, then waits for the event loop to
-    /// [`take_due`](Self::take_due).
-    pub fn watch(&self, clock: Clock, wake: impl Fn()) {
+    /// [`take_due`](Self::take_due). `wake` says whether it reached the loop,
+    /// and is soon called again if not.
+    pub fn watch(&self, clock: Clock, wake: impl Fn() -> bool) {
         let mut state = lock(&self.state);
         state.watched = true;
         while !state.stopped {
@@ -156,8 +160,13 @@ impl Runner {
             state = if left.is_zero() {
                 state.called = true;
                 drop(state);
-                wake();
-                lock(&self.state)
+                let woken = wake();
+                let mut state = lock(&self.state);
+                if !woken {
+                    state.called = false;
+                    state = self.alarm.wait(&self.state, state, RETRY);
+                }
+                state
             } else {
                 self.alarm.wait(&self.state, state, left)
             };
@@ -236,6 +245,7 @@ impl Drop for Due<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::thread;
 
@@ -306,9 +316,7 @@ mod tests {
         thread::scope(|scope| {
             let _stop = Stop(&runner);
             scope.spawn(|| {
-                runner.watch(Clock::new(Duration::ZERO), || {
-                    let _ = sent.send(());
-                });
+                runner.watch(Clock::new(Duration::ZERO), || sent.send(()).is_ok());
             });
             let [first, second, third] =
                 [(); 3].map(|()| runner.update(|s| s.add(HOUR, Duration::ZERO)));
@@ -322,6 +330,25 @@ mod tests {
             assert!(wakes.try_recv().is_err());
             runner.update(|schedule| schedule.add(HOUR, Duration::ZERO));
             assert_eq!(wakes.recv(), Ok(()));
+        });
+    }
+    #[test]
+    fn a_watcher_calls_again_when_it_does_not_reach_the_loop() {
+        let runner = Runner::new().expect("a runner");
+        let (sent, calls) = mpsc::channel();
+        let reached = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let _stop = Stop(&runner);
+            scope.spawn(|| {
+                runner.watch(Clock::new(Duration::ZERO), || {
+                    sent.send(()).is_ok() && reached.load(Ordering::Relaxed)
+                });
+            });
+            runner.update(|schedule| schedule.add(HOUR, Duration::ZERO));
+            for _ in 0..3 {
+                assert_eq!(calls.recv(), Ok(()));
+            }
+            reached.store(true, Ordering::Relaxed);
         });
     }
 }
