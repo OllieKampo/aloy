@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ticker;
+
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

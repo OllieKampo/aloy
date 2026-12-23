@@ -34,11 +34,12 @@ pure-Python wheel, if Python holds.
 ## Commit points
 
 - [x] `docs(polling): settle empty snapshots and read timeouts`
-- [ ] `test(polling): race a python scheduler against a rust one`
-- [ ] `build(polling): ship one pure-python wheel`
+- [x] `test(polling): race a python scheduler against a rust one`
 - [ ] `ci: release a pure-python package whole`
+- [ ] `build(polling): ship one pure-python wheel`
 - [ ] `docs: claim rust only where it is used`
 
 ## Next step
 
-Write the two prototype schedulers and the benchmark that times them.
+Python held. Teach the wheel and release tools to take a package with no
+`Cargo.toml`, then drop polling's crates.
