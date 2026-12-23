@@ -35,7 +35,7 @@ and the reasons for each choice. Read it before changing that package.
   docstrings, and `_core.pyi`, the stubs for the compiled module.
 - `packages/<area>/tests/`: pytest and hypothesis.
 - `packages/<area>/benches/` and `core/benches/`: races against rivals,
-  run only by `just bench <area>`.
+  run only by `just bench <area>`, or `just jitter` for polling.
 - `packages/<area>/API.txt`: a snapshot of the public API.
 - `crates/aloy/`: the `aloy` crate, which re-exports each published core.
 - `bundle/`: the `aloy` distribution, which installs every released
