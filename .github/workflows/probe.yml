@@ -1,0 +1,79 @@
+# Temporary: how late each kind of timed wait ends on a Mac.
+name: Probe
+
+on:
+  push:
+    branches: [claude/project-thread-hg3bxd]
+    paths: [.github/workflows/probe.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    steps:
+      - uses: astral-sh/setup-uv@v7
+      - name: Time the waits
+        run: |
+          cat > probe.py <<'PROBE'
+          """How late each kind of timed wait ends on a Mac."""
+          import ctypes, select, statistics, sys, threading, time, asyncio
+          lib = ctypes.CDLL(None)
+          clock = time.perf_counter
+          N, STEP = 60, 0.018
+          T = select.KQ_FILTER_TIMER
+          USEC = 2
+          def kq_timer(flags):
+              def make():
+                  kq = select.kqueue()
+                  def wait(s):
+                      kq.control([select.kevent(1, T, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, USEC | flags, int(s * 1e6))], 1, None)
+                  return wait
+              return make
+          def kq_timeout():
+              kq = select.kqueue()
+              return lambda s: kq.control(None, 1, s)
+          def sel(): return lambda s: select.select([], [], [], s)
+          def pol():
+              p = select.poll(); return lambda s: p.poll(s * 1e3)
+          def cond():
+              c = threading.Condition()
+              def wait(s):
+                  with c: c.wait(s)
+              return wait
+          class TB(ctypes.Structure): _fields_ = [("n", ctypes.c_uint32), ("d", ctypes.c_uint32)]
+          def mach():
+              tb = TB(); lib.mach_timebase_info(ctypes.byref(tb)); lib.mach_absolute_time.restype = ctypes.c_uint64
+              lib.mach_wait_until.argtypes = [ctypes.c_uint64]
+              return lambda s: lib.mach_wait_until(lib.mach_absolute_time() + int(s * 1e9 * tb.d / tb.n))
+          WAITS = {"time.sleep": lambda: time.sleep, "condition": cond, "select": sel, "poll": pol,
+            "mach_wait_until": mach, "kqueue timeout": kq_timeout, "kqueue timer": kq_timer(0),
+            "kqueue timer critical": kq_timer(0x20)}
+          def measure(make, out):
+              wait = make()
+              for _ in range(N):
+                  t = clock(); wait(STEP); out.append((clock() - t - STEP) * 1e3)
+                  end = clock() + 0.002
+                  while clock() < end: pass
+          def show(name, out):
+              out.sort(); print(f"| {name} | {statistics.median(out):.2f} | {out[int(len(out)*.99)]:.2f} |", flush=True)
+          def in_thread(make, out, qos):
+              if qos: lib.pthread_set_qos_class_self_np(qos, 0)
+              measure(make, out)
+          lib.qos_class_self.restype = ctypes.c_uint
+          print(sys.version, "main thread's class", hex(lib.qos_class_self()))
+          for rnd in range(2):
+              for name, make in WAITS.items():
+                  out = []; measure(make, out); show(f"{name}, main thread", out)
+                  for label, qos in [("", 0), (", user interactive", 0x21)]:
+                      out = []; t = threading.Thread(target=in_thread, args=(make, out, qos)); t.start(); t.join()
+                      show(f"{name}, other thread{label}", out)
+          PROBE
+          uv run --no-project --python 3.12 python probe.py
