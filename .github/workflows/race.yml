@@ -10,10 +10,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: race-${{ github.ref }}
-  cancel-in-progress: true
-
 defaults:
   run:
     shell: bash

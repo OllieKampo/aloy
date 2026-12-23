@@ -40,6 +40,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 
 from aloy.polling import _core
 
@@ -225,18 +226,16 @@ async def python_loop(run: Run) -> None:
 
 async def rust_loop(run: Run) -> None:
     loop = asyncio.get_running_loop()
-    tasks: set[asyncio.Task[None]] = set()
+    tasks: dict[int, asyncio.Task[None]] = {}
     schedule = rust_schedule(run)
-
-    async def fetch(source: int, due: float) -> None:
-        await run.fetch_async(due)
-        schedule.finish(source, clock())
 
     def tick() -> None:
         for source, due in schedule.take_due(clock()):
-            task = asyncio.Task(fetch(source, due), loop=loop, eager_start=True)
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
+            start_task(loop, tasks, run, source, due)
+            tasks[source].add_done_callback(partial(finish, source))
+
+    def finish(source: int, _task: asyncio.Task[None]) -> None:
+        schedule.finish(source, clock())
 
     async def read(wakes: socket.socket) -> None:
         while True:
@@ -255,7 +254,7 @@ async def rust_loop(run: Run) -> None:
             reader.cancel()
         else:
             loop.remove_reader(wakes)
-        await asyncio.gather(*tasks)
+        await asyncio.gather(*tasks.values())
 
 
 def start_task(
