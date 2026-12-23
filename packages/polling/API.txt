@@ -1,1 +1,17 @@
+class aloy.polling.EmptyReadingError(...)
+    extends builtins.LookupError
+class aloy.polling.Reading(value=..., *, at=None, age=0.0, status='fresh', error=None)
+    extends typing.Generic
+    def __eq__(self, other)
+    __final__: bool
+    def __hash__(self)
+    def __init__(self, value=..., *, at=None, age=0.0, status='fresh', error=None)
+    def __reduce__(self)
+    def __repr__(self)
+    age: property
+    at: property
+    error: property
+    status: property
+    value: property
+    def value_or(self, default)
 aloy.polling.__version__: str

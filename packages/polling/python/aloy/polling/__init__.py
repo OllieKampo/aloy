@@ -9,5 +9,6 @@ True
 """
 
 from aloy.polling._core import __version__
+from aloy.polling._reading import EmptyReadingError, Reading
 
-__all__ = ["__version__"]
+__all__ = ["EmptyReadingError", "Reading", "__version__"]
