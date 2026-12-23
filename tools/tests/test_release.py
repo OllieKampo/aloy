@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 import release
-from wheels import ROOT, WHEEL_KINDS
+from wheels import ROOT, WHEEL_KINDS, is_pure
 
 # The platform tags of each runner's wheels, as its release job names them.
 TAGS = {
@@ -23,6 +23,7 @@ TAGS = {
 }
 # Three wheel kinds for each of the seven platforms.
 WHOLE = 21
+PURE = "aloy_probe-0.1.0-py3-none-any.whl"
 
 
 def wheel_names(stem: str, runners: list[str] | None = None) -> list[str]:
@@ -39,10 +40,10 @@ def build(dist: Path, without: str = "") -> None:
     dist.mkdir()
     for candidate in release.plan(dry_run=True):
         stem = release.file_stem(candidate)
-        if candidate.kind == "package":
-            names = [*wheel_names(stem), f"{stem}.tar.gz"]
-        elif candidate.kind == "bundle":
+        if candidate.kind == "bundle" or is_pure(candidate.folder):
             names = [f"{stem}-py3-none-any.whl", f"{stem}.tar.gz"]
+        elif candidate.kind == "package":
+            names = [*wheel_names(stem), f"{stem}.tar.gz"]
         else:
             names = []
         for name in names:
@@ -129,7 +130,9 @@ def test_stage_copies_a_whole_release(tmp_path: Path) -> None:
     bundle = sorted(path.name for path in (tmp_path / "dist/bundle").iterdir())
     released = [r for r in release.plan(dry_run=True) if r.kind == "package"]
     wheels = [name for name in packages if name.endswith(".whl")]
-    assert released and len(wheels) == WHOLE * len(released)
+    pure = [r for r in released if is_pure(r.folder)]
+    compiled = len(released) - len(pure)
+    assert compiled and len(wheels) == WHOLE * compiled + len(pure)
     assert len(bundle) == 2
     built = sorted(path.name for path in (tmp_path / "wheels").iterdir())
     assert sorted([*packages, *bundle]) == built
@@ -155,3 +158,65 @@ def test_stage_refuses_a_bundle_not_tested_on_every_platform(
     with pytest.raises(SystemExit, match="was not tested on every platform"):
         stage(tmp_path)
     assert not (tmp_path / "dist").exists()
+
+
+@pytest.fixture
+def pure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> release.Release:
+    """Make a package with no Cargo.toml the only thing a release takes."""
+    folder = tmp_path / "packages" / "probe"
+    folder.mkdir(parents=True)
+    package = release.Release("package", "aloy-probe", "0.1.0", folder)
+    monkeypatch.setattr(release, "plan", lambda dry_run=False: [package])
+    (tmp_path / "wheels").mkdir()
+    (tmp_path / "wheels" / "aloy_probe-0.1.0.tar.gz").touch()
+    return package
+
+
+def test_stage_takes_one_pure_wheel_as_a_whole_release(
+    tmp_path: Path, pure: release.Release
+) -> None:
+    (tmp_path / "wheels" / PURE).touch()
+    stage(tmp_path)
+    staged = sorted(path.name for path in (tmp_path / "dist/packages").iterdir())
+    assert staged == [PURE, "aloy_probe-0.1.0.tar.gz"]
+
+
+@pytest.mark.parametrize(
+    ("wheels", "message"),
+    [
+        ([], "lacks the wheels or the sdist"),
+        (wheel_names("aloy_probe-0.1.0"), "lacks 1 wheel: py3-none-any from ubuntu-"),
+    ],
+    ids=["none", "compiled"],
+)
+def test_stage_refuses_a_pure_package_without_its_wheel(
+    tmp_path: Path, pure: release.Release, wheels: list[str], message: str
+) -> None:
+    for name in wheels:
+        (tmp_path / "wheels" / name).touch()
+    with pytest.raises(SystemExit, match=message):
+        stage(tmp_path)
+    assert not (tmp_path / "dist").exists()
+
+
+def test_stage_refuses_a_compiled_package_with_only_a_pure_wheel(
+    tmp_path: Path, pure: release.Release
+) -> None:
+    (pure.folder / "Cargo.toml").touch()
+    (tmp_path / "wheels" / PURE).touch()
+    with pytest.raises(SystemExit, match="lacks 21 wheels"):
+        stage(tmp_path)
+
+
+def test_every_candidates_version_is_its_own() -> None:
+    for candidate in release.candidates():
+        if candidate.kind == "package" and is_pure(candidate.folder):
+            project = release.read_toml(candidate.folder / "pyproject.toml")
+            assert candidate.version == project["project"]["version"]
+
+
+def test_release_workflow_uploads_a_pure_wheel_once() -> None:
+    # Two artifacts with a file of one name would overwrite each other.
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert "            !target/wheels/*-py3-none-any.whl\n" in workflow
+    assert workflow.count("            target/wheels/*-py3-none-any.whl\n") == 1

@@ -35,11 +35,10 @@ pure-Python wheel, if Python holds.
 
 - [x] `docs(polling): settle empty snapshots and read timeouts`
 - [x] `test(polling): race a python scheduler against a rust one`
-- [ ] `ci: release a pure-python package whole`
+- [x] `ci: release a pure-python package whole`
 - [ ] `build(polling): ship one pure-python wheel`
 - [ ] `docs: claim rust only where it is used`
 
 ## Next step
 
-Python held. Teach the wheel and release tools to take a package with no
-`Cargo.toml`, then drop polling's crates.
+Python held. Drop polling's crates and build it with hatchling.

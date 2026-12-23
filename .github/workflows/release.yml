@@ -20,6 +20,7 @@ on:
       - tools/release.py
       - tools/wheels.py
       - bundle/**
+      - packages/*/pyproject.toml
       - packages/*/Cargo.toml
       - packages/*/core/Cargo.toml
       - crates/*/Cargo.toml
@@ -97,16 +98,19 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.os }}
-          path: target/wheels/aloy_*.whl
+          path: |
+            target/wheels/aloy_*.whl
+            !target/wheels/*-py3-none-any.whl
           if-no-files-found: error
-      # The sdists and the bundle are the same on every platform: keep one.
+      # The sdists, the bundle and the wheels with no compiled code are the
+      # same on every platform: keep one of each.
       - if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v7
         with:
-          name: wheels-sdists-and-bundle
+          name: wheels-sdists-and-pure
           path: |
             target/wheels/*.tar.gz
-            target/wheels/aloy-*.whl
+            target/wheels/*-py3-none-any.whl
           if-no-files-found: error
 
   crates:

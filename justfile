@@ -35,7 +35,7 @@ lint:
 
 # Run the Rust and Python tests: `just test` or `just test graphs`.
 test package="":
-    cargo test {{ if package == "" { "" } else { "-p aloy-" + package + "-core" } }}
+    {{ if package == "" { "cargo test" } else if path_exists("packages/" + package + "/core") == "true" { "cargo test -p aloy-" + package + "-core" } else { "" } }}
     {{ uv }} pytest {{ if package == "" { "" } else { "packages/" + package + "/tests packages/" + package + "/python" } }}
 
 # Type-check the Python layers and compare the stubs with the compiled modules.
@@ -65,7 +65,7 @@ rules:
 
 # Run a package's benchmarks against its named baseline.
 bench package:
-    cargo bench -p aloy-{{ package }}-core
+    {{ if path_exists("packages/" + package + "/core") == "true" { "cargo bench -p aloy-" + package + "-core" } else { "" } }}
     {{ uv }} --group bench pytest packages/{{ package }}/benches --benchmark-only --benchmark-columns=min,mean,stddev,rounds --benchmark-sort=mean
 
 # Time how late polls start. Leave the machine idle for the five minutes it takes.
