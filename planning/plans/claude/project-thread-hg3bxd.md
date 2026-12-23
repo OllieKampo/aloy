@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-23
 
 **Goal:** [aloy-polling 0.1](../../milestones/polling-0.1.md), G2
 
@@ -47,4 +47,4 @@ and one more.
 
 ## Next step
 
-Agree the plan with Oliver.
+Write `Reading`, from "What a reading holds" in `docs/polling.md`.
