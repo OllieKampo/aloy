@@ -1,8 +1,10 @@
 """The private schedule: by hand, on threads, on event loops, under stress."""
 
 import asyncio
+import copy
 import gc
 import math
+import pickle
 import random
 import sys
 import threading
@@ -11,6 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from time import perf_counter
+from typing import cast
 
 import pytest
 from hypothesis import given, settings
@@ -147,14 +150,14 @@ def test_a_time_that_cannot_be_is_refused(bad: float) -> None:
         ("now", lambda: schedule.finish(source, bad)),
     ]
     for name, call in calls:
-        with pytest.raises(ValueError, match=f"^{name} must be a finite number"):
+        with pytest.raises(ValueError, match=rf"^{name} must be from \S+ to 1\.8e19 "):
             call()
     assert schedule.take_due(0.0) == [(source, 0.0)]
 
 
 @pytest.mark.parametrize("interval", [0.0, 1e-12])
 def test_an_interval_of_nothing_is_refused(interval: float) -> None:
-    with pytest.raises(ValueError, match="interval must be more than 0"):
+    with pytest.raises(ValueError, match="^interval must be from 1e-9 to "):
         Schedule().add(interval, 0.0)
 
 
@@ -259,6 +262,14 @@ def test_a_stopped_schedule_stays_stopped() -> None:
     schedule.stop()
     schedule.stop()
     schedule.run(lambda *_: pytest.fail("a stopped schedule ran a poll"))
+    assert schedule.next_due() is None
+    assert schedule.take_due(HOUR) == []
+
+
+@pytest.mark.parametrize("duplicate", [copy.copy, copy.deepcopy, pickle.dumps])
+def test_a_schedule_is_not_copied(duplicate: Callable[[object], object]) -> None:
+    with pytest.raises(TypeError, match="Schedule"):
+        duplicate(Schedule())
 
 
 def test_threads_that_change_a_running_schedule_never_overlap_a_fetch() -> None:
@@ -352,11 +363,56 @@ def test_an_event_loop_polls_each_source_at_its_rate(
         runner.run(asyncio.wait_for(main(), LIMIT))
 
 
+class Counted:
+    """A schedule that counts how often the event loop asks it for polls."""
+
+    def __init__(self) -> None:
+        self.schedule, self.asked = Schedule(), 0
+
+    def take_due(self, now: float) -> list[tuple[int, float]]:
+        self.asked += 1
+        # A loop that spins may never let the test go on to its own checks.
+        assert self.asked < 1000
+        return self.schedule.take_due(now)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.schedule, name)
+
+
+@pytest.mark.parametrize("make_loop", [asyncio.new_event_loop, NoReaders])
+def test_an_event_loop_rests_between_polls_and_after_a_stop(
+    make_loop: Callable[[], asyncio.AbstractEventLoop],
+) -> None:
+    async def main() -> None:
+        counted, ran = Counted(), asyncio.Queue()
+        schedule = cast(Schedule, counted)
+        async with polls(schedule, lambda source, _: ran.put_nowait(source)):
+            source = schedule.add(0.001, perf_counter())
+            assert await ran.get() == source
+            await asyncio.sleep(0.02)
+            assert counted.asked == 1
+            schedule.finish(source, perf_counter())
+            schedule.stop()
+            await asyncio.sleep(0.02)
+            assert ran.empty()
+            # A poll may have fallen due just before the stop.
+            assert counted.asked <= 2
+
+        counted = Counted()
+        counted.schedule.stop()
+        async with polls(cast(Schedule, counted), pytest.fail):
+            await asyncio.sleep(0.02)
+        assert counted.asked == 0
+
+    with asyncio.Runner(debug=True, loop_factory=make_loop) as runner:
+        runner.run(asyncio.wait_for(main(), LIMIT))
+
+
 def test_one_event_loop_can_watch_a_schedule() -> None:
     async def main() -> None:
         schedule = Schedule()
         async with polls(schedule, lambda *_: None):
-            with pytest.raises(RuntimeError, match="being watched already"):
+            with pytest.raises(RuntimeError, match="has watched this schedule already"):
                 schedule.watch()
 
     asyncio.run(main())

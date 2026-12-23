@@ -83,6 +83,13 @@ impl Runner {
         self.change(&mut lock(&self.state), change)
     }
 
+    /// When the next poll is due, or `None` if there is none to wait for, as
+    /// once the runner has stopped.
+    pub fn next_due(&self) -> Option<Duration> {
+        let state = lock(&self.state);
+        state.schedule.next_due().filter(|_| !state.stopped)
+    }
+
     fn change<R>(&self, state: &mut State, change: impl FnOnce(&mut Schedule) -> R) -> R {
         let before = state.next_due().unwrap_or(Duration::MAX);
         let result = change(&mut state.schedule);
@@ -111,7 +118,8 @@ impl Runner {
             let next = state.next_due();
             if next.is_some_and(|due| due <= now) {
                 state.coming += 1;
-                // Each thread that wakes wakes two, while more are due.
+                // Each thread that wakes wakes two, while more are due. One
+                // would do, but without the GIL 200 polls then start later.
                 let watch = !state.watched;
                 let more = state.next_due().is_some_and(|due| due <= now);
                 // First, or they would wake only to wait for the lock.
@@ -173,10 +181,14 @@ impl Runner {
         }
     }
 
-    /// Takes every poll that is due by `now`, earliest first. The caller
-    /// finishes each one through [`update`](Self::update).
+    /// Takes every poll that is due by `now`, earliest first, and none once
+    /// the runner has stopped. The caller finishes each one through
+    /// [`update`](Self::update).
     pub fn take_due(&self, now: Duration) -> Vec<Poll> {
         let mut state = lock(&self.state);
+        if state.stopped {
+            return Vec::new();
+        }
         if state.called {
             state.called = false;
             self.alarm.ring();
@@ -338,6 +350,7 @@ mod tests {
             assert_eq!(wakes.recv(), Ok(()));
         });
     }
+
     #[test]
     fn a_watcher_calls_again_when_it_does_not_reach_the_loop() {
         let runner = Runner::new().expect("a runner");
@@ -357,6 +370,47 @@ mod tests {
             reached.store(true, Ordering::Relaxed);
         });
     }
+
+    #[test]
+    fn a_stopped_runner_has_no_polls_left() {
+        let runner = Runner::new().expect("a runner");
+        runner.update(|schedule| schedule.add(HOUR, Duration::ZERO));
+        assert_eq!(runner.next_due(), Some(Duration::ZERO));
+        runner.stop();
+        assert_eq!(runner.next_due(), None);
+        assert!(runner.take_due(HOUR).is_empty());
+    }
+
+    #[test]
+    fn a_thread_that_leaves_for_a_poll_hands_on_the_watch() {
+        let runner = Runner::new().expect("a runner");
+        let [slow, next] =
+            [MS * 40, MS * 60].map(|first| runner.update(|schedule| schedule.add(HOUR, first)));
+        let (sent, polls) = mpsc::channel();
+        let gate = Mutex::new(());
+        thread::scope(|scope| {
+            let _stop = Stop(&runner);
+            let shut = lock(&gate);
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    runner.run(Clock::new(Duration::ZERO), |due| {
+                        due.for_each(|poll| {
+                            if poll.source == slow {
+                                drop(lock(&gate));
+                            }
+                            sent.send(poll).unwrap_or_default();
+                        });
+                    });
+                });
+            }
+            // One thread waits for the slow poll, and is then held at the
+            // gate. The other had nothing to do, and must watch in its place.
+            let poll = polls.recv_timeout(Duration::from_secs(10));
+            assert_eq!(poll.map(|poll| poll.source), Ok(next));
+            drop(shut);
+        });
+    }
+
     #[test]
     fn a_thread_that_finds_no_poll_hands_on_the_next() {
         let runner = Runner::new().expect("a runner");
