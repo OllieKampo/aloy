@@ -36,9 +36,9 @@ pure-Python wheel, if Python holds.
 - [x] `docs(polling): settle empty snapshots and read timeouts`
 - [x] `test(polling): race a python scheduler against a rust one`
 - [x] `ci: release a pure-python package whole`
-- [ ] `build(polling): ship one pure-python wheel`
+- [x] `build(polling): ship one pure-python wheel`
 - [ ] `docs: claim rust only where it is used`
 
 ## Next step
 
-Python held. Drop polling's crates and build it with hatchling.
+Correct the family-wide "Rust cores" wording, then finish the branch.

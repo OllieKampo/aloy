@@ -33,9 +33,11 @@ and the reasons for each choice. Read it before changing that package.
   errors and releases the interpreter. It holds no algorithms.
 - `packages/<area>/python/aloy/<area>/`: the public Python API, its
   docstrings, and `_core.pyi`, the stubs for the compiled module.
+- A package with no compiled code, such as `polling`, has no `core/`,
+  `src/`, `Cargo.toml` or `_core.pyi`.
 - `packages/<area>/tests/`: pytest and hypothesis.
 - `packages/<area>/benches/` and `core/benches/`: races against rivals,
-  run only by `just bench <area>`.
+  run only by `just bench <area>`. `just jitter` times polling's scheduler.
 - `packages/<area>/API.txt`: a snapshot of the public API.
 - `crates/aloy/`: the `aloy` crate, which re-exports each published core.
 - `bundle/`: the `aloy` distribution, which installs every released

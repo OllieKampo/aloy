@@ -1,13 +1,14 @@
 """A fresh local copy of remote state, with its age and status.
 
 Every public name is listed in ``__all__`` and documented with a runnable
-example. The compiled module ``_core`` is private.
+example.
 
 >>> import aloy.polling
 >>> isinstance(aloy.polling.__version__, str)
 True
 """
 
-from aloy.polling._core import __version__
-
 __all__ = ["__version__"]
+
+# Also in pyproject.toml. A test holds the two together.
+__version__ = "0.1.0"

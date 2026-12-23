@@ -3,9 +3,7 @@
 import subprocess
 import sys
 import sysconfig
-import tomllib
 from importlib.metadata import version
-from pathlib import Path
 
 import pytest
 
@@ -14,16 +12,6 @@ import aloy.polling as package
 
 def test_version_matches_the_installed_distribution() -> None:
     assert package.__version__ == version("aloy-polling")
-
-
-def test_core_version_is_the_core_crates_own() -> None:
-    from aloy.polling import _core
-
-    # The core is versioned apart from the package, so its own manifest
-    # says what the compiled module must report.
-    manifest = Path(__file__).parent.parent / "core" / "Cargo.toml"
-    core = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]
-    assert _core.__core_version__ == core["version"]
 
 
 def test_aloy_is_a_namespace_shared_between_distributions() -> None:

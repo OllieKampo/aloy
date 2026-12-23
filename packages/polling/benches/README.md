@@ -16,7 +16,10 @@ the machine and the interpreter allow.
 The rule was set before the race. Rust is chosen only if its 99th
 percentile is at most half of Python's and at least 1 ms lower, in some
 case and in every round of it. In no case was it both, so the scheduler is
-Python.
+Python. The Rust prototype went with the package's crates, and the
+[last commit that has it](https://github.com/OllieKampo/aloy/commit/8290f8b32deb374614425cef09f23b3b59bc7085)
+still runs the whole race. `just jitter` now times the Python one and the
+bare sleep.
 
 One source falls due every 20 ms, and 200 fall due together every half
 second. "Busy" is one more thread of plain Python that never waits. 99th

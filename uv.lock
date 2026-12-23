@@ -30,6 +30,7 @@ source = { editable = "packages/graphs" }
 
 [[package]]
 name = "aloy-polling"
+version = "0.1.0"
 source = { editable = "packages/polling" }
 
 [[package]]

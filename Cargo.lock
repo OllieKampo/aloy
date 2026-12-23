@@ -64,18 +64,6 @@ name = "aloy-graphs-core"
 version = "0.1.0"
 
 [[package]]
-name = "aloy-polling"
-version = "0.1.0"
-dependencies = [
- "aloy-polling-core",
- "pyo3",
-]
-
-[[package]]
-name = "aloy-polling-core"
-version = "0.1.0"
-
-[[package]]
 name = "aloy-structures"
 version = "0.1.1"
 dependencies = [
