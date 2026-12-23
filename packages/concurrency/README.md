@@ -2,14 +2,15 @@
 
 Channels with `select`, atomics and locks, for threads and asyncio.
 
-> **Status: skeleton.** No public API yet. `Channel`, `select`, timer
-> channels, `AtomicInt`, `AtomicRef`, `RWLock`, `ConcurrentMap` and
-> `synchronized` are planned for 0.1.
+> **Status: skeleton.** No public API yet. `Channel`, `select`, `tick`,
+> `CancelToken`, `AtomicInt`, `AtomicRef`, `RWLock` and `ConcurrentMap`
+> are planned for 0.1.
 
 ## Use it when
 
 - A thread must wait for whichever of several queues has something first.
 - A thread and an asyncio task need to pass values through one queue.
+- Many threads and tasks must stop on one signal, or share one deadline.
 - You are on free-threaded Python and need a counter, a reference or a
   dictionary update to happen in one atomic step.
 - Many readers and an occasional writer share one structure.
@@ -19,7 +20,7 @@ Channels with `select`, atomics and locks, for threads and asyncio.
 - One producer and one consumer on threads is all you have:
   `queue.Queue` already does that.
 - You need a rate limiter or a publish and subscribe hub: neither is here.
-- You need a loop that runs at a fixed rate: use `aloy-polling`.
+- You need a job on a timer with retries and health: use `aloy-polling`.
 
 ## Install
 

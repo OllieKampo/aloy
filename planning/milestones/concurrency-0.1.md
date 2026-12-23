@@ -3,28 +3,31 @@
 **Status:** Planned
 
 Channels with `select`, atomics and locks, for threads and asyncio.
-[`docs/concurrency.md`](../../docs/concurrency.md) has the calls and the
-reasoning. Before work starts, check whether a maintained library that
-bridges a queue between threads and asyncio already offers `select`.
+[`docs/concurrency.md`](../../docs/concurrency.md) has the calls, the
+guarantees and the reasoning. The channels, `select`, the token, the
+atomics and `RWLock` have a Rust core. `ConcurrentMap` is plain Python.
 
 ## Goals
 
 | Id | Goal | Done when | Status |
 | --- | --- | --- | --- |
-| G1 | `Channel`, bounded or unbounded, that can be closed | It carries at least twice the throughput of `queue.Queue` between threads, and a full channel holds its sender back | To do |
-| G2 | `select`, with `tick` and `after` | A thread receives from whichever channel is ready first, no channel is starved, and a timer is an ordinary channel | To do |
-| G3 | Async twins on the same objects | One channel passes values between a thread and an asyncio task in both directions | To do |
-| G4 | `AtomicInt`, `AtomicRef`, `RWLock` and `synchronized` | A counter loses no increments under contention, and a waiting writer is not starved by readers | To do |
-| G5 | `ConcurrentMap` | `update` and `get_or_insert` are atomic under contention. This is the first piece cut if it misbehaves | To do |
-| G6 | Proof on free-threaded Python | Every primitive passes a multi-threaded stress test with the GIL off, throughput rises with thread count, and the comparison with ft_utils and cereggii is reported | To do |
+| G1 | `Channel`, bounded or unbounded, that can be closed | With no capacity and at a capacity of 100, it carries at least twice the throughput of `queue.Queue` between threads, and at a capacity of 1 no less, with the GIL and without it. A full channel holds its sender back, or drops its oldest value if told to, and `receive_many` never waits for a full batch | To do |
+| G2 | `select`, with `tick` and `CancelToken` | A thread receives from whichever source is ready first, a set token comes before any value, no channel is starved, and `select` ends once every channel has closed, whatever ticks are left. A slow receiver gets one tick, and ticks keep time on Linux, macOS and Windows | To do |
+| G3 | Async twins on the same objects | One channel passes values between a thread and an asyncio task in both directions. No value is lost or repeated when waits are cancelled or time out, on threads and on asyncio. A blocking call on a running event loop raises, and Ctrl-C ends a blocked call on each system | To do |
+| G4 | `AtomicInt`, `AtomicRef` and `RWLock` | A counter loses no increments under contention, and a waiting writer is not starved by readers. Uncontended, `AtomicInt` is at least twice as fast as a lock around an int, and an `RWLock` read as one of readerwriterlock | To do |
+| G5 | `ConcurrentMap`, in plain Python | `update_value` and `get_or_insert` are atomic under contention, a missing key is made once, and a slow function holds up changes to its own key alone | To do |
+| G6 | Proof on free-threaded Python | Every primitive passes a multi-threaded stress test with the GIL off. As threads are added, a channel stays ahead of `queue.Queue` and an atomic stays ahead of a lock, and the comparison with cereggii is reported | To do |
 | G7 | An agent can use the package unaided | The `first-use-tester` agent passes every task in `tests/agent_tasks.md` on its first attempt | To do |
 | G8 | Released | `aloy-concurrency` 0.1.0 is on PyPI and in the `aloy` bundle | To do |
 
 ## Not in this milestone
 
 - Waiting to send on several channels at once.
-- Rate limiters and a publish and subscribe hub.
-- Loops that run at a fixed rate, which `aloy-polling` provides.
+- Rate limiters and a publish and subscribe hub. Broadcasting to many
+  subscribers waits with the hub, and until then is a loop over channels
+  that drop their oldest value.
+- A `synchronized` decorator, which wrapt has.
+- Jobs on a timer with retries and health, which `aloy-polling` provides.
 
 ## Outcome
 

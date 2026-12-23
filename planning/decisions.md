@@ -4,6 +4,15 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-23 · `aloy-concurrency` 0.1 has ten public names. `CancelToken` joins: a flag set once, by a call or by a timeout, that wakes every thread and task waiting on it and that `select` accepts. `after` goes, since a token with a timeout does its job, and `synchronized` goes, since wrapt has it. `ConcurrentMap` stays for convenience and is plain Python, and its atomic change is `update_value`, because `update` on a mapping is its bulk load. This replaces the list in the entry of 2026-12-13 on `aloy-concurrency`, and keeps channels with `select` as its centre.
+  Why: a value sent to a channel reaches one receiver, so a channel cannot tell ten workers to stop. In a prototype the map ran at 1.1 to 1.5 times the speed of a dict with a lock on four threads without the GIL, short of what Rust must show, but its two compound calls are easy to get wrong by hand.
+
+2026-12-23 · In concurrency, a wait that ends early loses nothing: a woken waiter takes the value itself, and none is handed to it. `select` returns a set token first, then takes from the ready channel it has gone longest without choosing, skips closed channels, and raises `ChannelClosed` once every channel is closed and empty, ticks and tokens aside. Every wait raises `TimeoutError` at its `timeout`, except a token's `wait`, which returns whether it is set. A blocking call that could wait raises on a running event loop. A full channel holds its sender back or, if told to, drops its oldest value. `receive_many` has no `send_many` beside it.
+  Why: a cancelled request must not swallow a job, a stop signal must not queue behind work, a loop with a heartbeat must end when its channels do, and a half-sent batch could not say what had been sent.
+
+2026-12-23 · The channel core of `aloy-concurrency` is the package's own Rust, not a binding of crossbeam-channel.
+  Why: crossbeam's channels wake threads only, and one channel has to wake threads and asyncio tasks alike.
+
 2026-12-23 · Polling's scheduler is written in Rust and is private: it keeps each source's schedule, and wakes the threads or the event loop that fetch. Sources, readings, the poller and every policy, such as retries and cooldowns, stay in Python. `aloy-polling` therefore ships the three wheel kinds, as every package does. This replaces the entries of 2026-12-13 and 2026-12-22 that make it pure Python, and no package is built as a `py3-none-any` wheel.
   Why: raced on Linux, macOS and Windows, in an idle program it starts a lone asyncio poll at least three times as soon on Linux and nearly 20 times as soon on Windows, and it is mostly ahead with many polls at once. It waits without the interpreter, so a busy program holds it up less. Beside a busy thread it starts fewer asyncio polls than Python does on macOS, and one blocking poll a quarter later on Windows. Both were accepted.
 
