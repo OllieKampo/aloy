@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use aloy_polling_core::runner::{Clock, Runner};
-use aloy_polling_core::schedule::{Poll, SourceId};
+use aloy_polling_core::schedule::SourceId;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
@@ -58,11 +58,12 @@ struct Watch {
 /// When each source is next polled. It may be shared between threads.
 ///
 /// A test steps it with times of its own. In real time, either any number of
-/// threads call `run`, or an event loop reads the socket from `watch` and
-/// calls `take_due`. Both go by `time.perf_counter()`. It cannot be copied
+/// threads call `next_poll`, or an event loop reads the socket from `watch`
+/// and calls `take_due`. Both go by `time.perf_counter()`. It cannot be copied
 /// or pickled.
 #[pyclass(frozen, module = "aloy.polling._core")]
 pub struct Schedule {
+    clock: Clock,
     runner: Arc<Runner>,
     watch: Mutex<Option<Watch>>,
 }
@@ -70,8 +71,9 @@ pub struct Schedule {
 #[pymethods]
 impl Schedule {
     #[new]
-    fn new() -> PyResult<Self> {
+    fn new(py: Python<'_>) -> PyResult<Self> {
         Ok(Self {
+            clock: clock(py)?,
             runner: Arc::new(Runner::new()?),
             watch: Mutex::new(None),
         })
@@ -130,30 +132,32 @@ impl Schedule {
             .collect())
     }
 
-    /// Runs polls on this thread until `stop`, by calling
-    /// `on_poll(source, due)`. The fetch has finished when that returns.
-    fn run(&self, py: Python<'_>, on_poll: Py<PyAny>) -> PyResult<()> {
-        let clock = clock(py)?;
-        // Lets go of the interpreter for good, and takes it for each poll.
-        py.detach(|| {
-            self.runner.run(clock, |polls| {
-                Python::attach(|py| {
-                    for Poll { source, due } in polls {
-                        if let Err(error) = on_poll.call1(py, (source, float(due))) {
-                            error.write_unraisable(py, Some(on_poll.bind(py)));
-                        }
-                    }
-                });
-            });
-        });
-        Ok(())
+    /// Waits for the next poll and takes it, as `(source, due)`, or returns
+    /// `None` once the schedule has stopped. A thread calls this in a loop
+    /// and runs each fetch itself. `finished` is the source whose fetch the
+    /// thread has just run, if any.
+    ///
+    /// The fetch is not called from here, because CPython before 3.14 ends a
+    /// thread that is still running when the program exits by unwinding its
+    /// stack, and that aborts the process if it meets a frame of Rust.
+    #[pyo3(signature = (finished = None))]
+    fn next_poll(&self, py: Python<'_>, finished: Option<SourceId>) -> Option<(SourceId, f64)> {
+        // The interpreter is let go only if there is nothing to run now.
+        let mut poll = self.runner.take(self.clock, false, finished);
+        while poll.is_none() {
+            if !py.detach(|| self.runner.wait(self.clock)) {
+                return None;
+            }
+            poll = self.runner.take(self.clock, true, None);
+        }
+        poll.map(|poll| (poll.source, float(poll.due)))
     }
 
     /// Starts to watch the clock for an event loop, and returns the handle of
     /// a socket, which the caller closes. The socket can be read whenever a
     /// poll has fallen due. The loop then calls `take_due`.
-    fn watch(&self, py: Python<'_>) -> PyResult<u64> {
-        let clock = clock(py)?;
+    fn watch(&self) -> PyResult<u64> {
+        let clock = self.clock;
         let mut watch = self.watch.lock().unwrap_or_else(PoisonError::into_inner);
         if watch.is_some() {
             return Err(PyRuntimeError::new_err(
@@ -181,8 +185,8 @@ impl Schedule {
         Ok(socket)
     }
 
-    /// Stops the schedule for good, so that no more polls fall due. Each call
-    /// to `run` returns once the poll it is running ends.
+    /// Stops the schedule for good, so that no more polls fall due. A thread
+    /// that waits in `next_poll` is released.
     fn stop(&self, py: Python<'_>) {
         self.runner.stop();
         let mut watch = self.watch.lock().unwrap_or_else(PoisonError::into_inner);

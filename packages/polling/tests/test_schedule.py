@@ -6,6 +6,7 @@ import gc
 import math
 import pickle
 import random
+import subprocess
 import sys
 import threading
 import time
@@ -161,12 +162,20 @@ def test_an_interval_of_nothing_is_refused(interval: float) -> None:
         Schedule().add(interval, 0.0)
 
 
+def run(schedule: Schedule, on_poll: Callable[[int, float], object]) -> None:
+    """Fetch polls on this thread until the schedule stops."""
+    poll = schedule.next_poll()
+    while poll is not None:
+        on_poll(*poll)
+        poll = schedule.next_poll(finished=poll[0])
+
+
 @contextmanager
 def running(
     schedule: Schedule, on_poll: Callable[[int, float], object], threads: int
 ) -> Iterator[None]:
     workers = [
-        threading.Thread(target=schedule.run, args=(on_poll,), daemon=True)
+        threading.Thread(target=run, args=(schedule, on_poll), daemon=True)
         for _ in range(threads)
     ]
     for worker in workers:
@@ -234,26 +243,34 @@ def test_a_slow_fetch_holds_up_only_its_own_source() -> None:
     assert held <= 1
 
 
-def test_an_error_in_a_fetch_is_reported_and_polling_goes_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    schedule, again, reported = Schedule(), threading.Event(), []
-    monkeypatch.setattr(
-        sys, "unraisablehook", lambda report: reported.append(report.exc_value)
-    )
-    count = 0
+@pytest.mark.parametrize("while_fetching", [True, False])
+def test_a_program_exits_cleanly_beside_its_threads(while_fetching: bool) -> None:
+    # Rust must have no frame on a thread that comes back as the program ends:
+    # before Python 3.14 that aborts the process.
+    script = """if True:
+        import sys, threading, time
+        from time import perf_counter
+        from aloy.polling._core import Schedule
 
-    def fetch(_source: int, _due: float) -> None:
-        nonlocal count
-        count += 1
-        if count == 1:
-            raise RuntimeError("no reply")
-        again.set()
+        schedule, started = Schedule(), threading.Semaphore(0)
+        for _ in range(40):
+            schedule.add(1000.0, perf_counter())
 
-    schedule.add(0.001, perf_counter())
-    with running(schedule, fetch, threads=1):
-        assert again.wait(LIMIT)
-    assert [str(error) for error in reported] == ["no reply"]
+        def run():
+            poll = None
+            while poll := schedule.next_poll(poll and poll[0]):
+                started.release()
+                time.sleep(0.001 * poll[0] if WHILE_FETCHING else 0)
+
+        for _ in range(40):
+            threading.Thread(target=run, daemon=True).start()
+        for _ in range(40):
+            started.acquire()
+        schedule.stop()
+    """
+    script = script.replace("WHILE_FETCHING", str(while_fetching))
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True)
+    assert (done.returncode, done.stderr) == (0, b"")
 
 
 def test_a_stopped_schedule_stays_stopped() -> None:
@@ -261,7 +278,7 @@ def test_a_stopped_schedule_stays_stopped() -> None:
     schedule.add(HOUR, 0.0)
     schedule.stop()
     schedule.stop()
-    schedule.run(lambda *_: pytest.fail("a stopped schedule ran a poll"))
+    assert schedule.next_poll() is None
     assert schedule.next_due() is None
     assert schedule.take_due(HOUR) == []
 

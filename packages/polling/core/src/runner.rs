@@ -1,11 +1,11 @@
 //! Runs a [`Schedule`] in real time, on threads or for an event loop.
 
 use std::io;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::alarm::{Alarm, lock};
-use crate::schedule::{Poll, Schedule};
+use crate::schedule::{Poll, Schedule, SourceId};
 
 /// How long to wait before calling an event loop again that was not reached.
 const RETRY: Duration = Duration::from_millis(1);
@@ -52,9 +52,10 @@ impl State {
 
 /// Runs a schedule on the caller's own threads.
 ///
-/// Either any number of threads each call [`run`](Self::run) and fetch the
-/// polls themselves, or one calls [`watch`](Self::watch) and tells an event
-/// loop when to [`take_due`](Self::take_due).
+/// Either any number of threads each [`wait`](Self::wait) for a poll, then
+/// [`take`](Self::take) and fetch it themselves, or one calls
+/// [`watch`](Self::watch) and tells an event loop when to
+/// [`take_due`](Self::take_due).
 pub struct Runner {
     state: Mutex<State>,
     /// Wakes the thread that waits for the next poll to fall due.
@@ -103,15 +104,13 @@ impl Runner {
         result
     }
 
-    /// Runs polls on this thread until the runner stops. `on_due` is called
-    /// when some are due, and fetches those that the iterator hands it. Each
-    /// fetch has finished when it asks for the next.
+    /// Waits until a poll is due that no other thread is on its way to
+    /// [`take`](Self::take). Returns false once the runner has stopped.
     ///
     /// The threads take turns to watch the clock, and the one that sees a
-    /// poll fall due runs it, so no poll waits for a second thread to wake.
-    /// A thread is given a poll only when it asks for one, so a thread that
-    /// is slow to get that far holds none up.
-    pub fn run(&self, clock: Clock, on_due: impl Fn(Due<'_>)) {
+    /// poll fall due goes to take it, so no poll waits for a second thread to
+    /// wake.
+    pub fn wait(&self, clock: Clock) -> bool {
         let mut state = lock(&self.state);
         while !state.stopped {
             let now = clock.now();
@@ -130,14 +129,7 @@ impl Runner {
                 if more {
                     self.idle.notify_one();
                 }
-                on_due(Due {
-                    runner: self,
-                    clock,
-                    begun: None,
-                    coming: true,
-                });
-                state = lock(&self.state);
-                continue;
+                return true;
             }
             state = match next {
                 Some(due) if !state.watched => {
@@ -153,6 +145,34 @@ impl Runner {
                     .unwrap_or_else(PoisonError::into_inner),
             };
         }
+        false
+    }
+
+    /// Takes the earliest poll that is due, if there is one. `came` says that
+    /// this thread has just returned from [`wait`](Self::wait), and
+    /// `finished` names the source whose fetch it has just ended.
+    ///
+    /// A thread is given a poll only when it asks for one, so a thread that
+    /// is slow to get this far holds none up.
+    pub fn take(&self, clock: Clock, came: bool, finished: Option<SourceId>) -> Option<Poll> {
+        let now = clock.now();
+        let mut state = lock(&self.state);
+        if came {
+            state.coming -= 1;
+            // The poll it came for can be gone, and the watching thread has
+            // then left the next one to this thread.
+            let gone = state.next_due().is_none_or(|due| due > now);
+            if gone && state.watched {
+                self.alarm.ring();
+            }
+        }
+        if let Some(source) = finished {
+            self.change(&mut state, |schedule| schedule.finish(source, now));
+        }
+        if state.stopped {
+            return None;
+        }
+        state.schedule.take_due(now)
     }
 
     /// Watches the clock on this thread until the runner stops. Each time a
@@ -196,67 +216,12 @@ impl Runner {
         std::iter::from_fn(|| state.schedule.take_due(now)).collect()
     }
 
-    /// Stops the runner for good. Each thread returns once the poll it is
-    /// running ends.
+    /// Stops the runner for good. No poll is taken from then on, and each
+    /// thread that waits for one is released.
     pub fn stop(&self) {
         lock(&self.state).stopped = true;
         self.alarm.ring();
         self.idle.notify_all();
-    }
-}
-
-/// The polls that one thread fetches, one after another.
-pub struct Due<'a> {
-    runner: &'a Runner,
-    clock: Clock,
-    begun: Option<Poll>,
-    /// The runner still counts this thread as on its way.
-    coming: bool,
-}
-
-impl Due<'_> {
-    /// Ends this thread's last fetch, or its way here.
-    fn settle(&mut self, now: Duration) -> MutexGuard<'_, State> {
-        let mut state = lock(&self.runner.state);
-        if std::mem::take(&mut self.coming) {
-            state.coming -= 1;
-            // The poll it came for can be gone, and the watching thread has
-            // then left the next one to this thread.
-            let gone = state.next_due().is_none_or(|due| due > now);
-            if gone && state.watched {
-                self.runner.alarm.ring();
-            }
-        }
-        if let Some(poll) = self.begun.take() {
-            let finish = |schedule: &mut Schedule| schedule.finish(poll.source, now);
-            self.runner.change(&mut state, finish);
-        }
-        state
-    }
-}
-
-impl Iterator for Due<'_> {
-    type Item = Poll;
-
-    fn next(&mut self) -> Option<Poll> {
-        let now = self.clock.now();
-        let mut state = self.settle(now);
-        let poll = if state.stopped {
-            None
-        } else {
-            state.schedule.take_due(now)
-        };
-        drop(state);
-        self.begun = poll;
-        poll
-    }
-}
-
-impl Drop for Due<'_> {
-    fn drop(&mut self) {
-        if self.coming || self.begun.is_some() {
-            drop(self.settle(self.clock.now()));
-        }
     }
 }
 
@@ -279,6 +244,19 @@ mod tests {
         }
     }
 
+    /// Runs polls on this thread until the runner stops, as Python does.
+    fn run(runner: &Runner, arrive: impl Fn(), fetch: impl Fn(Poll)) {
+        let clock = Clock::new(Duration::ZERO);
+        while runner.wait(clock) {
+            arrive();
+            let mut next = runner.take(clock, true, None);
+            while let Some(poll) = next {
+                fetch(poll);
+                next = runner.take(clock, false, Some(poll.source));
+            }
+        }
+    }
+
     /// Runs `body` beside `threads` threads that send each poll they run.
     fn beside(threads: usize, body: impl FnOnce(&Runner, &mpsc::Receiver<Poll>)) {
         let runner = Runner::new().expect("a runner");
@@ -287,9 +265,7 @@ mod tests {
             for _ in 0..threads {
                 let (runner, sent) = (&runner, sent.clone());
                 scope.spawn(move || {
-                    runner.run(Clock::new(Duration::ZERO), |due| {
-                        due.for_each(|poll| sent.send(poll).unwrap_or_default());
-                    });
+                    run(runner, || {}, |poll| sent.send(poll).unwrap_or_default());
                 });
             }
             let _stop = Stop(&runner);
@@ -393,14 +369,13 @@ mod tests {
             let shut = lock(&gate);
             for _ in 0..2 {
                 scope.spawn(|| {
-                    runner.run(Clock::new(Duration::ZERO), |due| {
-                        due.for_each(|poll| {
-                            if poll.source == slow {
-                                drop(lock(&gate));
-                            }
-                            sent.send(poll).unwrap_or_default();
-                        });
-                    });
+                    let fetch = |poll: Poll| {
+                        if poll.source == slow {
+                            drop(lock(&gate));
+                        }
+                        sent.send(poll).unwrap_or_default();
+                    };
+                    run(&runner, || {}, fetch);
                 });
             }
             // One thread waits for the slow poll, and is then held at the
@@ -424,11 +399,11 @@ mod tests {
             let shut = lock(&gate);
             for _ in 0..2 {
                 scope.spawn(|| {
-                    runner.run(Clock::new(Duration::ZERO), |due| {
+                    let arrive = || {
                         came.send(()).unwrap_or_default();
                         drop(lock(&gate));
-                        due.for_each(|poll| sent.send(poll).unwrap_or_default());
-                    });
+                    };
+                    run(&runner, arrive, |poll| sent.send(poll).unwrap_or_default());
                 });
             }
             // One thread comes for the first poll, and is held at the gate.

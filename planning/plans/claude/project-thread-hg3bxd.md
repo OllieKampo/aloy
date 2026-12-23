@@ -18,8 +18,7 @@ schedule and stores a `Reading`, on threads or asyncio, with `def` and
 - **Out:** `get`, `push`, subscriptions and restarting (G3), health (G4),
   jitter and retries (G8).
 
-Threads are added as fetches need them, up to one per blocking source
-and one more.
+Threads are added as needed, up to one per blocking source and one more.
 
 ## Acceptance criteria
 
@@ -30,16 +29,16 @@ and one more.
    raises `EmptyReadingError` while empty.
 3. A fetch that raises or times out leaves the last value and carries the
    error. A late result is ignored.
-4. A blocking fetch that hangs holds one thread, and no other source waits.
+4. A hung blocking fetch holds one thread, and no other source waits.
 5. Leaving the block does not wait for a blocking fetch.
 6. `advance` runs a day of polls in order.
 7. A second poller, a plain function that returns an awaitable, and
    `advance` inside a running loop each raise an error that says what to do.
-8. `just check` passes, type checks included, and every public name has a
-   runnable example.
+8. `just check` passes, and every public name has a runnable example.
 
 ## Commit points
 
+- [x] `fix(polling): keep rust off a fetch's stack`
 - [ ] `feat(polling): add Reading and EmptyReadingError`
 - [ ] `feat(polling): poll sources on threads, by a real or manual clock`
 - [ ] `feat(polling): poll sources on an event loop`
@@ -47,4 +46,4 @@ and one more.
 
 ## Next step
 
-Write `Reading`, from "What a reading holds" in `docs/polling.md`.
+Write `Reading`, as `docs/polling.md` describes it.

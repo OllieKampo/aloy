@@ -190,7 +190,14 @@ def python_threads(run: Run) -> None:
 
 def rust_threads(run: Run) -> None:
     schedule = rust_schedule(run)
-    on_threads(run, lambda: schedule.run(run.fetch), schedule.stop)
+
+    def work() -> None:
+        poll = schedule.next_poll()
+        while poll is not None:
+            run.fetch(*poll)
+            poll = schedule.next_poll(finished=poll[0])
+
+    on_threads(run, work, schedule.stop)
 
 
 def rust_schedule(run: Run) -> _core.Schedule:
