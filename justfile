@@ -68,6 +68,10 @@ bench package:
     cargo bench -p aloy-{{ package }}-core
     {{ uv }} --group bench pytest packages/{{ package }}/benches --benchmark-only --benchmark-columns=min,mean,stddev,rounds --benchmark-sort=mean
 
+# Time how late polls start. Leave the machine idle for the five minutes it takes.
+jitter *arguments:
+    {{ uv }} python packages/polling/benches/tick_jitter.py {{ arguments }}
+
 # Build every wheel kind and prove the packages install side by side.
 wheels *arguments:
     uv run --no-project python tools/wheels.py {{ arguments }}
