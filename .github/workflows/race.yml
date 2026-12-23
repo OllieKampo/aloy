@@ -1,0 +1,42 @@
+# Temporary: races polling's prototype schedulers on every platform. It goes
+# before this branch's pull request opens.
+name: Race
+
+on:
+  push:
+    branches: [claude/project-thread-hg3bxd]
+    paths: [.github/workflows/race.yml, packages/polling/**]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: race-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  race:
+    name: Race (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+        python: ["3.12", "3.14+gil", "3.14t"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the package for release
+        run: uv venv ../race && VIRTUAL_ENV=../race uv pip install ./packages/polling
+      - name: Race the schedulers
+        run: >
+          VIRTUAL_ENV=../race uv run --active --no-project
+          python packages/polling/benches/tick_jitter.py

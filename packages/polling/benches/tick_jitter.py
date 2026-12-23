@@ -31,6 +31,7 @@ import asyncio
 import contextlib
 import heapq
 import platform
+import socket
 import statistics
 import sys
 import threading
@@ -46,7 +47,15 @@ LEAD = 0.2
 # How early the Python loop first wakes. On Linux asyncio rounds a wait up to
 # whole milliseconds, and some of them, such as 18 ms, up again to the next:
 # 18 * 1e-3 is a little over 0.018. A wait of 1 ms or less is rounded once.
-EARLY = 0.001
+EARLY = 0.001 if sys.platform == "linux" else 0.0
+# How far a timed wait on a lock can overrun on Windows: one tick of the
+# system's timer. The last of a wait is slept there, in naps short enough to
+# see a stop, since Windows times a sleep more finely.
+COARSE = 0.016 if sys.platform == "win32" else 0.0
+NAP = 0.002
+# time.monotonic() moves in steps of 16 ms on Windows before Python 3.13.
+# Elsewhere this is the same clock.
+clock = time.perf_counter
 
 
 @dataclass(frozen=True)
@@ -71,7 +80,7 @@ class Run:
     late: list[float] = field(default_factory=list)
 
     def note(self, due: float) -> None:
-        self.late.append(time.monotonic() - due)
+        self.late.append(clock() - due)
 
     def fetch(self, _source: int, due: float) -> None:
         self.note(due)
@@ -95,7 +104,7 @@ class Run:
 def bare_sleep(run: Run) -> None:
     due = run.start
     while due < run.end:
-        time.sleep(max(0.0, due - time.monotonic()))
+        time.sleep(max(0.0, due - clock()))
         for _ in range(run.case.sources):
             run.note(due)
         due += run.case.interval
@@ -127,7 +136,7 @@ class Ticker:
     def _work(self) -> None:
         with self._changed:
             while not self._stopped:
-                now = time.monotonic()
+                now = clock()
                 due, source, count = self._ticks[0]
                 if due <= now:
                     following = self._start + (count + 1) * self._interval
@@ -149,7 +158,12 @@ class Ticker:
                     self._changed.wait()
                 else:
                     self._watched = True
-                    self._changed.wait(due - now)
+                    if due - now > COARSE:
+                        self._changed.wait(due - now - COARSE)
+                    else:
+                        self._changed.release()
+                        time.sleep(min(due - now, NAP))
+                        self._changed.acquire()
                     self._watched = False
 
     def stop(self) -> None:
@@ -166,7 +180,7 @@ def on_threads(make: Callable[..., Ticker | _core.Ticker]) -> Callable[[Run], No
         # A blocking fetch takes a thread, and one more watches the clock.
         threads = case.sources + 1
         ticker = make(run.fetch, case.sources, run.start, case.interval, threads)
-        time.sleep(max(0.0, run.end - time.monotonic()))
+        time.sleep(max(0.0, run.end - clock()))
         ticker.stop()
 
     return play
@@ -179,7 +193,7 @@ async def python_loop(run: Run) -> None:
 
     def tick() -> None:
         nonlocal timer
-        while ticks[0][0] <= loop.time():
+        while ticks[0][0] <= clock():
             due, source, count = ticks[0]
             following = run.start + (count + 1) * run.case.interval
             heapq.heapreplace(ticks, (following, source, count + 1))
@@ -187,12 +201,11 @@ async def python_loop(run: Run) -> None:
         timer = wake()
 
     def wake() -> asyncio.TimerHandle:
-        due = ticks[0][0]
-        early = due - EARLY
-        return loop.call_at(early if early > loop.time() else due, tick)
+        left = ticks[0][0] - clock()
+        return loop.call_later(left - EARLY if left > EARLY else left, tick)
 
     timer = wake()
-    await asyncio.sleep(run.end - time.monotonic())
+    await asyncio.sleep(run.end - clock())
     timer.cancel()
     await asyncio.gather(*tasks.values())
 
@@ -206,11 +219,42 @@ async def rust_loop(run: Run) -> None:
         for source, due in ticker.take():
             start_task(loop, tasks, run, source, due)
 
-    loop.add_reader(ticker, tick)
-    await asyncio.sleep(run.end - time.monotonic())
-    ticker.stop()
-    loop.remove_reader(ticker)
-    await asyncio.gather(*tasks.values())
+    async def read(wakes: socket.socket) -> None:
+        while True:
+            await loop.sock_recv(wakes, 64)
+            tick()
+
+    with socket.socket(fileno=ticker.socket()) as wakes:
+        # Windows' default loop has no add_reader, but reads sockets itself.
+        if sys.platform == "win32":
+            reader = loop.create_task(read(wakes))
+        else:
+            loop.add_reader(wakes, tick)
+        await asyncio.sleep(run.end - clock())
+        ticker.stop()
+        if sys.platform == "win32":
+            reader.cancel()
+        else:
+            loop.remove_reader(wakes)
+        await asyncio.gather(*tasks.values())
+
+
+def call_loop(make: Callable[..., Ticker | _core.Ticker]) -> Callable[[Run], None]:
+    """Keep time on a thread that calls the loop, and so needs the interpreter."""
+
+    async def play(run: Run) -> None:
+        loop = asyncio.get_running_loop()
+        tasks: dict[int, asyncio.Task[None]] = {}
+
+        def tick(source: int, due: float) -> None:
+            loop.call_soon_threadsafe(start_task, loop, tasks, run, source, due)
+
+        ticker = make(tick, run.case.sources, run.start, run.case.interval, 1)
+        await asyncio.sleep(run.end - clock())
+        ticker.stop()
+        await asyncio.gather(*tasks.values())
+
+    return lambda run: asyncio.run(play(run))
 
 
 def start_task(
@@ -233,6 +277,10 @@ CONTENDERS: dict[str, Callable[[Run], None]] = {
     "python loop": lambda run: asyncio.run(python_loop(run)),
     "rust loop": lambda run: asyncio.run(rust_loop(run)),
 }
+if sys.platform == "win32":
+    # asyncio's own timers there are up to 16 ms late.
+    CONTENDERS["python call"] = call_loop(Ticker)
+    CONTENDERS["rust call"] = call_loop(_core.Ticker)
 
 
 @contextlib.contextmanager
@@ -242,7 +290,7 @@ def busy_thread(start: float) -> Iterator[None]:
 
     def spin() -> None:
         # Not before the scheduler's own threads are ready.
-        time.sleep(max(0.0, start - LEAD / 4 - time.monotonic()))
+        time.sleep(max(0.0, start - LEAD / 4 - clock()))
         while not stopped:
             sum(range(100))
 
@@ -279,7 +327,7 @@ def main() -> None:
         for case in CASES:
             for load in ("idle", "busy"):
                 for name, play in CONTENDERS.items():
-                    run = Run(case, time.monotonic() + LEAD, arguments.seconds)
+                    run = Run(case, clock() + LEAD, arguments.seconds)
                     busy = load == "busy"
                     with busy_thread(run.start) if busy else contextlib.nullcontext():
                         play(run)

@@ -9,7 +9,15 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
+
+/// How far a timed wait on a condition can overrun on Windows: one tick of
+/// the system's timer. The last of a wait is slept there instead, since
+/// Windows times a sleep more finely.
+const COARSE: Duration = Duration::from_millis(if cfg!(windows) { 16 } else { 0 });
+/// The longest sleep, so that a stop is seen soon.
+const NAP: Duration = Duration::from_millis(2);
 
 /// A tick to run: when it is due, its source, and how many came before it.
 type Tick = Reverse<(Instant, usize, u32)>;
@@ -84,8 +92,15 @@ impl Ticker {
                 }
                 Some((due, ..)) if !state.watched => {
                     state.watched = true;
-                    let waited = self.changed.wait_timeout(state, due - now);
-                    state = waited.unwrap_or_else(PoisonError::into_inner).0;
+                    let left = due - now;
+                    if left > COARSE {
+                        let waited = self.changed.wait_timeout(state, left - COARSE);
+                        state = waited.unwrap_or_else(PoisonError::into_inner).0;
+                    } else {
+                        drop(state);
+                        thread::sleep(left.min(NAP));
+                        state = self.lock();
+                    }
                     state.watched = false;
                 }
                 _ => {
@@ -108,7 +123,6 @@ impl Ticker {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use std::thread;
 
     #[test]
     fn every_source_ticks_in_order_from_its_first() {

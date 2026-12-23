@@ -34,7 +34,7 @@ replaces the branch's pure-Python outcome.
 ## Commit points
 
 - [x] `build(polling): bring back the crates and the rust contender`
-- [ ] `test(polling): race the schedulers on macos and windows`
+- [x] `test(polling): race the schedulers on macos and windows`
 - [ ] `feat(polling): add the schedule to the rust core`
 - [ ] `feat(polling): run the schedule on threads`
 - [ ] `feat(polling): run the schedule on an event loop`
@@ -42,4 +42,5 @@ replaces the branch's pure-Python outcome.
 
 ## Next step
 
-Make the prototypes run on Windows, and race them on every platform.
+Read the results of the `Race` workflow. If they pass criterion 1, build
+the schedule. Remove `.github/workflows/race.yml` before the pull request.

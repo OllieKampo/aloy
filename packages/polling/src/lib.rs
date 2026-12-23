@@ -4,6 +4,7 @@
 //! Python exceptions and releases the interpreter around long calls.
 //! Algorithms belong in the core crate.
 
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -11,11 +12,11 @@ use std::time::{Duration, Instant};
 use aloy_polling_core::ticker;
 use pyo3::prelude::*;
 
-/// Turns a time by `time.monotonic()` into the same moment by Rust's clock.
+/// Turns a time by `time.perf_counter()` into the same moment by Rust's clock.
 fn instant(py: Python<'_>, time: f64) -> PyResult<Instant> {
-    let monotonic = py.import("time")?.getattr("monotonic")?;
+    let counter = py.import("time")?.getattr("perf_counter")?;
     // The interpreter runs nothing else between these two reads.
-    let clock: f64 = monotonic.call0()?.extract()?;
+    let clock: f64 = counter.call0()?.extract()?;
     Ok(Instant::now() + Duration::from_secs_f64((time - clock).max(0.0)))
 }
 
@@ -43,7 +44,7 @@ struct Ticker(Running);
 #[pymethods]
 impl Ticker {
     /// Calls `on_tick(source, due)` from `threads` threads. Each source is
-    /// due at `start`, by `time.monotonic()`, then once every `interval`
+    /// due at `start`, by `time.perf_counter()`, then once every `interval`
     /// seconds.
     #[new]
     fn new(
@@ -89,25 +90,45 @@ impl Ticker {
     }
 }
 
+/// The socket that wakes an event loop. Windows has no Unix sockets.
+#[cfg(unix)]
+type Socket = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Socket = std::net::TcpStream;
+
+/// Makes two sockets, each of which reads what the other writes.
+#[cfg(unix)]
+fn socket_pair() -> std::io::Result<(Socket, Socket)> {
+    Socket::pair()
+}
+
+#[cfg(windows)]
+fn socket_pair() -> std::io::Result<(Socket, Socket)> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    let write = Socket::connect(listener.local_addr()?)?;
+    let (read, peer) = listener.accept()?;
+    if peer != write.local_addr()? {
+        return Err(std::io::ErrorKind::ConnectionRefused.into());
+    }
+    write.set_nodelay(true)?;
+    Ok((read, write))
+}
+
 /// A prototype scheduler for an event loop, raced by
 /// `benches/tick_jitter.py`. Its thread never waits for the interpreter: it
-/// queues each tick and writes to a socket that the loop watches.
-#[cfg(unix)]
+/// queues each tick and writes to a socket that the loop reads.
 #[pyclass(frozen, module = "aloy.polling._core")]
 struct LoopTicker {
     running: Running,
     due: Arc<Mutex<Vec<(usize, f64)>>>,
-    wakes: std::os::unix::net::UnixStream,
+    wakes: Socket,
 }
 
-#[cfg(unix)]
 #[pymethods]
 impl LoopTicker {
     #[new]
     fn new(py: Python<'_>, sources: usize, start: f64, interval: f64) -> PyResult<Self> {
-        use std::io::Write;
-
-        let (wakes, wake) = std::os::unix::net::UnixStream::pair()?;
+        let (wakes, wake) = socket_pair()?;
         wakes.set_nonblocking(true)?;
         wake.set_nonblocking(true)?;
         let first = instant(py, start)?;
@@ -136,15 +157,19 @@ impl LoopTicker {
         })
     }
 
-    /// The socket the loop watches.
-    fn fileno(&self) -> i32 {
-        std::os::fd::AsRawFd::as_raw_fd(&self.wakes)
+    /// Another handle to the socket the loop reads, which the caller closes.
+    fn socket(&self) -> PyResult<u64> {
+        let socket = self.wakes.try_clone()?;
+        #[cfg(unix)]
+        return Ok(std::os::fd::IntoRawFd::into_raw_fd(socket) as u64);
+        #[cfg(windows)]
+        return Ok(std::os::windows::io::IntoRawSocket::into_raw_socket(socket));
     }
 
     /// Takes every `(source, due)` that has fallen due since the last call.
     fn take(&self) -> Vec<(usize, f64)> {
-        use std::io::Read;
-
+        // First, so that a tick queued after this writes a wake-up that stays.
+        // Python's own read would let go of the interpreter.
         let _ = (&self.wakes).read(&mut [0; 64]);
         std::mem::take(&mut *self.due.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -159,7 +184,6 @@ impl LoopTicker {
 #[pymodule(name = "_core")]
 fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Ticker>()?;
-    #[cfg(unix)]
     module.add_class::<LoopTicker>()?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add("__core_version__", aloy_polling_core::VERSION)?;
