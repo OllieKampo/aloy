@@ -1,0 +1,16 @@
+[package]
+name = "aloy-polling-core"
+version = "0.1.0"
+description = "A fresh local copy of remote state, with its age and status. Pure Rust, no Python dependency."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# Kept off crates.io until it has an API. Remove this to publish it.
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

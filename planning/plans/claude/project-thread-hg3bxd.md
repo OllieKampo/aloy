@@ -33,7 +33,7 @@ replaces the branch's pure-Python outcome.
 
 ## Commit points
 
-- [ ] `build(polling): bring back the crates and the rust contender`
+- [x] `build(polling): bring back the crates and the rust contender`
 - [ ] `test(polling): race the schedulers on macos and windows`
 - [ ] `feat(polling): add the schedule to the rust core`
 - [ ] `feat(polling): run the schedule on threads`
@@ -42,4 +42,4 @@ replaces the branch's pure-Python outcome.
 
 ## Next step
 
-Bring back the crates and the Rust contender.
+Make the prototypes run on Windows, and race them on every platform.

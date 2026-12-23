@@ -1,22 +1,21 @@
-"""How late a poll starts, under a prototype of the scheduler.
+"""How late a poll starts, under a scheduler in Python and one in Rust.
 
     just jitter
     just jitter --rounds 1 --seconds 1    # a quick look
 
 A scheduler promises to start each fetch when it is due. This times the
-first line of every fetch against that moment. Three things are timed:
+first line of every fetch against that moment. Four things are timed:
 
 - sleep: one thread that sleeps until each fetch is due and calls it. No
   scheduler that calls a Python function can beat it, whatever it is written
   in, so it shows what the machine and the interpreter cost.
-- threads: a prototype that keeps time on its own threads. They take turns
-  to watch the clock, and the one that sees a fetch fall due runs it, so
-  each fetch waits for one wake-up and not two.
-- loop: the same for an event loop, as a chain of `loop.call_at` timers.
-  Each is set in two steps, since one step can be 2 ms late.
-
-README.md has the figures, and those of the same scheduler in Rust, which
-this raced before the package settled on Python.
+- python and rust: a prototype of each scheduler, on its own threads. The
+  threads take turns to watch the clock, and the one that sees a fetch fall
+  due runs it, so each fetch waits for one wake-up and not two.
+- python loop and rust loop: the same for an event loop. The Python one is
+  a chain of `loop.call_at` timers, each set in two steps, since one step
+  can be 2 ms late. The Rust one keeps time on a thread of its own and
+  wakes the loop through a socket.
 
 Each fetch then waits 2 ms, as one that asks a device would. The cases are
 one source polled every 20 ms, and 200 sources polled together every half
@@ -38,6 +37,8 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+
+from aloy.polling import _core
 
 FETCH = 0.002
 # Time for a scheduler's threads to start before the first fetch is due.
@@ -159,13 +160,16 @@ class Ticker:
             thread.join()
 
 
-def python_threads(run: Run) -> None:
-    case = run.case
-    # A blocking fetch takes a thread, and one more watches the clock.
-    threads = case.sources + 1
-    ticker = Ticker(run.fetch, case.sources, run.start, case.interval, threads)
-    time.sleep(max(0.0, run.end - time.monotonic()))
-    ticker.stop()
+def on_threads(make: Callable[..., Ticker | _core.Ticker]) -> Callable[[Run], None]:
+    def play(run: Run) -> None:
+        case = run.case
+        # A blocking fetch takes a thread, and one more watches the clock.
+        threads = case.sources + 1
+        ticker = make(run.fetch, case.sources, run.start, case.interval, threads)
+        time.sleep(max(0.0, run.end - time.monotonic()))
+        ticker.stop()
+
+    return play
 
 
 async def python_loop(run: Run) -> None:
@@ -193,6 +197,22 @@ async def python_loop(run: Run) -> None:
     await asyncio.gather(*tasks.values())
 
 
+async def rust_loop(run: Run) -> None:
+    loop = asyncio.get_running_loop()
+    tasks: dict[int, asyncio.Task[None]] = {}
+    ticker = _core.LoopTicker(run.case.sources, run.start, run.case.interval)
+
+    def tick() -> None:
+        for source, due in ticker.take():
+            start_task(loop, tasks, run, source, due)
+
+    loop.add_reader(ticker, tick)
+    await asyncio.sleep(run.end - time.monotonic())
+    ticker.stop()
+    loop.remove_reader(ticker)
+    await asyncio.gather(*tasks.values())
+
+
 def start_task(
     loop: asyncio.AbstractEventLoop,
     tasks: dict[int, asyncio.Task[None]],
@@ -208,8 +228,10 @@ def start_task(
 
 CONTENDERS: dict[str, Callable[[Run], None]] = {
     "sleep": bare_sleep,
-    "threads": python_threads,
-    "loop": lambda run: asyncio.run(python_loop(run)),
+    "python": on_threads(Ticker),
+    "rust": on_threads(_core.Ticker),
+    "python loop": lambda run: asyncio.run(python_loop(run)),
+    "rust loop": lambda run: asyncio.run(rust_loop(run)),
 }
 
 

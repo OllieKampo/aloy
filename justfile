@@ -35,7 +35,7 @@ lint:
 
 # Run the Rust and Python tests: `just test` or `just test graphs`.
 test package="":
-    {{ if package == "" { "cargo test" } else if path_exists("packages/" + package + "/core") == "true" { "cargo test -p aloy-" + package + "-core" } else { "" } }}
+    cargo test {{ if package == "" { "" } else { "-p aloy-" + package + "-core" } }}
     {{ uv }} pytest {{ if package == "" { "" } else { "packages/" + package + "/tests packages/" + package + "/python" } }}
 
 # Type-check the Python layers and compare the stubs with the compiled modules.
@@ -65,10 +65,10 @@ rules:
 
 # Run a package's benchmarks against its named baseline.
 bench package:
-    cargo bench -p aloy-{{ if package == "polling" { error("polling has no crate to bench: `just jitter` times its scheduler") } else { package } }}-core
+    cargo bench -p aloy-{{ package }}-core
     {{ uv }} --group bench pytest packages/{{ package }}/benches --benchmark-only --benchmark-columns=min,mean,stddev,rounds --benchmark-sort=mean
 
-# Time how late polls start. Leave the machine idle for the four minutes it takes.
+# Time how late polls start. Leave the machine idle for the five minutes it takes.
 jitter *arguments:
     {{ uv }} python packages/polling/benches/tick_jitter.py {{ arguments }}
 

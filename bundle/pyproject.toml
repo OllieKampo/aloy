@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "aloy"
 version = "0.3.0"
-description = "Every released aloy package in one install: small packages, with Rust where a benchmark earns it."
+description = "Every released aloy package in one install: data structures and algorithms with Rust cores."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT OR Apache-2.0"

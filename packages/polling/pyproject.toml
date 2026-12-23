@@ -1,11 +1,9 @@
 [build-system]
-requires = ["hatchling>=1.27"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.14,<2.0"]
+build-backend = "maturin"
 
 [project]
 name = "aloy-polling"
-# Also in python/aloy/polling/__init__.py. A test holds the two together.
-version = "0.1.0"
 description = "A fresh local copy of remote state, with its age and status."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -13,10 +11,9 @@ license = "MIT OR Apache-2.0"
 # Both licence texts ship in every wheel and sdist, as their terms ask.
 license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 authors = [{ name = "Ollie Kampo" }]
-keywords = ["aloy", "polling", "asyncio", "threads"]
+keywords = ["aloy", "polling", "rust"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
-    "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
@@ -24,14 +21,27 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
     "Programming Language :: Python :: Free Threading :: 3 - Stable",
+    "Programming Language :: Rust",
     "Typing :: Typed",
 ]
+# The version is the binding crate's, in Cargo.toml.
+dynamic = ["version"]
 
 [project.urls]
 Repository = "https://github.com/OllieKampo/aloy"
 Changelog = "https://github.com/OllieKampo/aloy/blob/main/packages/polling/CHANGELOG.md"
 
-[tool.hatch.build.targets.wheel]
-# No compiled code, so this is the package's one wheel, for every platform.
-# There is no python/aloy/__init__.py: every aloy package shares that name.
-packages = ["python/aloy"]
+[tool.maturin]
+python-source = "python"
+# The compiled module is private. Users import from aloy.polling only.
+module-name = "aloy.polling._core"
+
+[tool.uv]
+# Rebuild the extension when the Rust source changes.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "core/Cargo.toml" },
+    { file = "core/src/**/*.rs" },
+]

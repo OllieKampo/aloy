@@ -71,15 +71,3 @@ def test_changed_text_does_not_count(tmp_path: Path) -> None:
     files["aloy-0.3.1/LICENSE-MIT"] = b"MIT"
     sdist = write_sdist(tmp_path / "aloy-0.3.1.tar.gz", files)
     assert wheels.unlicensed(sdist) == ["LICENSE-MIT"]
-
-
-def test_package_with_no_compiled_code_is_one_wheel(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for area in ("compiled", "pure"):
-        (tmp_path / "packages" / area).mkdir(parents=True)
-    (tmp_path / "packages/compiled/Cargo.toml").touch()
-    monkeypatch.setattr(wheels, "ROOT", tmp_path)
-    kinds = len(wheels.WHEEL_KINDS) * len(wheels.BUILDS)
-    assert wheels.wheel_count(["compiled"]) == kinds
-    assert wheels.wheel_count(["compiled", "pure"]) == kinds + 1

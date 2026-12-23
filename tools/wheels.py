@@ -14,9 +14,6 @@ have: manylinux_2_28 for glibc, and musllinux_1_2 for musl, which Alpine
 Linux uses. zig links them against those versions, whatever this machine
 has, so they are the wheels a release publishes.
 
-A package with no compiled code, one without a Cargo.toml, needs none of
-that: it is built once, as a py3-none-any wheel that loads everywhere.
-
 The script also builds the `aloy` bundle in bundle/, and refuses a wheel
 or sdist that lacks either licence text. For each interpreter under test,
 it makes a clean environment, installs every package and the bundle from
@@ -76,8 +73,6 @@ WHEEL_KINDS = {
     "3.15": "cp315-abi3.abi3t",
 }
 BUILD_WITH = list(WHEEL_KINDS)
-# The tags of the one wheel a package with no compiled code has.
-PURE_WHEEL = "py3-none-any"
 TEST_ON = ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
 
 SMOKE = """
@@ -137,17 +132,6 @@ def bundle_areas() -> list[str]:
     return [name.removeprefix("aloy-") for name in names]
 
 
-def is_pure(package: Path) -> bool:
-    """Say whether the package in this folder has no compiled code."""
-    return not (package / "Cargo.toml").is_file()
-
-
-def wheel_count(areas: list[str]) -> int:
-    """Count the wheels this machine builds for these packages."""
-    compiled = len(BUILD_WITH) * len(BUILDS)
-    return sum(1 if is_pure(ROOT / "packages" / a) else compiled for a in areas)
-
-
 def build(areas: list[str], dist: Path, release: bool) -> None:
     profile = ["--release"] if release else []
     if LINUX:
@@ -158,10 +142,6 @@ def build(areas: list[str], dist: Path, release: bool) -> None:
         run(["rustup", "target", "add", MUSL])
     for area in areas:
         package = ROOT / "packages" / area
-        if is_pure(package):
-            print(f"building aloy-{area}, which has no compiled code", flush=True)
-            run(["uv", "build", str(package), "--out-dir", str(dist)])
-            continue
         for version in BUILD_WITH:
             print(f"building aloy-{area} with Python {version}", flush=True)
             target = ["--interpreter", interpreter(version), "--out", str(dist)]
@@ -295,14 +275,13 @@ def main() -> None:
     build(areas, dist, release=not arguments.debug)
     # Each package's wheels start aloy_<area>; the bundle's starts aloy-.
     wheels = sorted(path.name for path in dist.glob("aloy_*.whl"))
-    expected = wheel_count(areas)
+    expected = len(areas) * len(BUILD_WITH) * len(BUILDS)
     print(f"\nbuilt {len(wheels)} wheels:")
     for wheel in wheels:
         print(f"  {wheel}")
     if len(wheels) != expected:
         sys.exit(
-            f"expected {expected} wheels: one for each wheel kind and platform of "
-            "a compiled package, and one for a package with no compiled code"
+            f"expected {expected} wheels, one per package, wheel kind and platform"
         )
     lacking = [
         f"{path.name} lacks {licence}"

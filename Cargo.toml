@@ -1,10 +1,8 @@
 [workspace]
 resolver = "3"
-# A compiled package is two crates: the pure-Rust core and the PyO3 binding.
+# Each package is two crates: the pure-Rust core and the PyO3 binding.
 # crates/ holds Rust-only crates, such as `aloy`, which re-exports the cores.
 members = ["packages/*", "packages/*/core", "crates/*"]
-# A package with no compiled code has no crate, which cargo must be told.
-exclude = ["packages/polling"]
 # `cargo test` runs the core crates only. A binding crate is a Python
 # extension module: it is built by maturin and tested through Python.
 default-members = ["packages/*/core", "crates/*"]

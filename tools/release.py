@@ -10,8 +10,7 @@ when `rust-<crate>-v<version>` is not tagged yet. The release workflow,
 
     plan            say what is due
     stage           copy the files PyPI takes into dist/packages and dist/bundle,
-                    refusing a compiled package that lacks a wheel for any
-                    platform, and a pure-Python one that lacks its only wheel
+                    refusing a release that lacks a wheel for any platform
     publish-crates  publish each due crate not on crates.io yet, cores first
     github          tag each release and write its GitHub release
 
@@ -36,9 +35,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wheels import BUNDLE, PURE_WHEEL, ROOT, WHEEL_KINDS, bundle_areas, is_pure
+from wheels import BUNDLE, ROOT, WHEEL_KINDS, bundle_areas
 
-# The platforms a compiled package is released for: each runner in the matrix of the
+# The platforms a package is released for: each runner in the matrix of the
 # release workflow's wheels job, with the system and the machine in the tags
 # of the wheels it builds. A Linux runner builds for glibc and for musl, as
 # tools/wheels.py says. Staging refuses a package that lacks a wheel for any
@@ -50,9 +49,6 @@ PLATFORMS = {
     "macos-15-intel": [("macosx", "x86_64")],
     "windows-latest": [("win", "amd64")],
 }
-# Every runner builds and tests the wheel of a package with no compiled code.
-# The files are all alike, so the release takes this one's, with the sdists.
-PURE_RUNNER = "ubuntu-latest"
 
 
 @dataclass(frozen=True)
@@ -105,11 +101,8 @@ def candidates() -> list[Release]:
     """List everything the repository can publish, in publishing order."""
     releases = []
     for project in sorted(ROOT.glob("packages/*/pyproject.toml")):
-        if is_pure(project.parent):
-            version = read_toml(project)["project"]["version"]
-        else:
-            # The binding crate's, as maturin reads it.
-            version = read_toml(project.parent / "Cargo.toml")["package"]["version"]
+        # A package's version is its binding crate's, as maturin reads it.
+        version = read_toml(project.parent / "Cargo.toml")["package"]["version"]
         name = f"aloy-{project.parent.name}"
         releases.append(Release("package", name, version, project.parent))
     # The bundle follows the packages, so that it never names one that PyPI
@@ -277,15 +270,10 @@ def check_whole(dist: Path, package: Release, why: str = "") -> None:
     """Refuse a package that lacks a wheel of any kind for any platform.
 
     A runner that never came leaves its platform out without failing
-    anything else, and PyPI would take the release without it. A package
-    with no compiled code has one wheel, which is the whole of it.
+    anything else, and PyPI would take the release without it.
     """
     stem = file_stem(package)
-    if is_pure(package.folder):
-        found = (dist / f"{stem}-{PURE_WHEEL}.whl").is_file()
-        missing = [] if found else [f"{PURE_WHEEL} from {PURE_RUNNER}"]
-    else:
-        missing = missing_wheels(sorted(dist.glob(f"{stem}-*.whl")))
+    missing = missing_wheels(sorted(dist.glob(f"{stem}-*.whl")))
     if missing:
         count = "1 wheel" if len(missing) == 1 else f"{len(missing)} wheels"
         sys.exit(

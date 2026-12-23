@@ -1,7 +1,7 @@
 //! Data structures and algorithms from aloy, in pure Rust.
 //!
-//! Aloy is a family of small Python packages, with Rust where a benchmark
-//! earns it. What is in Rust lives in a core crate with no Python
+//! Aloy is a family of small Python packages with Rust cores. Every
+//! algorithm and data structure lives in a core crate with no Python
 //! dependency, and this crate re-exports each core as a module named after
 //! its Python package, behind a feature of the same name.
 //!
@@ -26,8 +26,8 @@
 //! assert_eq!(latency.mean(), 16.5);
 //! ```
 //!
-//! More areas join as their cores are released: geometry, graphs and
-//! concurrency. A minor release of a core is a minor release here. The
+//! More areas join as their cores are released: geometry, graphs, polling
+//! and concurrency. A minor release of a core is a minor release here. The
 //! Python packages, their design and the source are at
 //! <https://github.com/OllieKampo/aloy>.
 
