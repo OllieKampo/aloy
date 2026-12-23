@@ -60,16 +60,18 @@ class Source(Generic[_T]):  # noqa: UP046
     ...     pose.latest()
     Reading(error=ConnectionError('no route to the robot'))
 
-    ``fetch`` is a function that takes no arguments. Bind any it needs with
-    ``functools.partial``. The settings are in seconds:
+    ``fetch`` is a function that takes no arguments, a ``def`` that may block
+    or an ``async def``. Bind any arguments that it needs with
+    ``functools.partial``, which keeps an ``async def`` recognisable as one.
+    The settings are in seconds:
 
     - ``interval``: how often to poll. Each poll is due one interval after
       the last was due, so the rate does not drift, and one that falls due
       while the last is still running is skipped.
     - ``timeout``: how long one fetch may take, by default the interval. The
-      fetch is then recorded as failed with a ``TimeoutError``. A thread
-      cannot be killed, so it runs on, its result is ignored, and the source
-      starts no other fetch until it ends.
+      fetch is then recorded as failed with a ``TimeoutError``. An async one
+      is cancelled. A blocking one cannot be, so it runs on, its result is
+      ignored, and the source starts no other fetch until it ends.
     - ``fresh_for``: how old a value may grow and still read as fresh, by
       default two intervals. ``math.inf`` keeps it fresh for good.
     - ``name``: what errors and logs call the source, by default the

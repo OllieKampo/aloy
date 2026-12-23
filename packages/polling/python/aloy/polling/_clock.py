@@ -93,6 +93,8 @@ class Sleeper:
         # It is asleep while it has any. An async one can have several.
         self.naps: set[Nap] = set()
         self.ended = False
+        # Its poller has stopped, so it is to end and not to sleep.
+        self.stopped = False
 
 
 # The fetch that runs here, if a poller on a manual clock started it.
@@ -171,6 +173,11 @@ class HandClock:
             self.leave()
         else:
             loop.call_soon(self.leave_soon, loop, passes - 1)
+
+    async def settle(self) -> None:
+        """Let the running event loop finish each ``on_loop`` and ``leave_soon``."""
+        for _ in range(PASSES + 2):
+            await asyncio.sleep(0)
 
     def wait_for_quiet(self) -> None:
         """Block until no fetch is awake."""
@@ -267,6 +274,8 @@ class HandClock:
         if seconds == 0:
             return None
         with self._changed:
+            if sleeper.stopped:
+                return None
             nap = Nap(self._time + round(seconds * SECOND), sleeper, wake)
             heapq.heappush(self._naps, nap)
             if not sleeper.ended:
@@ -294,6 +303,7 @@ class HandClock:
     def call_off(self, sleeper: Sleeper) -> None:
         """Wake a blocking fetch whose poller has stopped."""
         with self._changed:
+            sleeper.stopped = True
             for nap in list(sleeper.naps):
                 nap.called_off = True
                 self.wake(nap)

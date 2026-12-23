@@ -10,6 +10,8 @@ class aloy.polling.ManualClock()
     def sleep(self, seconds)
     def sleep_async(self, seconds)
 class aloy.polling.Poller(*sources, clock=None)
+    def __aenter__(self)
+    def __aexit__(self, kind, error, trace)
     def __enter__(self)
     def __exit__(self, kind, error, trace)
     __final__: bool

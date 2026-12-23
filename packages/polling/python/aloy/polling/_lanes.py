@@ -7,12 +7,15 @@ schedule too, so a fetch is timed by whatever clock starts it.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 import logging
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Future
+from contextlib import asynccontextmanager
 from typing import Any
 
 from aloy.polling._clock import (
@@ -24,6 +27,7 @@ from aloy.polling._clock import (
     sleeper_here,
 )
 from aloy.polling._core import Schedule
+from aloy.polling._loop import polls
 from aloy.polling._source import Held, Source
 
 log = logging.getLogger("aloy.polling")
@@ -37,6 +41,7 @@ class Fetch:
         self.clock = clock
         # The source has this fetch's result, or will never have it.
         self.over = False
+        self.expired = False
         self.deadline = -1
         self.sleeper = Sleeper(clock) if isinstance(clock, HandClock) else None
 
@@ -53,6 +58,7 @@ class Fetch:
     def expire(self) -> None:
         """End the fetch as failed, because its time is up."""
         source = self.source
+        self.expired = True
         self.fail(
             TimeoutError(
                 f"the fetch of source {source.name!r} took longer than its "
@@ -260,6 +266,148 @@ class ThreadLane(Lane):
             sleeper_here.reset(here)
             self.end(fetch)
         return fetch
+
+
+class LoopLane(Lane):
+    """Runs async fetches, as tasks of one event loop."""
+
+    def __init__(self, clock: Clock, sources: list[tuple[int, Source[Any]]]) -> None:
+        super().__init__(clock, sources)
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.tasks: dict[Fetch, asyncio.Task[None]] = {}
+        # For a private loop: the thread it runs on, and what ends it.
+        self.thread: threading.Thread | None = None
+        self.closing = asyncio.Event()
+
+    @asynccontextmanager
+    async def running(self) -> AsyncIterator[None]:
+        """Fetch on the running event loop, for as long as the block lasts."""
+        self.loop = asyncio.get_running_loop()
+        if self.by_hand is None:
+            async with polls(self.schedule, self._poll):
+                try:
+                    yield
+                finally:
+                    await self._cancel_all()
+        else:
+            self.by_hand.drive(self)
+            try:
+                yield
+            finally:
+                self.by_hand.let_go(self)
+                await self._cancel_all()
+                await self.by_hand.settle()
+
+    def open(self) -> None:
+        """Start to fetch on a private event loop, on a thread of its own."""
+        begun: Future[None] = Future()
+        self.thread = threading.Thread(
+            target=self._run_loop, args=(begun,), name="aloy-polling-loop", daemon=True
+        )
+        self.thread.start()
+        begun.result()
+
+    def close(self) -> None:
+        """Stop, and wait for the fetches on a private loop to be cancelled."""
+        self.abandon()
+        self.schedule.stop()
+        if self.thread is not None and self.loop is not None:
+            try:
+                self.loop.call_soon_threadsafe(self.closing.set)
+            except RuntimeError:
+                log.debug("the private event loop had closed already")
+            self.thread.join()
+
+    def start(self, key: int, due: float) -> None:
+        """Hand a poll from a manual clock to the loop."""
+        assert self.by_hand is not None
+        assert self.loop is not None
+        with self.lock:
+            if not self.stopped:
+                self.by_hand.on_loop(self.loop, functools.partial(self._poll, key, due))
+
+    def _run_loop(self, begun: Future[None]) -> None:
+        try:
+            # Not asyncio.run, which waits for calls that a fetch has made with
+            # asyncio.to_thread. Like a blocking fetch, one may never end.
+            loop = asyncio.new_event_loop()
+            try:
+                loop.run_until_complete(self._serve(begun))
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            finally:
+                loop.close()
+        except BaseException as error:
+            if begun.done():
+                log.exception("the event loop of a poller failed, so it has stopped")
+            else:
+                begun.set_exception(error)
+
+    async def _serve(self, begun: Future[None]) -> None:
+        async with self.running():
+            begun.set_result(None)
+            await self.closing.wait()
+        # What a fetch has started and left behind.
+        left = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in left:
+            task.cancel()
+        await asyncio.gather(*left, return_exceptions=True)
+
+    async def _cancel_all(self) -> None:
+        self.abandon()
+        for fetch, task in list(self.tasks.items()):
+            if fetch.sleeper is not None:
+                fetch.sleeper.stopped = True
+            task.cancel()
+        if self.tasks:
+            await asyncio.wait(list(self.tasks.values()))
+
+    def _poll(self, key: int, due: float) -> None:
+        """Deal with what has fallen due. This runs on the loop."""
+        entry = self.fell_due(key)
+        if isinstance(entry, Fetch):
+            if not entry.over:
+                entry.expire()
+                self.tasks[entry].cancel()
+        elif entry is not None:
+            fetch = self._fetch(key, due, entry)
+            asyncio.Task(fetch, loop=self.loop, eager_start=True)
+
+    async def _fetch(self, key: int, due: float, source: Source[Any]) -> None:
+        fetch = self.begin(source)
+        if fetch is None:
+            return
+        task = asyncio.current_task()
+        assert task is not None
+        self.tasks[fetch] = task
+        if fetch.sleeper is not None:
+            fetch.sleeper.clock.enter()
+            sleeper_here.set(fetch.sleeper)
+        try:
+            fetch.succeed(await source._fetch())
+        except BaseException as error:
+            fetch.fail(_trimmed(error))
+            # Ctrl-C lands on whatever the main thread is running. It is meant
+            # for the program.
+            on_main = threading.current_thread() is threading.main_thread()
+            if on_main and isinstance(error, KeyboardInterrupt):
+                raise
+        finally:
+            del self.tasks[fetch]
+            self.end(fetch)
+            self.schedule.finish(key, self._finished(fetch, due))
+            if fetch.sleeper is not None:
+                fetch.sleeper.clock.end(fetch.sleeper)
+
+    def _finished(self, fetch: Fetch, due: float) -> float:
+        """Say when a fetch ended, for the schedule to choose the next poll."""
+        now, source = self.now(), fetch.source
+        ends = due + source._timeout
+        # A timeout is often the interval, and so runs out just as the next
+        # poll falls due. That poll is not skipped for the moment it takes to
+        # cancel the fetch.
+        if fetch.expired and now - ends < source._interval / 10:
+            return ends - 1e-6
+        return now
 
 
 def _trimmed(error: BaseException) -> BaseException:

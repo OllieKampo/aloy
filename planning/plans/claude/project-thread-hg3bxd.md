@@ -41,9 +41,8 @@ Threads are added as needed, up to one per blocking source and one more.
 - [x] `fix(polling): keep rust off a fetch's stack`
 - [x] `feat(polling): add Reading and EmptyReadingError`
 - [x] `feat(polling): poll sources on threads, by a real or manual clock`
-- [ ] `feat(polling): poll sources on an event loop`
-- [ ] `feat(polling): mix blocking and async fetches`
+- [x] `feat(polling): poll sources on an event loop, beside threads`
 
 ## Next step
 
-Add the lane for async fetches in `_lanes.py`.
+Run the suite on Windows and macOS, then finish the branch.

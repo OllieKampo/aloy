@@ -2,15 +2,18 @@
 
 A fresh local copy of remote state, with its age and status.
 
-> **Status: skeleton.** No public API yet. `Source`, `Reading`, `Poller`,
-> `derive`, `snapshot`, `SourceGroup`, `Collector` and `ManualClock` are
-> planned for 0.1.
+> **Status: in development.** `Source`, `Reading`, `Poller` and
+> `ManualClock` work. Pushed values, subscriptions, `derive`, `snapshot`,
+> `SourceGroup` and `Collector` are planned for 0.1.
 
 ## Use it when
 
 - You fetch the same thing again and again from a robot, a sensor, an IoT
-  device or another service, and want the latest value on hand.
-- Every value must say how old it is and whether the last fetch worked.
+  device or another service, and want the latest value on hand: a `Poller`
+  keeps each `Source` fetched.
+- Every value must say how old it is and whether the last fetch worked: a
+  `Reading` does.
+- You want to test such code without waiting: move a `ManualClock` by hand.
 - A service has to answer its own clients quickly from data it polls
   elsewhere.
 - You need this from threads, from asyncio, or from both at once.
@@ -33,9 +36,19 @@ Python 3.12 or later, including free-threaded builds. No dependencies.
 ## Example
 
 ```python
-import aloy.polling
+from aloy.polling import Poller, Source
 
-print(aloy.polling.__version__)
+
+def read_battery() -> float:
+    return 81.5  # ask the robot, which can be slow or fail
+
+
+battery = Source(read_battery, interval=10.0, timeout=2.0)
+with Poller(battery):  # or `async with`, on asyncio
+    ...  # serve requests, each of which reads the battery without waiting:
+    reading = battery.latest()
+    if reading.status != "empty":
+        print(reading.value, reading.age, reading.status)  # 81.5 4.2 fresh
 ```
 
 [Why it is designed this way](../../docs/polling.md), with worked examples
