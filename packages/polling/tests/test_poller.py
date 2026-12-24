@@ -7,6 +7,7 @@ import gc
 import itertools
 import math
 import pickle
+import signal
 import subprocess
 import sys
 import threading
@@ -632,8 +633,13 @@ def test_ctrl_c_while_the_block_ends_frees_the_sources(clock: ManualClock) -> No
 
     source = Source(fetch, interval=HOUR)
     poller = Poller(source)
-    with pytest.raises(KeyboardInterrupt), poller:
-        assert begun.wait(LIMIT)
+    # A shell starts a program in the background with Ctrl-C ignored.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt), poller:
+            assert begun.wait(LIMIT)
+    finally:
+        signal.signal(signal.SIGINT, before)
     assert repr(poller) == "<Poller of 1 source, stopped>"
     with Poller(source, clock=clock):
         assert source.latest().status == "empty"
