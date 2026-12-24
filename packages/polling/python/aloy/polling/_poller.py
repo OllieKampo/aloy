@@ -41,9 +41,10 @@ class Poller:
       end by itself, and its result is ignored.
     - An ``async def`` fetch runs on an event loop, as a task. ``async with``
       uses the loop that is running, and ``with`` a private one on a thread
-      of its own, so make a client that belongs to a loop inside the fetch.
-      One that takes too long is cancelled. Leaving the block cancels those
-      that are running and waits for them to end.
+      of its own. A client that belongs to one loop is therefore best made
+      by the first fetch, and kept for the next. A fetch that takes too long
+      is cancelled. Leaving the block cancels those that are running and
+      waits for them to end.
 
     >>> import asyncio
     >>> async def read_queue() -> int:
@@ -61,8 +62,9 @@ class Poller:
       test that moves time by hand.
     - Starting costs O(n) for n sources, and each poll O(log n).
 
-    One poller at a time runs a source: a second raises ``RuntimeError``. A
-    poller owns threads and tasks, so it does not pickle or copy.
+    One poller at a time runs a source: a second raises ``RuntimeError``.
+    Share the sources between threads, and enter and leave the poller in one.
+    It owns threads and tasks, so it does not pickle or copy.
     """
 
     def __init__(self, *sources: Source[Any], clock: ManualClock | None = None) -> None:
@@ -151,15 +153,21 @@ class Poller:
             if not self._running:
                 return
         atexit.unregister(self._stop)
-        if self._threads is not None:
-            self._threads.close()
-            self._threads = None
-        if self._loop is not None:
-            self._loop.close()
-            self._loop = None
-        for source in self._sources:
-            source._release()
-        self._running = False
+        threads, self._threads = self._threads, None
+        loop, self._loop = self._loop, None
+        # Ctrl-C can cut short the wait for an async fetch to be cancelled. The
+        # sources are free all the same.
+        try:
+            if threads is not None:
+                threads.close()
+        finally:
+            try:
+                if loop is not None:
+                    loop.close()
+            finally:
+                for source in self._sources:
+                    source._release()
+                self._running = False
 
     def __repr__(self) -> str:
         count = len(self._sources)

@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from numbers import Real
 from typing import Protocol
 
 # Times are whole nanoseconds, so that ten steps of 0.1 s make 1 s exactly.
@@ -25,6 +26,15 @@ NEVER = 1e9
 # How many passes of an event loop time is held for, once a fetch there is
 # woken or falls asleep. In a fetch made of tasks, one can wake the next.
 PASSES = 10
+
+
+def check_seconds(name: str, value: object) -> None:
+    """Refuse what is not a number of seconds, such as a timedelta."""
+    if not isinstance(value, Real):
+        fix = ". Pass its total_seconds()" if isinstance(value, timedelta) else ""
+        raise TypeError(
+            f"{name} must be a number of seconds, such as 10.0, but was {value!r}{fix}"
+        )
 
 
 class Clock(Protocol):
@@ -54,6 +64,9 @@ REAL_CLOCK = RealClock()
 
 class Stepped(Protocol):
     """What a manual clock drives: some of a poller's sources."""
+
+    # The poller has stopped, so what is still running is to end.
+    stopped: bool
 
     def next_due(self) -> float | None:
         """Return when the next poll is due, in seconds."""
@@ -88,13 +101,12 @@ _naps = itertools.count()
 class Sleeper:
     """A fetch, as the manual clock that it may sleep on sees it."""
 
-    def __init__(self, clock: HandClock) -> None:
+    def __init__(self, clock: HandClock, sources: Stepped) -> None:
         self.clock = clock
+        self.sources = sources
         # It is asleep while it has any. An async one can have several.
         self.naps: set[Nap] = set()
         self.ended = False
-        # Its poller has stopped, so it is to end and not to sleep.
-        self.stopped = False
 
 
 # The fetch that runs here, if a poller on a manual clock started it.
@@ -165,7 +177,12 @@ class HandClock:
                 self.leave_soon(loop)
 
         self.enter()
-        loop.call_soon_threadsafe(run)
+        try:
+            loop.call_soon_threadsafe(run)
+        except RuntimeError:
+            # The loop has closed, so nothing will run there to wait for.
+            self.leave()
+            raise
 
     def leave_soon(self, loop: asyncio.AbstractEventLoop, passes: int = PASSES) -> None:
         """Call ``leave`` once the event loop has made some passes."""
@@ -206,6 +223,7 @@ class HandClock:
 
         The caller waits for quiet after each.
         """
+        check_seconds("the time to move on by", seconds)
         if not 0 <= seconds < math.inf:
             raise ValueError(f"time moves on by 0 or more seconds, not by {seconds!r}")
         with self._changed:
@@ -269,12 +287,17 @@ class HandClock:
         leave: Callable[[], object],
     ) -> Nap | None:
         """Put a fetch to sleep, and call ``leave`` if it is now all asleep."""
+        check_seconds("the time to sleep", seconds)
         if not 0 <= seconds < math.inf:
             raise ValueError(f"a fetch sleeps for 0 or more seconds, not {seconds!r}")
         if seconds == 0:
             return None
         with self._changed:
-            if sleeper.stopped:
+            if sleeper.sources.stopped:
+                # Let a fetch that is being cancelled clean up, with no wait. A
+                # task that it left behind could go on like that for ever.
+                if sleeper.ended:
+                    raise RuntimeError("the poller of the fetch has stopped")
                 return None
             nap = Nap(self._time + round(seconds * SECOND), sleeper, wake)
             heapq.heappush(self._naps, nap)
@@ -289,7 +312,12 @@ class HandClock:
         with self._changed:
             if nap.waiting:
                 self.cut_short(nap)
-                nap.wake()
+                try:
+                    nap.wake()
+                except RuntimeError:
+                    # Its event loop has closed, so the fetch will never end.
+                    self.end(nap.sleeper)
+                    raise
 
     def cut_short(self, nap: Nap) -> None:
         """Note that a fetch no longer waits for its nap to end."""
@@ -303,7 +331,6 @@ class HandClock:
     def call_off(self, sleeper: Sleeper) -> None:
         """Wake a blocking fetch whose poller has stopped."""
         with self._changed:
-            sleeper.stopped = True
             for nap in list(sleeper.naps):
                 nap.called_off = True
                 self.wake(nap)
@@ -311,6 +338,8 @@ class HandClock:
     def end(self, sleeper: Sleeper) -> None:
         """Note that a fetch has ended, even with a nap that nothing awaits."""
         with self._changed:
+            if sleeper.ended:
+                return
             sleeper.ended = True
             if sleeper.naps:
                 sleeper.naps.clear()

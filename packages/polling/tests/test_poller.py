@@ -1,4 +1,4 @@
-"""The public Poller, Source and ManualClock, on threads."""
+"""The public Poller, Source and ManualClock, on threads and on asyncio."""
 
 import asyncio
 import copy
@@ -13,6 +13,7 @@ import threading
 import time
 import traceback
 import weakref
+from _thread import interrupt_main
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -576,6 +577,68 @@ def test_a_fetch_may_leave_a_sleeping_task_behind(clock: ManualClock) -> None:
     clock.advance(200.0)  # what is left behind holds up nothing
 
 
+def test_a_task_left_behind_ends_after_the_poller(clock: ManualClock) -> None:
+    tasks = []
+
+    async def tick() -> None:
+        while True:
+            await clock.sleep_async(1.0)
+
+    async def fetch() -> None:
+        tasks.append(asyncio.create_task(tick()))
+        await clock.sleep_async(5.0)
+
+    async def main() -> None:
+        async with Poller(Source(fetch, interval=10.0), clock=clock):
+            await clock.advance_async(2.0)
+        assert not tasks[0].done()
+        await clock.advance_async(2.0)
+        with pytest.raises(RuntimeError, match="the poller of the fetch has stopped"):
+            await tasks[0]
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("asleep", [False, True])
+def test_a_closed_event_loop_does_not_hold_up_the_clock(
+    asleep: bool, clock: ManualClock
+) -> None:
+    # Not asyncio.run, which ends what is still open on its loop.
+    loop = asyncio.new_event_loop()
+    loop.set_exception_handler(lambda *_: None)  # it would tell of a lost task
+    source = Source(AsyncUpstream(clock, takes=0.5), interval=10.0)
+    poller = Poller(source, clock=clock)
+    loop.run_until_complete(poller.__aenter__())
+    if asleep:
+        loop.run_until_complete(clock.advance_async(0.2))
+    loop.close()
+    with pytest.raises(RuntimeError, match="Event loop is closed"):
+        clock.advance(1.0)
+    other = Source(Upstream(clock), interval=10.0)
+    with Poller(other, clock=clock):
+        clock.advance(1.0)
+        assert other.latest().value == 1
+
+
+def test_ctrl_c_while_the_block_ends_frees_the_sources(clock: ManualClock) -> None:
+    begun = threading.Event()
+
+    async def fetch() -> None:
+        begun.set()
+        try:
+            await asyncio.sleep(HOUR)
+        finally:
+            interrupt_main()  # as Ctrl-C does, while the main thread waits
+
+    source = Source(fetch, interval=HOUR)
+    poller = Poller(source)
+    with pytest.raises(KeyboardInterrupt), poller:
+        assert begun.wait(LIMIT)
+    assert repr(poller) == "<Poller of 1 source, stopped>"
+    with Poller(source, clock=clock):
+        assert source.latest().status == "empty"
+
+
 def _polling() -> list[str]:
     names = [thread.name for thread in threading.enumerate()]
     return [name for name in names if name.startswith("aloy-polling")]
@@ -803,6 +866,13 @@ async def _advance_on_the_loop() -> None:
         (lambda: Source(int, interval=math.nan), ValueError, "but was nan"),
         (lambda: Source(int, interval=1, timeout=-1), ValueError, "timeout must be"),
         (lambda: Source(int, interval=1, fresh_for=0), ValueError, "fresh_for must"),
+        (
+            lambda: Source(int, interval=timedelta(seconds=10)),
+            TypeError,
+            r"such as 10.0, but was .*seconds=10\). Pass its total_seconds\(\)",
+        ),
+        (lambda: Source(int, interval=1, timeout="2"), TypeError, "but was '2'$"),
+        (lambda: ManualClock().advance(None), TypeError, "a number of seconds"),
         (lambda: Poller(int), TypeError, r"Wrap a fetch function as Source\("),
         (lambda: Poller(clock=time), TypeError, "clock must be a ManualClock"),
         (lambda: ManualClock().advance(-1), ValueError, "not by -1"),
@@ -863,13 +933,23 @@ def test_a_plain_function_that_returns_an_awaitable_is_an_error(
     assert "Write it as an async def that awaits the call" in str(error)
 
 
-def test_a_source_takes_its_name_from_its_function() -> None:
+def test_a_source_sees_through_a_partial_to_its_function() -> None:
     def read_battery(device: str) -> str:
         return device
 
     class Client:
         def __call__(self) -> int:
             return 1
+
+    class AsyncClient:
+        async def __call__(self, count: int) -> int:
+            return count
+
+    clock = ManualClock()
+    awaited = Source(functools.partial(AsyncClient(), 3), interval=1.0)
+    with Poller(awaited, clock=clock):
+        clock.advance(0)
+    assert (awaited.name, awaited.latest().value) == ("AsyncClient", 3)
 
     bound = functools.partial(functools.partial(read_battery), "a")
     assert Source(bound, interval=1.0).name == "read_battery"

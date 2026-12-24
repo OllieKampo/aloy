@@ -56,9 +56,13 @@ class ManualClock:
       fetches asleep.
 
     ``advance`` waits for a fetch to end or to sleep on this clock, so a
-    fetch that waits for anything else holds it up. Several pollers can share
-    a clock. Any thread may use it, but one at a time may advance it. It
-    holds a lock, so it does not pickle or copy.
+    fetch that waits for anything else holds it up. An async fetch made of
+    several tasks is asleep once any of them is. Time then moves on after ten
+    more passes of the event loop, so its other tasks should wait only for
+    each other and for the clock.
+
+    Several pollers can share a clock. Any thread may use it, but one at a
+    time may advance it. It holds a lock, so it does not pickle or copy.
     """
 
     def __init__(self) -> None:
@@ -107,7 +111,9 @@ class ManualClock:
         # only once it has had its turn.
         leave = functools.partial(loop.call_soon, hand.leave)
         nap = hand.nap(sleeper, seconds, wake, leave)
-        if nap is not None:
+        if nap is None:
+            await asyncio.sleep(0)
+        else:
             try:
                 await woken
             finally:

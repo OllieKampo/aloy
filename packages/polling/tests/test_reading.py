@@ -112,6 +112,10 @@ def test_readings_are_equal_when_their_members_are() -> None:
     ]
     for other in others:
         assert make() != other
+    # As a fetch that fails in an asyncio.TaskGroup gives.
+    group = make(error=ExceptionGroup("two", [OSError(5, "io"), ValueError("no")]))
+    assert group == pickle.loads(pickle.dumps(group))
+    assert group != make(error=ExceptionGroup("two", [OSError(6, "io")]))
     assert Reading() == Reading()
     assert Reading() != None  # noqa: E711
     assert make() != 1

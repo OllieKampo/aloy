@@ -10,7 +10,7 @@ from collections.abc import Callable, Coroutine
 from datetime import datetime
 from typing import Any, Generic, NamedTuple, TypeVar, final, overload
 
-from aloy.polling._clock import REAL_CLOCK, SECOND, Clock
+from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds
 from aloy.polling._reading import Reading, empty_reading
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
@@ -62,7 +62,7 @@ class Source(Generic[_T]):  # noqa: UP046
 
     ``fetch`` is a function that takes no arguments, a ``def`` that may block
     or an ``async def``. Bind any arguments that it needs with
-    ``functools.partial``, which keeps an ``async def`` recognisable as one.
+    ``functools.partial``: a lambda around an ``async def`` hides what it is.
     The settings are in seconds:
 
     - ``interval``: how often to poll. Each poll is due one interval after
@@ -195,6 +195,7 @@ class Source(Generic[_T]):  # noqa: UP046
 
 
 def _seconds(name: str, value: float, limit: float = 1e9) -> float:
+    check_seconds(name, value)
     if not 0 < value <= limit:
         most = "" if limit == math.inf else f" and at most {limit:.0e}"
         raise ValueError(
@@ -205,12 +206,18 @@ def _seconds(name: str, value: float, limit: float = 1e9) -> float:
 
 
 def _name_of(fetch: Callable[[], Any]) -> str:
-    while isinstance(fetch, functools.partial):
-        fetch = fetch.func
+    fetch = _unbound(fetch)
     return getattr(fetch, "__name__", type(fetch).__name__)
 
 
+def _unbound(fetch: Callable[..., Any]) -> Callable[..., Any]:
+    while isinstance(fetch, functools.partial):
+        fetch = fetch.func
+    return fetch
+
+
 def _is_async(fetch: Callable[[], Any]) -> bool:
+    fetch = _unbound(fetch)
     # An object can be called as an async def too, by its class's method.
     return inspect.iscoroutinefunction(fetch) or inspect.iscoroutinefunction(
         type(fetch).__call__

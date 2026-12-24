@@ -7,6 +7,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Generic, Literal, TypeVar, final, overload
 
+from aloy.polling._clock import check_seconds
+
 # Not `class Reading[T]`: stubtest reports the __type_params__ such a class
 # gets at runtime as missing. A reading cannot change, so it is covariant.
 _T_co = TypeVar("_T_co", covariant=True)
@@ -135,11 +137,16 @@ class Reading(Generic[_T_co]):  # noqa: UP046
                 "a reading with a value needs at, the time the value was obtained, "
                 "such as at=datetime.now(UTC)"
             )
+        if not isinstance(at, datetime):
+            raise TypeError(
+                f"at must be a datetime, such as datetime.now(UTC), but was {at!r}"
+            )
         if at.utcoffset() is None:
             raise ValueError(
                 f"at must have a time zone, but was {at!r}. "
                 "Pass one in UTC, such as datetime.now(UTC)"
             )
+        check_seconds("age", age)
         if not 0.0 <= age < math.inf:
             raise ValueError(f"age must be 0 or more seconds, but was {age!r}")
         if status not in ("fresh", "stale"):
@@ -242,5 +249,10 @@ def empty_reading(error: BaseException | None, why: str) -> Reading[Any]:
     return reading
 
 
-def _comparable(error: BaseException | None) -> object:
-    return None if error is None else (type(error), error.args)
+def _comparable(part: object) -> object:
+    """Give an error as its type and arguments, and so any error in those."""
+    if isinstance(part, BaseException):
+        return type(part), _comparable(part.args)
+    if isinstance(part, list | tuple):
+        return type(part), [_comparable(each) for each in part]
+    return part

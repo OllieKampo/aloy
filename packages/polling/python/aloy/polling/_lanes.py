@@ -36,14 +36,15 @@ log = logging.getLogger("aloy.polling")
 class Fetch:
     """One run of a source's fetch function."""
 
-    def __init__(self, source: Source[Any], clock: Clock) -> None:
+    def __init__(self, source: Source[Any], lane: Lane) -> None:
         self.source = source
-        self.clock = clock
+        self.clock = lane.clock
         # The source has this fetch's result, or will never have it.
         self.over = False
         self.expired = False
         self.deadline = -1
-        self.sleeper = Sleeper(clock) if isinstance(clock, HandClock) else None
+        by_hand = lane.by_hand
+        self.sleeper = None if by_hand is None else Sleeper(by_hand, lane)
 
     def succeed(self, value: Any) -> None:
         """Store the value, unless the fetch is over already."""
@@ -100,7 +101,7 @@ class Lane:
 
     def begin(self, source: Source[Any]) -> Fetch | None:
         """Note a fetch that is starting, unless the lane has stopped."""
-        fetch = Fetch(source, self.clock)
+        fetch = Fetch(source, self)
         with self.lock:
             if self.stopped:
                 return None
@@ -359,12 +360,11 @@ class LoopLane(Lane):
 
     async def _cancel_all(self) -> None:
         self.abandon()
-        for fetch, task in list(self.tasks.items()):
-            if fetch.sleeper is not None:
-                fetch.sleeper.stopped = True
+        running = list(self.tasks.values())
+        for task in running:
             task.cancel()
-        if self.tasks:
-            await asyncio.wait(list(self.tasks.values()))
+        if running:
+            await asyncio.wait(running)
 
     def _poll(self, key: int, due: float) -> None:
         """Deal with what has fallen due. This runs on the loop."""
