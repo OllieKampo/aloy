@@ -8,9 +8,9 @@ Aloy is designed to be easy for AI agents to use. Every public name
 carries a runnable example, complete type stubs ship in each wheel, and
 error messages say how to fix the problem.
 
-> **Status: early.** `aloy-structures` 0.1 is on PyPI. The other packages
-> are skeletons so far. [The roadmap](planning/README.md) says what comes
-> next.
+> **Status: early.** `aloy-structures` 0.1 is on PyPI. `aloy-polling` is in
+> development, and the other packages are skeletons so far.
+> [The roadmap](planning/README.md) says what comes next.
 
 ## Packages
 
@@ -18,7 +18,7 @@ error messages say how to fix the problem.
 | --- | --- | --- | --- |
 | [`aloy-structures`](packages/structures/) | `aloy.structures` | Data structures the standard library lacks | Released: 0.1 |
 | [`aloy-geometry`](packages/geometry/) | `aloy.geometry` | Vectors, rotations and shapes to measure and query | Skeleton |
-| [`aloy-polling`](packages/polling/) | `aloy.polling` | A fresh local copy of remote state, with its age and status | Skeleton |
+| [`aloy-polling`](packages/polling/) | `aloy.polling` | A fresh local copy of remote state, with its age and status | In development |
 | [`aloy-graphs`](packages/graphs/) | `aloy.graphs` | Shortest paths and structure, on grids, implicit graphs and stored graphs | Skeleton |
 | [`aloy-concurrency`](packages/concurrency/) | `aloy.concurrency` | Channels with `select`, atomics and locks, for threads and asyncio | Skeleton |
 
