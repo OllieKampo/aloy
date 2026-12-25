@@ -1,1 +1,17 @@
+class aloy.concurrency.Channel(capacity=None, *, overflow='wait')
+    def __bool__(self, /)
+    def __class_getitem__(cls, item, /)
+    def __iter__(self, /)
+    def __len__(self, /)
+    def __new__(*args, **kwargs)
+    def __next__(self, /)
+    def __reduce__(self, /)
+    def __repr__(self, /)
+    def close(self, /)
+    closed: getset_descriptor
+    def receive(self, /, *, timeout=None)
+    def receive_many(self, /, limit, *, timeout=None)
+    def send(self, /, value, *, timeout=None)
+class aloy.concurrency.ChannelClosed(...)
+    extends builtins.RuntimeError
 aloy.concurrency.__version__: str
