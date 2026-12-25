@@ -34,41 +34,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: |
           lscpu | grep -E "Model name|Thread|Core"
-          uv venv -q ../env
-          VIRTUAL_ENV=$PWD/../env uv pip install -q ./packages/concurrency pytest aiologic
-          cat > ../one.py <<'END'
-          import sys, statistics as st, time, threading, collections
+          git worktree add --detach ../yf HEAD
+          python3 - <<'END'
+          p = "../yf/packages/concurrency/core/src/wait.rs"; s = open(p).read()
+          old = "if ready() {\n                        break;\n                    }\n                    thread::yield_now();"
+          assert s.count(old) == 1
+          open(p, "w").write(s.replace(old, "thread::yield_now();\n                    if ready() {\n                        break;\n                    }"))
+          END
+          ln -s $PWD ../now
+          for build in now yf; do
+            uv venv -q ../env-$build
+            VIRTUAL_ENV=$PWD/../env-$build uv pip install -q ../$build/packages/concurrency pytest aiologic
+          done
+          cat > ../two.py <<'END'
+          import sys, statistics as st, time, resource
           sys.path.insert(0, "packages/concurrency/benches")
           import test_channel as b
-          END = b.END
-          def stream(make, values):
-              send, receive = make()
-              def sender():
-                  for v in values: send(v)
-                  send(END)
-              def receiver():
-                  while receive() is not END: pass
-              b.run(sender, receiver)
-          N = 20000
-          kinds = {"fresh": lambda: range(1000, 1000 + N), "none": lambda: [None] * N, "made": lambda: list(range(1000, 1000 + N))}
-          for kind, make in kinds.items():
-              for limit in (100, 1000, None):
-                  out = []
-                  for w in ("aloy", "queue.Queue"):
-                      ts = []
-                      for r in range(16):
-                          values = make(); t = time.perf_counter(); stream(lambda: b.RIVALS[w](limit), values); ts.append((time.perf_counter() - t) / N * 1e6)
-                      out.append(f"{w} {min(ts):.2f}/{st.median(ts):.2f}/{max(ts):.2f}")
-                  print("KIND", kind, limit, *out, flush=True)
-          # Where the channel stands while it runs.
-          from aloy.concurrency import Channel
-          seen = collections.Counter()
-          for r in range(16):
-              c = Channel(100); done = []
-              def watch():
-                  while not done: seen[min(len(c) // 10, 9)] += 1; time.sleep(5e-5)
-              w = threading.Thread(target=watch); w.start(); stream(lambda: (c.send, c.receive), range(1000, 1000 + N)); done.append(1); w.join()
-          print("HELD by tens", [seen[i] for i in range(10)])
+          make = lambda limit: (lambda: b.RIVALS["aloy"](limit))
+          for limit, pairs, count in [(100, 1, 20000), (100, 4, 20000), (None, 1, 50000), (1, 1, 5000), (None, 0, 5000)]:
+              ts = []
+              for r in range(9):
+                  t = time.perf_counter()
+                  if pairs: b.stream(make(limit), count, pairs)
+                  else: b.answers(make(limit), count)
+                  ts.append((time.perf_counter() - t) / count * 1e6)
+              print("TWO", sys.argv[1], limit, pairs, f"{st.median(ts[1:]):.3f}", flush=True)
           END
-          ../env/bin/python ../one.py
-          cargo bench -q -p aloy-concurrency-core -- "capacity" --warm-up-time 1 --measurement-time 3 2>&1 | grep -E "time:|thrpt:|^stream"
+          for i in 1 2 3 4; do for build in now yf; do ../env-$build/bin/python ../two.py $build; done; done
