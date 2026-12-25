@@ -299,7 +299,8 @@ class HandClock:
             if self._advancing:
                 raise RuntimeError(
                     "this clock is being advanced already, and one call at a time "
-                    "can do so"
+                    "can do so. Let that call return first, or give each test a "
+                    "clock of its own"
                 )
             self._advancing = True
         try:

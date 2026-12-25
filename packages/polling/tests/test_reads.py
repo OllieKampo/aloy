@@ -135,7 +135,8 @@ async def test_a_timeout_of_0_asks_for_a_fetch_and_does_not_wait(world: World) -
     source = Source(upstream, interval=10.0)
     async with world.polling(source):
         await world.advance(5.0)
-        assert (await world.call(source, "refresh", timeout=0)).value in (1, 2)
+        assert (await world.call(source, "refresh", timeout=0)).value == 1
+        assert (await world.call(source, "get", max_age=1.0, timeout=0)).value in (1, 2)
         await world.advance(0)
         assert source.latest().value == 2
     assert upstream.calls == [0.0, 5.0]
@@ -450,46 +451,55 @@ def test_a_blocking_call_on_an_event_loop_says_what_to_await() -> None:
 
 
 @pytest.mark.parametrize(
-    ("names", "settings", "kind", "message"),
+    ("timeout", "message"),
+    [
+        (-1.0, "timeout must be from 0 to 1e+09 seconds, but was -1.0. Pass None to "),
+        (math.inf, "timeout must be from 0 to 1e+09 seconds, but was inf. Pass None "),
+        (math.nan, "timeout must be from 0 to 1e+09 seconds, but was nan. Pass None "),
+        ("5", "timeout must be a number of seconds, such as 10.0, but was '5'"),
+    ],
+)
+def test_a_timeout_that_nobody_can_wait_is_refused(timeout: Any, message: str) -> None:
+    source = Source(lambda: 1, interval=10.0)
+    poller = Poller(source)
+    calls: list[tuple[Any, str, tuple[Any, ...]]] = [
+        (source, "get", ()),
+        (source, "refresh", ()),
+        (source, "wait_for", (bool,)),
+        (poller, "wait_until_ready", ()),
+    ]
+    for owner, name, arguments in calls:
+        with pytest.raises((TypeError, ValueError)) as caught:
+            getattr(owner, name)(*arguments, timeout=timeout)
+        assert str(caught.value).startswith(message)
+        with pytest.raises((TypeError, ValueError)) as caught:
+            asyncio.run(getattr(owner, f"{name}_async")(*arguments, timeout=timeout))
+        assert str(caught.value).startswith(message)
+
+
+@pytest.mark.parametrize(
+    ("max_age", "message"),
     [
         (
-            ("get", "refresh"),
-            {"timeout": -1.0},
-            ValueError,
-            "timeout must be 0 or more seconds and at most 1e+09, but was -1.0",
+            math.nan,
+            "max_age must be 0 or more seconds, but was nan. Pass the oldest that "
+            "will do, as in max_age=5.0",
         ),
         (
-            ("get", "refresh"),
-            {"timeout": math.inf},
-            ValueError,
-            "timeout must be 0 or more seconds and at most 1e+09, but was inf",
-        ),
-        (
-            ("get",),
-            {"max_age": math.nan},
-            ValueError,
-            "max_age must be 0 or more seconds, but was nan",
-        ),
-        (
-            ("get",),
-            {"max_age": timedelta(seconds=1)},
-            TypeError,
+            timedelta(seconds=1),
             "max_age must be a number of seconds, such as 10.0, but was "
             "datetime.timedelta(seconds=1). Pass its total_seconds()",
         ),
     ],
 )
-def test_a_wait_that_means_nothing_is_refused(
-    names: tuple[str, ...], settings: dict[str, Any], kind: type, message: str
-) -> None:
+def test_an_age_that_no_reading_has_is_refused(max_age: Any, message: str) -> None:
     source = Source(lambda: 1, interval=10.0)
-    for name in names:
-        with pytest.raises(kind) as caught:
-            getattr(source, name)(**settings)
-        assert str(caught.value) == message
-        with pytest.raises(kind) as caught:
-            asyncio.run(getattr(source, f"{name}_async")(**settings))
-        assert str(caught.value) == message
+    with pytest.raises((TypeError, ValueError)) as caught:
+        source.get(max_age=max_age)
+    assert str(caught.value) == message
+    with pytest.raises((TypeError, ValueError)) as caught:
+        asyncio.run(source.get_async(max_age=max_age))
+    assert str(caught.value) == message
 
 
 @four_ways
@@ -687,9 +697,48 @@ async def test_a_fetch_that_waits_for_its_own_poller_is_told(world: World) -> No
         pollers.append(poller)
         error = (await world.call(source, "refresh")).error
     assert isinstance(error, RuntimeError)
-    assert str(error).endswith(
-        "on it, and would wait for itself to end. Call it where the poller is started"
+    call = "wait_until_ready_async" if world.is_async else "wait_until_ready"
+    assert str(error) == (
+        f"a fetch of this poller called {call} on it, and would wait for itself to "
+        "end. Call it where the poller is started"
     )
+
+
+@pytest.mark.parametrize("program", ["threads", "asyncio"])
+def test_a_predicate_slower_than_the_values_does_not_outlast_the_wait(
+    program: str,
+) -> None:
+    tests = 0
+    turns = 0
+
+    def slow(value: int) -> bool:
+        nonlocal tests
+        tests += 1
+        assert tests < 1000
+        time.sleep(0.01)
+        return False
+
+    async def main() -> None:
+        nonlocal turns
+        waits = asyncio.create_task(source.wait_for_async(slow, timeout=0.2))
+        while not waits.done():
+            turns += 1
+            await asyncio.sleep(0)
+        assert turns >= tests > 1
+        with pytest.raises(TimeoutError, match=r"within 0\.2 s"):
+            await waits
+        # Nor does it keep the event loop from ending it sooner.
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await source.wait_for_async(slow, timeout=None)
+
+    source = Source(itertools.count().__next__, interval=0.002, timeout=LIMIT)
+    with Poller(source):
+        if program == "asyncio":
+            asyncio.run(main())
+        else:
+            with pytest.raises(TimeoutError, match=r"within 0\.2 s"):
+                source.wait_for(slow, timeout=0.2)
 
 
 def test_wait_for_misses_no_value_in_real_time() -> None:

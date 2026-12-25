@@ -13,7 +13,7 @@ import pytest
 from aloy.polling import ManualClock, Poller, Source
 
 # Long enough for any machine. A test that passes never waits for it.
-LIMIT = 5.0
+LIMIT = 60.0
 HOUR = 3600.0
 
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import math
 import threading
 from collections.abc import Callable
 from typing import NoReturn, Self
@@ -72,6 +71,11 @@ class Wait:
         finally:
             fetch_here.reset(token)
 
+    @property
+    def over(self) -> bool:
+        """Whether the time is up."""
+        return self._until is not None and self._clock.now() >= self._until
+
     def wake(self) -> None:
         """End the wait, or the next one if there is none. Any thread can."""
         with self._lock:
@@ -115,7 +119,9 @@ class Wait:
                     wake = functools.partial(clock.on_loop, loop, ring)
                     leave = functools.partial(clock.leave_by, loop)
                 nap = self._begin_nap(clock, wake, leave)
-                if nap is not None:
+                if nap is None:
+                    await asyncio.sleep(0)
+                else:
                     try:
                         await bell
                     finally:
@@ -128,6 +134,10 @@ class Wait:
                 finally:
                     if timer is not None:
                         timer.cancel()
+            else:
+                # One that is woken each time it comes back must not keep the
+                # rest of the loop from running.
+                await asyncio.sleep(0)
         finally:
             woken = self._end()
         return woken
@@ -172,12 +182,24 @@ def _ring_on(loop: asyncio.AbstractEventLoop, bell: asyncio.Future[None]) -> Non
     loop.call_soon_threadsafe(resolve, bell)
 
 
-def check_wait(name: str, value: float, limit: float = 1e9) -> None:
-    """Refuse a time that a caller cannot wait, or an age that is no limit."""
-    check_seconds(name, value)
-    if not 0 <= value <= limit:
-        most = "" if limit == math.inf else f" and at most {limit:.0e}"
-        raise ValueError(f"{name} must be 0 or more seconds{most}, but was {value!r}")
+def check_timeout(value: float) -> None:
+    """Refuse a time that no caller can wait."""
+    check_seconds("timeout", value)
+    if not 0 <= value <= 1e9:
+        raise ValueError(
+            f"timeout must be from 0 to 1e+09 seconds, but was {value!r}. "
+            "Pass None to wait without a limit"
+        )
+
+
+def check_max_age(value: float) -> None:
+    """Refuse an age that no reading can have."""
+    check_seconds("max_age", value)
+    if not value >= 0:
+        raise ValueError(
+            f"max_age must be 0 or more seconds, but was {value!r}. "
+            "Pass the oldest that will do, as in max_age=5.0"
+        )
 
 
 def refuse_to_block(call: str) -> NoReturn:

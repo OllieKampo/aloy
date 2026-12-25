@@ -15,7 +15,7 @@ from aloy.polling._clock import REAL_CLOCK, Clock, fetch_here
 from aloy.polling._lanes import LoopLane, ThreadLane
 from aloy.polling._manual_clock import ManualClock
 from aloy.polling._source import Source
-from aloy.polling._waits import Wait, check_wait, refuse_to_block
+from aloy.polling._waits import Wait, check_timeout, refuse_to_block
 
 
 @final
@@ -168,7 +168,7 @@ class Poller:
     def _until_ready(self, call: str, timeout: float | None) -> Iterator[Wait]:
         """Give a wait that ends once each source has a value, or none will."""
         if timeout is not None:
-            check_wait("timeout", timeout)
+            check_timeout(timeout)
         here = fetch_here.get()
         if here is not None and here.running and here.source in self._sources:
             raise RuntimeError(

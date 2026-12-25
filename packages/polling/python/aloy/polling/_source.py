@@ -15,7 +15,7 @@ from typing import Any, Generic, NamedTuple, Protocol, TypeVar, final, overload
 
 from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds, fetch_here
 from aloy.polling._reading import Reading, empty_reading
-from aloy.polling._waits import Wait, check_wait, refuse_to_block
+from aloy.polling._waits import Wait, check_max_age, check_timeout, refuse_to_block
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
 _T = TypeVar("_T")
@@ -113,11 +113,11 @@ class Source(Generic[_T]):  # noqa: UP046
     Each way to read returns a ``Reading``, with its age at this moment:
 
     - ``latest()``: the stored one, without waiting. O(1).
-    - ``get(max_age=None, timeout=None)``: the stored one if it is at most
+    - ``get(*, max_age=None, timeout=None)``: the stored one if it is at most
       ``max_age`` seconds old or, with no ``max_age``, if it is fresh. If it
       is not, fetch now, or join the fetch that is running, and wait. O(1)
       with no fetch, and otherwise O(log n) for a poller of n sources.
-    - ``refresh(timeout=None)``: fetch now, and wait. The fetch starts after
+    - ``refresh(*, timeout=None)``: fetch now, and wait. The fetch starts after
       the call, so it sees what a command sent before the call has changed.
       O(log n).
     - ``wait_for(predicate, *, timeout)``: the first one whose value makes
@@ -132,8 +132,9 @@ class Source(Generic[_T]):  # noqa: UP046
     that nor a fetch that fails raises: they return the stored reading as it
     stands, so check its ``status``, ``age`` and ``error``. They do so at
     once if no fetch can come: no poller runs the source, or a blocking fetch
-    is stuck beyond its own ``timeout``. The next poll is due one interval
-    after a fetch that a call asked for.
+    is stuck beyond its own ``timeout``. With ``timeout=0`` they ask for the
+    fetch and return what was stored. The next poll is due one interval after
+    a fetch that a call asked for.
 
     ``wait_for`` promises a value that will do, so it raises ``TimeoutError``
     if none comes in ``timeout`` seconds, or before the poller stops. With
@@ -143,8 +144,20 @@ class Source(Generic[_T]):  # noqa: UP046
     ...     battery.wait_for(lambda level: level > 80.0, timeout=5.0).value
     81.5
 
-    To wait for what a command does, call ``refresh`` after sending it and
-    before ``wait_for``, which could otherwise accept a value from before.
+    ``wait_for`` can accept a value from before the call, so to wait for what
+    a command does, call ``refresh`` first. If that fails, the value from
+    before is still stored, so stop there. Give it no ``timeout``, at which it
+    would return that value with no error:
+
+    >>> def charge() -> float:
+    ...     ...  # send the command
+    ...     error = battery.refresh().error
+    ...     if error is not None:
+    ...         raise error
+    ...     return battery.wait_for(lambda level: level > 80.0, timeout=60.0).value
+    >>> with Poller(battery):
+    ...     charge()
+    81.5
 
     A source can be read from any thread, and one poller at a time can run
     it. It belongs to its program, so it does not pickle or copy.
@@ -223,8 +236,9 @@ class Source(Generic[_T]):  # noqa: UP046
         reading = self._read(seen)
         if not _is_recent(reading, max_age):
             with self._asking(timeout, seen) as wait:
-                wait.block()
-                reading = self.latest()
+                if timeout != 0:
+                    wait.block()
+                    reading = self.latest()
         return reading
 
     async def get_async(
@@ -236,8 +250,9 @@ class Source(Generic[_T]):  # noqa: UP046
         reading = self._read(seen)
         if not _is_recent(reading, max_age):
             with self._asking(timeout, seen) as wait:
-                await wait.pause()
-                reading = self.latest()
+                if timeout != 0:
+                    await wait.pause()
+                    reading = self.latest()
         return reading
 
     def refresh(self, *, timeout: float | None = None) -> Reading[_T]:
@@ -245,16 +260,22 @@ class Source(Generic[_T]):  # noqa: UP046
         if _get_running_loop() is not None:
             refuse_to_block("source.refresh")
         self._check(self.refresh, None, timeout)
+        reading = self.latest()
         with self._asking(timeout) as wait:
-            wait.block()
-            return self.latest()
+            if timeout != 0:
+                wait.block()
+                reading = self.latest()
+        return reading
 
     async def refresh_async(self, *, timeout: float | None = None) -> Reading[_T]:
         """Do as ``refresh`` does, without blocking the event loop."""
         self._check(self.refresh_async, None, timeout)
+        reading = self.latest()
         with self._asking(timeout) as wait:
-            await wait.pause()
-            return self.latest()
+            if timeout != 0:
+                await wait.pause()
+                reading = self.latest()
+        return reading
 
     def wait_for(
         self, predicate: Callable[[_T], object], *, timeout: float | None
@@ -284,7 +305,7 @@ class Source(Generic[_T]):  # noqa: UP046
     def _watching(
         self, predicate: Callable[[_T], object], timeout: float | None
     ) -> Iterator[tuple[Wait, Callable[[], Reading[_T] | None]]]:
-        """Give a wait for new values, and what tests those that have come."""
+        """Give a wait for new values, and what tests the next that came."""
         if not callable(predicate):
             raise TypeError(
                 f"predicate must be a function of the value, but was {predicate!r}. "
@@ -307,18 +328,24 @@ class Source(Generic[_T]):  # noqa: UP046
             return ended is None
 
         def first() -> Reading[_T] | None:
-            """Return the first reading that will do, of those that came."""
+            """Return the next reading that came, if it will do."""
             stopped = not fetched
-            while news:
+            if news:
                 held = news.popleft()
                 if _is_true(wait.run(functools.partial(predicate, held.value))):
                     return self._read(held)
-            if stopped:
+            if stopped and not news:
                 raise TimeoutError(
                     f"no value of source {self._name!r} satisfied the predicate, and "
                     "none will come, since no poller is running it. Wait inside the "
                     "block of `with Poller(source):`"
                 )
+            # Asked between values too, since a predicate can be slower than they
+            # come, and a wait would then never begin.
+            if wait.over:
+                raise self._too_late(timeout)
+            if news:
+                wait.wake()
             return None
 
         with Wait(self._held.clock, timeout) as wait:
@@ -354,9 +381,9 @@ class Source(Generic[_T]):  # noqa: UP046
     ) -> None:
         """Refuse a call that cannot mean what it says."""
         if max_age is not None:
-            check_wait("max_age", max_age, math.inf)
+            check_max_age(max_age)
         if timeout is not None:
-            check_wait("timeout", timeout)
+            check_timeout(timeout)
         here = fetch_here.get()
         if here is not None and here.source is self and here.running:
             raise RuntimeError(

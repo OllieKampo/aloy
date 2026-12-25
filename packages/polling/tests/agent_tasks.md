@@ -90,7 +90,8 @@ the block, any thread can call:
 - `gripper.close(limit)`: send `"close"`, wait until the gripper has
   stopped moving, and return its width. A state from before the command does
   not count. Raise `TimeoutError` if it is still moving after `limit`
-  seconds.
+  seconds. If `ask()` fails after the command, raise what it raised or a
+  `TimeoutError`.
 
 ```python
 import threading
@@ -109,6 +110,7 @@ class Robot:
 
     def __init__(self, jammed=False):
         self.jammed, self.began, self.asked = jammed, None, 0
+        self.lost = False
         self.asking = threading.Lock()
 
     def ask(self):
@@ -121,6 +123,8 @@ class Robot:
             moving = self.jammed or width > 5.0
         time.sleep(0.02)
         self.asking.release()
+        if self.lost and self.began is not None:
+            raise ConnectionError("no route to the robot")
         return {"width": width, "moving": moving}
 
     def send(self, command):
@@ -153,5 +157,16 @@ with Gripper(robot.ask, robot.send) as gripper:
         assert 0.45 < time.perf_counter() - began < 0.8
     else:
         raise AssertionError("it was still moving")
+
+robot = Robot()
+robot.lost = True
+with Gripper(robot.ask, robot.send) as gripper:
+    assert gripper.state(1.0)["width"] == 40.0
+    try:
+        width = gripper.close(0.5)
+    except (ConnectionError, TimeoutError):
+        pass
+    else:
+        raise AssertionError(f"nothing has told it that the width is {width}")
 print("pass")
 ```
