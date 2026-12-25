@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-25
 
 **Goal:** [every read call](../../roadmaps/polling-reads.md), phase 1
 
@@ -16,7 +16,7 @@ fetch, so many cost the upstream one request.
 - **Out:** pushed values and subscriptions (phase 2), the idle timeout
   (phase 3), cooldown (G4).
 
-Proposed, where the design is silent:
+Agreed, where the design was silent:
 
 - `get()` with no `max_age` accepts a fresh reading.
 - `wait_for` accepts the stored value only while it is fresh.

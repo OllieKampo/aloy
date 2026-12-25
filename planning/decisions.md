@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-25 · In polling, `get()` with no `max_age` accepts any fresh reading, and `wait_for` accepts the stored reading only while it is fresh. On a manual clock, `get` and `refresh` start their fetch at once, and every read call's `timeout` runs on that clock.
+  Why: `fresh_for` already says how old a value of that source may be. A stale value that ended a `wait_for` would report a condition that may be long past. A test that calls `get` would otherwise hang until something advanced the clock.
+
 2026-12-23 · Stopping a poller does not wait for a blocking fetch that is still running: the fetch is left to end by itself and its result is ignored, while async fetches are cancelled and waited for. `ManualClock` gains `sleep` and `sleep_async`, which let a fetch in a test take the clock's time.
   Why: a hung upstream must not hold up Ctrl-C or a deployment, and a thread cannot be killed. Without a way to take manual time, no test could reach a timeout or a skipped poll without a real wait.
 
