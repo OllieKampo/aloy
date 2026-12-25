@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-3vcmgs`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-25
 
 **Goal:** [RunningStats roadmap](../../roadmaps/running-stats.md), phase 2
 
@@ -47,5 +47,4 @@ designs, and ships as aloy-structures 0.1.2.
 
 ## Next step
 
-Agree the open points with the developer, then record them in
-`docs/structures.md`.
+Record the agreed points in `docs/structures.md`.
