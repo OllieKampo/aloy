@@ -90,7 +90,6 @@ class Wait:
         loop = asyncio.get_running_loop()
         bell = loop.create_future()
         clock = self._clock
-        woken = False
         try:
             if isinstance(clock, HandClock):
                 ring = functools.partial(resolve, bell)

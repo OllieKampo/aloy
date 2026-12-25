@@ -290,6 +290,51 @@ def test_refresh_waits_for_the_fetch_after_one_that_is_cancelled(program: str) -
     world.run(main())
 
 
+def test_get_waits_for_the_fetch_after_one_that_is_over(clock: ManualClock) -> None:
+    calls: list[float] = []
+
+    async def fetch() -> int:
+        calls.append(time_of(clock))
+        if len(calls) == 1:
+            try:
+                await clock.sleep_async(HOUR)
+            finally:
+                await clock.sleep_async(2.0)  # it is slow to be cancelled
+        return len(calls)
+
+    async def main() -> None:
+        source = Source(fetch, interval=10.0, timeout=4.0)
+        async with Poller(source, clock=clock):
+            await clock.advance_async(5.0)
+            assert isinstance(source.latest().error, TimeoutError)
+            get = asyncio.create_task(source.get_async())
+            await clock.advance_async(1.0)
+            assert get.result().value == 2
+
+    asyncio.run(main())
+    assert calls == [0.0, 6.0]
+
+
+def test_a_value_that_came_since_get_looked_is_not_fetched_again() -> None:
+    counts = itertools.count(1)
+    source = Source(lambda: next(counts), interval=HOUR)
+
+    class Late:
+        """What fetches the source, once it has done so for someone else."""
+
+        def ask(self, *call: Any) -> Any:
+            source._fetcher = lane
+            assert source.refresh().value == 2
+            return lane.ask(*call)
+
+    with Poller(source) as poller:
+        poller.wait_until_ready(LIMIT)
+        lane: Any = source._fetcher
+        source._fetcher = Late()
+        assert source.get(max_age=0).value == 2
+        assert source.refresh().value == 3
+
+
 @four_ways
 async def test_a_fetch_waits_for_another_source(world: World) -> None:
     battery = Source(world.upstream(takes=2.0), interval=10.0)
@@ -311,6 +356,29 @@ async def test_a_fetch_waits_for_another_source(world: World) -> None:
         assert robot.latest().value == (1, 2.0)
         await world.advance(4.0)  # its fetch at 4 s asked for one, which took 2
         assert robot.latest().value == (2, 6.0)
+
+
+@four_ways
+async def test_time_stands_still_for_a_task_of_a_fetch_that_has_waited(
+    world: World,
+) -> None:
+    battery = Source(world.upstream(takes=1.0), interval=HOUR)
+    times: list[float] = []
+
+    async def read() -> None:
+        await battery.get_async()
+        for _ in range(5):
+            await asyncio.sleep(0)
+            times.append(time_of(world.clock))
+        await world.clock.sleep_async(1.0)
+        times.append(time_of(world.clock))
+
+    async def fetch() -> None:
+        await asyncio.gather(read(), *map(world.clock.sleep_async, [1.0, 1.5, 9.0]))
+
+    async with world.polling(Source(fetch, interval=HOUR), battery):
+        await world.advance(20.0)
+    assert times == [1.0] * 5 + [2.0]
 
 
 @four_ways
@@ -459,6 +527,10 @@ async def test_wait_for_accepts_the_stored_value_only_while_it_is_fresh(
         assert (reading.value, reading.age) == (1, 5.0)
         upstream.fails = ConnectionError("no route")
         await world.advance(10.0)
+        call = world.begin(source, "wait_for", some, timeout=None)
+        await world.heard(source, 1)
+        assert (await world.call(source, "refresh")).error is upstream.fails
+        assert not call.done()
         with pytest.raises(TimeoutError) as caught:
             await world.call(source, "wait_for", some, timeout=0)
         assert str(caught.value) == (
@@ -466,6 +538,9 @@ async def test_wait_for_accepts_the_stored_value_only_while_it_is_fresh(
             "last value came 15.0 s ago"
         )
         assert caught.value.__cause__ is upstream.fails
+        upstream.fails = None
+        assert (await world.call(source, "refresh")).value == 4
+        assert (await world.result(call)).value == 4
 
 
 @four_ways
@@ -730,7 +805,10 @@ async def test_a_wait_ends_on_time_in_real_time(world: World) -> None:
         for name in ("get", "refresh"):
             assert (await world.call(source, name, timeout=0.05)).status == "empty"
         assert 0.09 < time.monotonic() - began < LIMIT
-        get, refresh = (world.begin(source, name) for name in ("get", "refresh"))
+        # The longest wait there is, which some platforms cannot do in one go.
+        get, refresh = (
+            world.begin(source, name, timeout=1e9) for name in ("get", "refresh")
+        )
         await world.heard(source, 2)
         free.set()
         assert (await world.result(get)).value == 1
