@@ -1,0 +1,249 @@
+//! How a waiter stands in line and is woken, whatever kind of waiter it is.
+//!
+//! Nothing is ever handed to a waiter. One that is woken looks again, and
+//! takes what it finds itself. So a waiter that has given up holds nothing
+//! that could be lost.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
+
+/// Something that waits and can be woken, such as a thread or a task.
+pub trait Wake: Send + Sync {
+    /// Wakes the waiter. Returns false if it was awake already or can no
+    /// longer be reached, so that another is woken in its place.
+    fn wake(&self) -> bool;
+}
+
+/// A waiter's place in one line.
+pub struct Place {
+    waiter: Arc<dyn Wake>,
+    /// Given when it first joins, and kept, so that a waiter which was woken
+    /// and found nothing goes back to where it stood.
+    ticket: Option<u64>,
+}
+
+impl Place {
+    /// Makes a place for a waiter that has not joined the line yet.
+    pub fn new(waiter: Arc<dyn Wake>) -> Self {
+        Self {
+            waiter,
+            ticket: None,
+        }
+    }
+}
+
+/// The waiters for one thing, the first to come at the front.
+#[derive(Default)]
+pub(crate) struct Line {
+    /// In order of their tickets.
+    waiting: VecDeque<(u64, Arc<dyn Wake>)>,
+    tickets: u64,
+}
+
+impl Line {
+    fn find(&self, ticket: u64) -> Result<usize, usize> {
+        self.waiting.binary_search_by_key(&ticket, |entry| entry.0)
+    }
+
+    /// Puts a waiter in line, unless it stands there already.
+    pub(crate) fn join(&mut self, place: &mut Place) {
+        let ticket = *place.ticket.get_or_insert_with(|| {
+            self.tickets += 1;
+            self.tickets
+        });
+        if let Err(index) = self.find(ticket) {
+            let entry = (ticket, place.waiter.clone());
+            self.waiting.insert(index, entry);
+        }
+    }
+
+    /// Takes a waiter out of the line. Returns false if it had joined and
+    /// was gone, which means that it has been woken.
+    pub(crate) fn leave(&mut self, place: &mut Place) -> bool {
+        let Some(ticket) = place.ticket.take() else {
+            return true;
+        };
+        match self.find(ticket) {
+            Ok(index) => {
+                self.waiting.remove(index);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Takes the first waiter out of the line, for the caller to wake once
+    /// it has let go of its lock.
+    pub(crate) fn next(&mut self) -> Option<Arc<dyn Wake>> {
+        self.waiting.pop_front().map(|(_, waiter)| waiter)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// Empties the line.
+    pub(crate) fn all(&mut self) -> Vec<Arc<dyn Wake>> {
+        self.waiting.drain(..).map(|(_, waiter)| waiter).collect()
+    }
+}
+
+/// How many times a thread looks again before it sleeps. Waking a thread
+/// that sleeps takes far longer than most answers do to come.
+const SPINS: u32 = 40;
+
+/// How often a sleeping thread calls its check.
+const CHECK_EVERY: Duration = Duration::from_millis(50);
+
+/// A thread that waits. Only the thread that made it can sleep on it.
+pub struct Sleeper {
+    woken: AtomicBool,
+    thread: Thread,
+}
+
+impl Sleeper {
+    /// Makes a sleeper for the current thread.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            woken: AtomicBool::new(false),
+            thread: thread::current(),
+        }
+    }
+
+    /// Forgets an earlier wake-up. Call it before looking again for what the
+    /// thread waits for, so that no later wake-up is missed.
+    pub fn reset(&self) {
+        self.woken.store(false, Ordering::Release);
+    }
+
+    fn woken(&self) -> bool {
+        self.woken.load(Ordering::Acquire)
+    }
+
+    /// Sleeps until woken, or until the deadline if there is one. Returns
+    /// whether it was woken.
+    ///
+    /// While the thread sleeps it calls `check` every 50 ms, until that
+    /// returns false. Python can be interrupted only by a call that asks.
+    ///
+    /// # Errors
+    ///
+    /// The error that `check` returned, which ends the sleep.
+    pub fn sleep<E>(
+        &self,
+        until: Option<Instant>,
+        mut check: impl FnMut() -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        debug_assert_eq!(self.thread.id(), thread::current().id());
+        for _ in 0..SPINS {
+            if self.woken() {
+                return Ok(true);
+            }
+            thread::yield_now();
+        }
+        let mut next_check = Some(Instant::now() + CHECK_EVERY);
+        loop {
+            // Another use of the thread's park, or none at all, can end one
+            // early, so what counts is the flag.
+            if self.woken() {
+                return Ok(true);
+            }
+            let now = Instant::now();
+            if until.is_some_and(|until| until <= now) {
+                return Ok(false);
+            }
+            if next_check.is_some_and(|due| due <= now) {
+                next_check = check()?.then(|| Instant::now() + CHECK_EVERY);
+                continue;
+            }
+            match until.into_iter().chain(next_check).min() {
+                Some(end) => thread::park_timeout(end - now),
+                None => thread::park(),
+            }
+        }
+    }
+}
+
+impl Default for Sleeper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Wake for Sleeper {
+    fn wake(&self) -> bool {
+        let first = !self.woken.swap(true, Ordering::AcqRel);
+        if first {
+            self.thread.unpark();
+        }
+        first
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place() -> Place {
+        Place::new(Arc::new(Sleeper::new()))
+    }
+
+    #[test]
+    fn a_waiter_that_rejoins_goes_back_to_where_it_stood() {
+        let mut line = Line::default();
+        let (mut first, mut second) = (place(), place());
+        line.join(&mut first);
+        line.join(&mut second);
+        assert!(Arc::ptr_eq(&line.next().unwrap(), &first.waiter));
+        line.join(&mut first);
+        assert!(Arc::ptr_eq(&line.next().unwrap(), &first.waiter));
+        assert!(Arc::ptr_eq(&line.next().unwrap(), &second.waiter));
+        assert!(line.next().is_none());
+    }
+
+    #[test]
+    fn leaving_says_whether_the_waiter_had_been_woken() {
+        let mut line = Line::default();
+        let (mut stays, mut woken, mut never) = (place(), place(), place());
+        line.join(&mut woken);
+        line.join(&mut stays);
+        line.next();
+        assert!(!line.leave(&mut woken));
+        assert!(line.leave(&mut stays));
+        assert!(line.leave(&mut never));
+        assert!(line.next().is_none());
+    }
+
+    #[test]
+    fn a_sleeper_is_woken_once_until_it_is_reset() {
+        let sleeper = Sleeper::new();
+        assert!(sleeper.wake());
+        assert!(!sleeper.wake());
+        assert_eq!(sleeper.sleep(None, || Ok::<_, ()>(true)), Ok(true));
+        sleeper.reset();
+        let soon = Some(Instant::now() + Duration::from_millis(1));
+        assert_eq!(sleeper.sleep(soon, || Ok::<_, ()>(true)), Ok(false));
+        assert!(sleeper.wake());
+    }
+
+    #[test]
+    fn a_check_can_end_a_sleep_or_ask_not_to_be_called_again() {
+        let sleeper = Sleeper::new();
+        assert_eq!(
+            sleeper.sleep(None, || Err("interrupted")),
+            Err("interrupted")
+        );
+        let mut checks = 0;
+        let later = Some(Instant::now() + 3 * CHECK_EVERY);
+        let woken = sleeper.sleep(later, || {
+            checks += 1;
+            Ok::<_, ()>(false)
+        });
+        assert_eq!((woken, checks), (Ok(false), 1));
+    }
+}

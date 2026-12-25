@@ -1,0 +1,567 @@
+//! A queue that passes values between waiters of any kind.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::wait::{Line, Place, Sleeper};
+
+/// The room for values that an empty channel keeps. More than this is given
+/// back, or one burst would hold its memory for as long as the channel lives.
+const KEEP: usize = 1024;
+
+/// What a full channel does with one more value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overflow {
+    /// The sender waits for room.
+    #[default]
+    Wait,
+    /// The value that has waited longest is dropped to make room.
+    DropOldest,
+}
+
+/// Why a value was not sent. It hands the value back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendError<T> {
+    /// The channel has no room, and does not drop values.
+    Full(T),
+    /// The channel has been closed.
+    Closed(T),
+}
+
+/// Why no value was received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiveError {
+    /// The channel is empty, for now.
+    Empty,
+    /// The channel is closed and empty, so no value will come.
+    Closed,
+}
+
+/// Why a call that waits came back without what it waited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitError<E> {
+    /// The channel is closed and, for a receiver, empty.
+    Closed,
+    /// The caller's `sleep` ended the wait.
+    GaveUp(E),
+}
+
+struct State<T> {
+    values: VecDeque<T>,
+    closed: bool,
+    receivers: Line,
+    senders: Line,
+}
+
+/// The line that a waiter stands in.
+#[derive(Clone, Copy)]
+enum Side {
+    Receivers,
+    Senders,
+}
+
+impl<T> State<T> {
+    fn line(&mut self, side: Side) -> &mut Line {
+        match side {
+            Side::Receivers => &mut self.receivers,
+            Side::Senders => &mut self.senders,
+        }
+    }
+}
+
+/// A queue that passes each value to one receiver, in the order sent.
+///
+/// The `try_` calls never wait. The calls that end in `_or_wait` join a line
+/// if there is nothing for them, and suit a waiter of any kind. The calls
+/// that end in `_with` wait on the current thread.
+///
+/// A waiter that is woken takes its value itself, so one that gives up has
+/// taken nothing. It must then [leave the line](Self::leave_receivers), which
+/// wakes another in its place if it had been woken.
+pub struct Channel<T> {
+    state: Mutex<State<T>>,
+    capacity: Option<NonZeroUsize>,
+    overflow: Overflow,
+}
+
+impl<T> Channel<T> {
+    /// Makes an open, empty channel. With no capacity it is never full.
+    #[must_use]
+    pub fn new(capacity: Option<NonZeroUsize>, overflow: Overflow) -> Self {
+        Self {
+            state: Mutex::new(State {
+                values: VecDeque::new(),
+                closed: false,
+                receivers: Line::default(),
+                senders: Line::default(),
+            }),
+            capacity,
+            overflow,
+        }
+    }
+
+    // No code of the caller's runs under the lock, not even a value's drop.
+    fn lock(&self) -> MutexGuard<'_, State<T>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The most values it holds, or `None` if there is no limit.
+    pub fn capacity(&self) -> Option<NonZeroUsize> {
+        self.capacity
+    }
+
+    /// What it does when it is full.
+    pub fn overflow(&self) -> Overflow {
+        self.overflow
+    }
+
+    /// How many values are waiting.
+    pub fn len(&self) -> usize {
+        self.lock().values.len()
+    }
+
+    /// Whether no values are waiting.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Whether it has been closed.
+    pub fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
+    /// Calls `visit` with each value that is waiting, under the lock.
+    pub fn for_each(&self, visit: impl FnMut(&T)) {
+        self.lock().values.iter().for_each(visit);
+    }
+
+    /// Takes every value out, without waking the senders that wait for room.
+    /// It is for tearing a channel down.
+    pub fn clear(&self) -> impl Iterator<Item = T> + use<T> {
+        std::mem::take(&mut self.lock().values).into_iter()
+    }
+
+    /// Ends the channel. No more values can be sent, those that wait can
+    /// still be received, and every waiter is woken.
+    pub fn close(&self) {
+        let mut state = self.lock();
+        state.closed = true;
+        let mut waiters = state.receivers.all();
+        waiters.extend(state.senders.all());
+        drop(state);
+        for waiter in waiters {
+            waiter.wake();
+        }
+    }
+
+    /// Adds a value if there is room, or if the channel drops its oldest,
+    /// which is then returned.
+    ///
+    /// # Errors
+    ///
+    /// The value, if the channel is full or closed.
+    pub fn try_send(&self, value: T) -> Result<Option<T>, SendError<T>> {
+        self.send_or_wait(value, None)
+    }
+
+    /// Takes the oldest value.
+    ///
+    /// # Errors
+    ///
+    /// If there is no value.
+    pub fn try_receive(&self) -> Result<T, ReceiveError> {
+        self.receive_or_wait(None)
+    }
+
+    /// Takes the oldest values, up to `limit` of them.
+    ///
+    /// # Errors
+    ///
+    /// If there is no value.
+    pub fn try_receive_many(&self, limit: NonZeroUsize) -> Result<Vec<T>, ReceiveError> {
+        self.receive_many_or_wait(limit, None)
+    }
+
+    /// As [`try_send`](Self::try_send), and if the channel is full, joins the
+    /// line of those that wait for room, in the same step.
+    ///
+    /// # Errors
+    ///
+    /// The value, if the channel is full or closed.
+    pub fn send_or_wait(
+        &self,
+        value: T,
+        place: Option<&mut Place>,
+    ) -> Result<Option<T>, SendError<T>> {
+        let mut state = self.lock();
+        let mut dropped = None;
+        if state.closed {
+            return Err(SendError::Closed(value));
+        }
+        if let Some(capacity) = self.capacity
+            && state.values.len() >= capacity.get()
+        {
+            if self.overflow == Overflow::Wait {
+                if let Some(place) = place {
+                    state.senders.join(place);
+                }
+                return Err(SendError::Full(value));
+            }
+            dropped = state.values.pop_front();
+        }
+        state.values.push_back(value);
+        if let Some(place) = place {
+            state.senders.leave(place);
+        }
+        self.wake(state, Side::Receivers, 1);
+        Ok(dropped)
+    }
+
+    /// As [`try_receive`](Self::try_receive), and if the channel is empty,
+    /// joins the line of those that wait for a value, in the same step.
+    ///
+    /// # Errors
+    ///
+    /// If there is no value.
+    pub fn receive_or_wait(&self, place: Option<&mut Place>) -> Result<T, ReceiveError> {
+        self.take_or_wait(place, |values| {
+            let value = values.pop_front().expect("the channel is not empty");
+            (value, 1)
+        })
+    }
+
+    /// As [`try_receive_many`](Self::try_receive_many), and if the channel is
+    /// empty, joins the line of those that wait for a value, in the same step.
+    ///
+    /// # Errors
+    ///
+    /// If there is no value.
+    pub fn receive_many_or_wait(
+        &self,
+        limit: NonZeroUsize,
+        place: Option<&mut Place>,
+    ) -> Result<Vec<T>, ReceiveError> {
+        self.take_or_wait(place, |values| {
+            let count = values.len().min(limit.get());
+            (values.drain(..count).collect(), count)
+        })
+    }
+
+    /// Calls `take` if there is a value. It returns how many it took.
+    fn take_or_wait<R>(
+        &self,
+        place: Option<&mut Place>,
+        take: impl FnOnce(&mut VecDeque<T>) -> (R, usize),
+    ) -> Result<R, ReceiveError> {
+        let mut state = self.lock();
+        if state.values.is_empty() {
+            if state.closed {
+                return Err(ReceiveError::Closed);
+            }
+            if let Some(place) = place {
+                state.receivers.join(place);
+            }
+            return Err(ReceiveError::Empty);
+        }
+        let (taken, count) = take(&mut state.values);
+        if state.values.is_empty() && state.values.capacity() > KEEP {
+            state.values = VecDeque::new();
+        }
+        if let Some(place) = place {
+            state.receivers.leave(place);
+        }
+        self.wake(state, Side::Senders, count);
+        Ok(taken)
+    }
+
+    /// Unlocks, then wakes up to `count` of those in a line.
+    fn wake<'a>(&'a self, mut state: MutexGuard<'a, State<T>>, side: Side, mut count: usize) {
+        while count > 0 {
+            let Some(waiter) = state.line(side).next() else {
+                return;
+            };
+            // Waking a task takes the interpreter, so not under the lock.
+            drop(state);
+            if waiter.wake() {
+                count -= 1;
+            }
+            if count == 0 {
+                return;
+            }
+            state = self.lock();
+        }
+    }
+
+    /// Takes a receiver that has given up out of the line.
+    pub fn leave_receivers(&self, place: &mut Place) {
+        let mut state = self.lock();
+        // It had been woken for a value and leaves without it.
+        if !state.receivers.leave(place) && !state.values.is_empty() {
+            self.wake(state, Side::Receivers, 1);
+        }
+    }
+
+    /// Takes a sender that has given up out of the line.
+    pub fn leave_senders(&self, place: &mut Place) {
+        let mut state = self.lock();
+        let room = self
+            .capacity
+            .is_none_or(|capacity| state.values.len() < capacity.get());
+        if !state.senders.leave(place) && room {
+            self.wake(state, Side::Senders, 1);
+        }
+    }
+
+    /// Adds a value, waiting for room. Returns a value it dropped.
+    ///
+    /// `sleep` is called whenever the thread has to wait. It must call
+    /// [`Sleeper::sleep`], and returns an error to end the wait.
+    ///
+    /// # Errors
+    ///
+    /// If the channel is closed or `sleep` gave up. The value is dropped.
+    pub fn send_with<E>(
+        &self,
+        value: T,
+        sleep: impl FnMut(&Sleeper) -> Result<(), E>,
+    ) -> Result<Option<T>, WaitError<E>> {
+        let mut unsent = Some(value);
+        let attempt = |place: Option<&mut Place>| {
+            let value = unsent.take().expect("a value that is refused comes back");
+            match self.send_or_wait(value, place) {
+                Ok(dropped) => Attempt::Done(dropped),
+                Err(SendError::Closed(value)) => {
+                    // Kept, so that it is dropped by the caller's return.
+                    unsent = Some(value);
+                    Attempt::Closed
+                }
+                Err(SendError::Full(value)) => {
+                    unsent = Some(value);
+                    Attempt::Wait
+                }
+            }
+        };
+        wait(attempt, sleep, |place| self.leave_senders(place))
+    }
+
+    /// Takes the oldest value, waiting for one. `sleep` is as for
+    /// [`send_with`](Self::send_with).
+    ///
+    /// # Errors
+    ///
+    /// If the channel is closed and empty or `sleep` gave up.
+    pub fn receive_with<E>(
+        &self,
+        sleep: impl FnMut(&Sleeper) -> Result<(), E>,
+    ) -> Result<T, WaitError<E>> {
+        let attempt = |place: Option<&mut Place>| self.receive_or_wait(place).into();
+        wait(attempt, sleep, |place| self.leave_receivers(place))
+    }
+
+    /// Waits for one value, then takes whatever else is there, up to `limit`
+    /// values. `sleep` is as for [`send_with`](Self::send_with).
+    ///
+    /// # Errors
+    ///
+    /// If the channel is closed and empty or `sleep` gave up.
+    pub fn receive_many_with<E>(
+        &self,
+        limit: NonZeroUsize,
+        sleep: impl FnMut(&Sleeper) -> Result<(), E>,
+    ) -> Result<Vec<T>, WaitError<E>> {
+        let attempt = |place: Option<&mut Place>| self.receive_many_or_wait(limit, place).into();
+        wait(attempt, sleep, |place| self.leave_receivers(place))
+    }
+}
+
+impl<T> fmt::Debug for Channel<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (len, closed) = {
+            let state = self.lock();
+            (state.values.len(), state.closed)
+        };
+        formatter
+            .debug_struct("Channel")
+            .field("len", &len)
+            .field("closed", &closed)
+            .field("capacity", &self.capacity)
+            .field("overflow", &self.overflow)
+            .finish()
+    }
+}
+
+/// What came of one try at a call that waits.
+enum Attempt<R> {
+    Done(R),
+    Closed,
+    /// The waiter has joined the line, if it has a place.
+    Wait,
+}
+
+impl<R> From<Result<R, ReceiveError>> for Attempt<R> {
+    fn from(result: Result<R, ReceiveError>) -> Self {
+        match result {
+            Ok(taken) => Self::Done(taken),
+            Err(ReceiveError::Closed) => Self::Closed,
+            Err(ReceiveError::Empty) => Self::Wait,
+        }
+    }
+}
+
+/// Tries until an attempt is done, sleeping in between.
+fn wait<R, E>(
+    mut attempt: impl FnMut(Option<&mut Place>) -> Attempt<R>,
+    mut sleep: impl FnMut(&Sleeper) -> Result<(), E>,
+    leave: impl FnOnce(&mut Place),
+) -> Result<R, WaitError<E>> {
+    // Most calls need not wait, so the first try makes no place in line.
+    match attempt(None) {
+        Attempt::Done(result) => return Ok(result),
+        Attempt::Closed => return Err(WaitError::Closed),
+        Attempt::Wait => {}
+    }
+    let sleeper = Arc::new(Sleeper::new());
+    let mut place = Place::new(sleeper.clone());
+    loop {
+        sleeper.reset();
+        match attempt(Some(&mut place)) {
+            Attempt::Done(result) => return Ok(result),
+            Attempt::Closed => return Err(WaitError::Closed),
+            Attempt::Wait => {}
+        }
+        if let Err(reason) = sleep(&sleeper) {
+            leave(&mut place);
+            return Err(WaitError::GaveUp(reason));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn bounded(capacity: usize) -> Channel<u32> {
+        Channel::new(NonZeroUsize::new(capacity), Overflow::Wait)
+    }
+
+    /// Sleeps until woken, or gives up after `limit`.
+    fn within(limit: Duration) -> impl FnMut(&Sleeper) -> Result<(), &'static str> {
+        let until = Some(Instant::now() + limit);
+        move |sleeper| match sleeper.sleep(until, || Ok(false))? {
+            true => Ok(()),
+            false => Err("too late"),
+        }
+    }
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn threads_pass_every_value_once_and_in_order() {
+        const EACH: u32 = 20_000;
+        for capacity in [1, 7, 1_000_000] {
+            let channel = bounded(capacity);
+            let received = thread::scope(|scope| {
+                let receivers: Vec<_> = (0..3)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let mut taken = Vec::new();
+                            // Some of these waits are cut short.
+                            let mut limit = Duration::from_micros(5);
+                            loop {
+                                match channel.receive_with(within(limit)) {
+                                    Ok(value) => taken.push(value),
+                                    Err(WaitError::Closed) => return taken,
+                                    Err(WaitError::GaveUp(_)) => {
+                                        limit = limit.mul_f32(1.1).min(LONG)
+                                    }
+                                }
+                            }
+                        })
+                    })
+                    .collect();
+                let senders: Vec<_> = (0..3)
+                    .map(|sender| {
+                        let channel = &channel;
+                        scope.spawn(move || {
+                            for value in 0..EACH {
+                                let value = sender * EACH + value;
+                                channel.send_with(value, within(LONG)).unwrap();
+                            }
+                        })
+                    })
+                    .collect();
+                for sender in senders {
+                    sender.join().unwrap();
+                }
+                channel.close();
+                let taken = receivers
+                    .into_iter()
+                    .map(|receiver| receiver.join().unwrap());
+                taken.collect::<Vec<_>>()
+            });
+            for taken in &received {
+                for sender in 0..3 {
+                    let from = |value: &&u32| **value / EACH == sender;
+                    assert!(taken.iter().filter(from).is_sorted());
+                }
+            }
+            let mut all: Vec<u32> = received.into_iter().flatten().collect();
+            all.sort_unstable();
+            assert!(all.into_iter().eq(0..3 * EACH));
+        }
+    }
+
+    #[test]
+    fn closing_wakes_every_waiter() {
+        let (empty, full) = (bounded(1), bounded(1));
+        full.try_send(0).unwrap();
+        thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    assert_eq!(empty.receive_with(within(LONG)), Err(WaitError::Closed));
+                });
+                scope.spawn(|| {
+                    assert_eq!(full.send_with(1, within(LONG)), Err(WaitError::Closed));
+                });
+            }
+            while empty.lock().receivers.len() < 3 || full.lock().senders.len() < 3 {
+                thread::yield_now();
+            }
+            empty.close();
+            full.close();
+        });
+        assert_eq!(full.try_receive(), Ok(0));
+        assert_eq!(full.try_receive(), Err(ReceiveError::Closed));
+    }
+
+    #[test]
+    fn a_wait_that_gives_up_sends_nothing() {
+        let channel = bounded(1);
+        channel.try_send(0).unwrap();
+        let soon = within(Duration::from_millis(1));
+        assert_eq!(
+            channel.send_with(1, soon),
+            Err(WaitError::GaveUp("too late"))
+        );
+        assert_eq!(
+            channel.receive_many_with(NonZeroUsize::MAX, within(LONG)),
+            Ok(vec![0])
+        );
+        assert!(channel.is_empty());
+    }
+
+    #[test]
+    fn an_empty_channel_gives_back_the_room_of_a_burst() {
+        let channel = Channel::new(None, Overflow::Wait);
+        for value in 0..10 * KEEP {
+            channel.try_send(value).unwrap();
+        }
+        channel.try_receive_many(NonZeroUsize::MAX).unwrap();
+        assert_eq!(channel.lock().values.capacity(), 0);
+    }
+}

@@ -43,10 +43,10 @@ Criterion 5 is the third.
 
 ## Commit points
 
-- [ ] `feat(concurrency): add the channel core`
+- [x] `feat(concurrency): add the channel core`
 - [ ] `feat(concurrency): add Channel and ChannelClosed`
 - [ ] `test(concurrency): race Channel against its rivals`
 
 ## Next step
 
-Write the core, `core/src/channel.rs`, with its model test.
+Bind the core as `_core.Channel`, and give it its public name and docstring.
