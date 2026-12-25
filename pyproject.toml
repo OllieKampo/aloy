@@ -22,6 +22,7 @@ lint = ["ruff>=0.8", "mypy>=1.13"]
 # lacks by default. runstats has no wheels after 3.9 and installs as pure
 # Python.
 bench = [
+    "aiologic>=0.17",
     "datrie>=0.8.3; sys_platform != 'win32'",
     "fastdisjointset>=1.0.4; python_version < '3.14'",
     "heapdict>=1.0",
