@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-25 · A channel that drops its oldest value must have a capacity, or it raises `ValueError`. `send` does not say when it has dropped a value. In concurrency, as in polling, a negative `timeout` raises `ValueError`.
+  Why: a channel with no capacity could never drop, so asking for it is a mistake. A sender that drops has chosen not to care which values are lost. A negative timeout is a sum gone wrong, and one rule for both packages is easier to guess.
+
 2026-12-23 · Stopping a poller does not wait for a blocking fetch that is still running: the fetch is left to end by itself and its result is ignored, while async fetches are cancelled and waited for. `ManualClock` gains `sleep` and `sleep_async`, which let a fetch in a test take the clock's time.
   Why: a hung upstream must not hold up Ctrl-C or a deployment, and a thread cannot be killed. Without a way to take manual time, no test could reach a timeout or a skipped poll without a real wait.
 

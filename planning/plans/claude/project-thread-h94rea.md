@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-h94rea`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-25
 
 **Goal:** [aloy-concurrency 0.1](../../milestones/concurrency-0.1.md), G1
 
@@ -17,7 +17,7 @@ join later without a rewrite.
 - **Out:** `select`, ticks and tokens (G2). Async twins, and the error on a
   running event loop that names them (G3).
 
-Proposed, where the design is silent:
+Agreed, where the design is silent:
 
 - `overflow="drop_oldest"` with no capacity raises `ValueError`, since it
   could never drop.
@@ -49,4 +49,4 @@ Criterion 5 is the third.
 
 ## Next step
 
-Agree the plan with Oliver.
+Write the core, `core/src/channel.rs`, with its model test.

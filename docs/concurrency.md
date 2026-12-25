@@ -96,7 +96,7 @@ with index.write():                                  # one writer, alone
 | `len(channel)` | How many values are waiting |
 
 - **A channel is unbounded unless given a capacity.** A capacity gives back-pressure: a sender waits while the channel is full.
-- **A full channel can drop instead.** `overflow="drop_oldest"` makes room by dropping the value that has waited longest, so the sender is never held up. With a capacity of 1 the channel holds the newest value alone, which suits camera frames and sensor readings. To drop the new value instead, send with `timeout=0` and catch the `TimeoutError`.
+- **A full channel can drop instead.** `overflow="drop_oldest"` makes room by dropping the value that has waited longest, so the sender is never held up. With a capacity of 1 the channel holds the newest value alone, which suits camera frames and sensor readings. To drop the new value instead, send with `timeout=0` and catch the `TimeoutError`. `send` does not say when it has dropped a value, and dropping without a capacity raises `ValueError`, since such a channel is never full.
 - **A capacity is at least 1.** `Channel(capacity=0)` raises `ValueError`. Zero means unbounded to `queue.Queue` and a direct hand-over to Go, so neither guess is taken.
 - **Each value goes to one receiver.** Values leave in the order they were sent. Which of several waiting receivers takes the next one is not promised.
 - **`close()` ends a channel cleanly.** Sending to a closed channel raises `ChannelClosed`, and so does a send that was already waiting for room. Receivers get what is left, and then iteration ends and `receive` raises `ChannelClosed`. Closing twice does no harm.
@@ -153,7 +153,7 @@ source, value = select(results, token)         # one limit over many receives
 - **Nothing is lost when a wait ends early.** A receive that times out, is cancelled or is interrupted has taken nothing, and its value is there for the next receiver. A send that ends early has not sent. The same holds for `select`. A waiter that is woken takes the value itself, and none is handed to it, so a waiter that has gone holds nothing to lose.
 - **Every blocking call has an async twin on the same object.** The names end in `_async`, as in `aloy-polling`. One channel serves threads and tasks at once, and tasks on several event loops. asyncio is the one event loop supported, and uvloop counts.
 - **A blocking call on a running event loop is an error.** It raises `RuntimeError` and names the async twin, since it would freeze the loop. It raises even when a value is ready, so a test finds the mistake. A call that can never wait is allowed: a send to a channel that is unbounded or drops, and any call with `timeout=0`.
-- **One rule for `timeout`.** Every call that waits for a channel, a token or an `RWLock` takes one, in seconds, and raises `TimeoutError` at the limit. With none it waits for as long as it takes, and with 0 it does not wait. `CancelToken.wait` is the exception, since its return value says what happened.
+- **One rule for `timeout`.** Every call that waits for a channel, a token or an `RWLock` takes one, in seconds, and raises `TimeoutError` at the limit. With none it waits for as long as it takes, and with 0 it does not wait. A negative one raises `ValueError`, as in `aloy-polling`. `CancelToken.wait` is the exception, since its return value says what happened.
 - **Ctrl-C ends a wait.** A call that blocks the main thread raises `KeyboardInterrupt` promptly, on every system.
 
 ## Shared state
