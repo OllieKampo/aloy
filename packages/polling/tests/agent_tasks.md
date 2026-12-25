@@ -74,3 +74,84 @@ assert next(levels) <= value + 2 and age > 0.25, "it stops with the block"
 stuck.set()
 print("pass")
 ```
+
+## 2. A gripper that is told to close
+
+Write `Gripper(ask, send)`, a context manager. `ask()` asks a robot's gripper
+for its state, a dict such as `{"width": 40.0, "moving": False}`. It takes
+about 20 ms, and the gripper answers one such question at a time.
+`send(command)` sends it a command, and returns before it has begun to act.
+
+While the `with` block runs, the state is asked for ten times a second. In
+the block, any thread can call:
+
+- `gripper.state(max_age)`: a state that is at most `max_age` seconds old. If
+  many threads call it at once, that costs one question at most.
+- `gripper.close(limit)`: send `"close"`, wait until the gripper has
+  stopped moving, and return its width. A state from before the command does
+  not count. Raise `TimeoutError` if it is still moving after `limit`
+  seconds.
+
+```python
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from solution import Gripper
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+
+class Robot:
+    """Closes at 100 mm/s, from the moment that it is told to."""
+
+    def __init__(self, jammed=False):
+        self.jammed, self.began, self.asked = jammed, None, 0
+        self.asking = threading.Lock()
+
+    def ask(self):
+        assert self.asking.acquire(blocking=False), "one question at a time"
+        self.asked += 1
+        width, moving = 40.0, False
+        if self.began is not None:
+            gone = time.perf_counter() - self.began
+            width = max(5.0, 40.0 - 100.0 * gone)
+            moving = self.jammed or width > 5.0
+        time.sleep(0.02)
+        self.asking.release()
+        return {"width": width, "moving": moving}
+
+    def send(self, command):
+        assert command == "close"
+        self.began = time.perf_counter()
+
+
+robot = Robot()
+with Gripper(robot.ask, robot.send) as gripper, ThreadPoolExecutor(50) as pool:
+    assert gripper.state(1.0) == {"width": 40.0, "moving": False}
+    time.sleep(0.25)
+    before = robot.asked
+    states = [pool.submit(gripper.state, 0.0) for _ in range(50)]
+    assert all(state.result()["width"] == 40.0 for state in states)
+    assert robot.asked - before <= 5
+    began = time.perf_counter()
+    assert gripper.close(5.0) == 5.0
+    assert 0.35 <= time.perf_counter() - began < 0.8
+asked = robot.asked
+time.sleep(0.3)
+assert robot.asked == asked, "it stops with the block"
+
+robot = Robot(jammed=True)
+with Gripper(robot.ask, robot.send) as gripper:
+    assert gripper.state(1.0)["width"] == 40.0
+    began = time.perf_counter()
+    try:
+        gripper.close(0.5)
+    except TimeoutError:
+        assert 0.45 < time.perf_counter() - began < 0.8
+    else:
+        raise AssertionError("it was still moving")
+print("pass")
+```

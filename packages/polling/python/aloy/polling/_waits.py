@@ -5,16 +5,20 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import math
 import threading
 from collections.abc import Callable
 from typing import NoReturn, Self
 
 from aloy.polling._clock import (
+    INSIDE,
+    OUTSIDE,
     SECOND,
     Clock,
     HandClock,
     Nap,
     Sleeper,
+    check_seconds,
     fetch_here,
     resolve,
 )
@@ -66,8 +70,8 @@ class Wait:
             with contextlib.suppress(RuntimeError):
                 ring()
 
-    def block(self) -> None:
-        """Wait on this thread."""
+    def block(self) -> bool:
+        """Wait on this thread, and return whether it was woken in time."""
         bell = threading.Event()
         clock = self._clock
         if isinstance(clock, HandClock):
@@ -79,13 +83,14 @@ class Wait:
                     clock.cut_short(nap)
         elif self._begin(bell.set):
             bell.wait(self._left())
-        self._end()
+        return self._end()
 
-    async def pause(self) -> None:
-        """Wait on the running event loop."""
+    async def pause(self) -> bool:
+        """Wait on the running event loop, and return as ``block`` does."""
         loop = asyncio.get_running_loop()
         bell = loop.create_future()
         clock = self._clock
+        woken = False
         try:
             if isinstance(clock, HandClock):
                 ring = functools.partial(resolve, bell)
@@ -113,7 +118,8 @@ class Wait:
                     if timer is not None:
                         timer.cancel()
         finally:
-            self._end()
+            woken = self._end()
+        return woken
 
     def _left(self) -> float | None:
         if self._until is None:
@@ -135,15 +141,17 @@ class Wait:
         with self._lock:
             if self._woken:
                 return None
-            nap = hand.nap(self._sleeper, self._until, wake, leave)
+            rank = OUTSIDE if self._outside else INSIDE
+            nap = hand.nap(self._sleeper, self._until, wake, leave, rank)
             if nap is not None:
                 self._ring = functools.partial(hand.wake, nap)
             return nap
 
-    def _end(self) -> None:
+    def _end(self) -> bool:
         with self._lock:
-            self._woken = False
+            woken, self._woken = self._woken, False
             self._ring = None
+            return woken
 
 
 def _ring_on(loop: asyncio.AbstractEventLoop, bell: asyncio.Future[None]) -> None:
@@ -151,6 +159,14 @@ def _ring_on(loop: asyncio.AbstractEventLoop, bell: asyncio.Future[None]) -> Non
         resolve(bell)
         return
     loop.call_soon_threadsafe(resolve, bell)
+
+
+def check_wait(name: str, value: float, limit: float = 1e9) -> None:
+    """Refuse a time that a caller cannot wait, or an age that is no limit."""
+    check_seconds(name, value)
+    if not 0 <= value <= limit:
+        most = "" if limit == math.inf else f" and at most {limit:.0e}"
+        raise ValueError(f"{name} must be 0 or more seconds{most}, but was {value!r}")
 
 
 def refuse_to_block(call: str) -> NoReturn:

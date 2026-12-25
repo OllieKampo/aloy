@@ -26,6 +26,10 @@ NEVER = 1e9
 # How many passes of an event loop time is held for, once a fetch there is
 # woken or falls asleep. In a fetch made of tasks, one can wake the next.
 PASSES = 10
+# What happens first, of the things due at one moment. A fetch that ends as its
+# time runs out, or as its next poll falls due, is in time for both. A value is
+# in time for a call that would wait no longer.
+SLEEP, INSIDE, POLL, OUTSIDE = range(4)
 # How long to wait before looking for an event loop that has closed.
 PATIENCE = 0.01
 
@@ -85,10 +89,11 @@ class Nap:
     """One wait on a manual clock, by a fetch or by a call that reads a source."""
 
     def __init__(
-        self, until: float, sleeper: Sleeper, wake: Callable[[], object]
+        self, until: float, sleeper: Sleeper, wake: Callable[[], object], rank: int
     ) -> None:
-        # Of the naps that end at one moment, the one begun first ends first.
-        self.order = (until, next(_naps))
+        # Of the naps that end at one moment, the lowest rank ends first, and
+        # then the one begun first.
+        self.order = (until, rank, next(_naps))
         self.until = until
         self.sleeper = sleeper
         self.wake = wake
@@ -315,9 +320,7 @@ class HandClock:
             dues = [due for each in driven if (due := each.next_due()) is not None]
             due = min(dues, default=NEVER)
             falls = round(due * SECOND)
-            # A fetch that ends as its time runs out, or as its next poll falls
-            # due, is in time for both. So naps end first.
-            if nap is not None and nap.until <= min(falls, end):
+            if nap is not None and nap.until <= end and nap.order < (falls, POLL):
                 self._time = max(self._time, int(nap.until))
                 return functools.partial(self.wake, nap)
             if falls > end or not dues:
@@ -346,6 +349,7 @@ class HandClock:
         until: int | None,
         wake: Callable[[], object],
         leave: Callable[[], object],
+        rank: int = SLEEP,
     ) -> Nap | None:
         """Put a fetch to sleep, and call ``leave`` if it is now all asleep.
 
@@ -360,7 +364,7 @@ class HandClock:
                 return None
             if until is not None and until <= self._time:
                 return None
-            nap = Nap(math.inf if until is None else until, sleeper, wake)
+            nap = Nap(math.inf if until is None else until, sleeper, wake, rank)
             if until is not None:
                 heapq.heappush(self._naps, nap)
             if not sleeper.ended:

@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-25 · In polling, `wait_for` raises its `TimeoutError` as soon as the poller stops, or at once if none is running and the stored reading will not do, with a message that says so. `wait_until_ready` returns `False` in the same cases. A fetch that waits for its own source raises an error. On a manual clock, time stands still while a read call is not waiting, and a value that arrives just as a call's time runs out is in time.
+  Why: no value can come once nothing fetches, so a wait to the end would only hide the mistake. A fetch that waited for itself would hang until its timeout. A test whose result depended on how fast its threads ran would fail now and then.
+
 2026-12-25 · In polling, `get()` with no `max_age` accepts any fresh reading, and `wait_for` accepts the stored reading only while it is fresh. On a manual clock, `get` and `refresh` start their fetch at once, and every read call's `timeout` runs on that clock.
   Why: `fresh_for` already says how old a value of that source may be. A stale value that ended a `wait_for` would report a condition that may be long past. A test that calls `get` would otherwise hang until something advanced the clock.
 

@@ -7,6 +7,7 @@ import inspect
 import math
 import threading
 from asyncio import _get_running_loop
+from collections import deque
 from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -14,7 +15,7 @@ from typing import Any, Generic, NamedTuple, Protocol, TypeVar, final, overload
 
 from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds, fetch_here
 from aloy.polling._reading import Reading, empty_reading
-from aloy.polling._waits import Wait, refuse_to_block
+from aloy.polling._waits import Wait, check_wait, refuse_to_block
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
 _T = TypeVar("_T")
@@ -119,16 +120,31 @@ class Source(Generic[_T]):  # noqa: UP046
     - ``refresh(timeout=None)``: fetch now, and wait. The fetch starts after
       the call, so it sees what a command sent before the call has changed.
       O(log n).
-    - ``get_async`` and ``refresh_async``: the same, awaited. Use them on a
-      running event loop, where the other two raise ``RuntimeError``.
+    - ``wait_for(predicate, *, timeout)``: the first one whose value makes
+      ``predicate(value)`` true. It tests the stored value if that is fresh,
+      and then each new one as it comes, and asks for no fetch. O(1) for each.
+    - ``get_async``, ``refresh_async`` and ``wait_for_async``: the same,
+      awaited. Use them on a running event loop, where the other three raise
+      ``RuntimeError``.
 
-    A call that fetches returns once the fetch has ended, or ``timeout``
-    seconds after it began to wait, and the fetch then runs on for others.
-    Neither that nor a fetch that fails raises: the call returns the stored
-    reading as it stands, so check its ``status``, ``age`` and ``error``. It
-    does so at once if no fetch can come: no poller runs the source, or a
-    blocking fetch is stuck beyond its own ``timeout``. The next poll is due
-    one interval after a fetch that a call asked for.
+    ``get`` and ``refresh`` return once the fetch has ended, or ``timeout``
+    seconds after the call, and the fetch then runs on for others. Neither
+    that nor a fetch that fails raises: they return the stored reading as it
+    stands, so check its ``status``, ``age`` and ``error``. They do so at
+    once if no fetch can come: no poller runs the source, or a blocking fetch
+    is stuck beyond its own ``timeout``. The next poll is due one interval
+    after a fetch that a call asked for.
+
+    ``wait_for`` promises a value that will do, so it raises ``TimeoutError``
+    if none comes in ``timeout`` seconds, or before the poller stops. With
+    ``timeout=None`` it waits for as long as that takes.
+
+    >>> with Poller(battery):  # in real time
+    ...     battery.wait_for(lambda level: level > 80.0, timeout=5.0).value
+    81.5
+
+    To wait for what a command does, call ``refresh`` after sending it and
+    before ``wait_for``, which could otherwise accept a value from before.
 
     A source can be read from any thread, and one poller at a time can run
     it. It belongs to its program, so it does not pickle or copy.
@@ -240,14 +256,107 @@ class Source(Generic[_T]):  # noqa: UP046
             await wait.pause()
             return self.latest()
 
+    def wait_for(
+        self, predicate: Callable[[_T], object], *, timeout: float | None
+    ) -> Reading[_T]:
+        """Return the first reading whose value satisfies the predicate."""
+        if _get_running_loop() is not None:
+            refuse_to_block("source.wait_for")
+        self._check(self.wait_for, None, timeout)
+        with self._watching(predicate, timeout) as (wait, first):
+            while (reading := first()) is None:
+                if not wait.block():
+                    raise self._too_late(timeout)
+            return reading
+
+    async def wait_for_async(
+        self, predicate: Callable[[_T], object], *, timeout: float | None
+    ) -> Reading[_T]:
+        """Do as ``wait_for`` does, without blocking the event loop."""
+        self._check(self.wait_for_async, None, timeout)
+        with self._watching(predicate, timeout) as (wait, first):
+            while (reading := first()) is None:
+                if not await wait.pause():
+                    raise self._too_late(timeout)
+            return reading
+
+    @contextmanager
+    def _watching(
+        self, predicate: Callable[[_T], object], timeout: float | None
+    ) -> Iterator[tuple[Wait, Callable[[], Reading[_T] | None]]]:
+        """Give a wait for new values, and what tests those that have come."""
+        if not callable(predicate):
+            raise TypeError(
+                f"predicate must be a function of the value, but was {predicate!r}. "
+                "Pass one, as in source.wait_for(lambda t: t > 30.0, timeout=60.0)"
+            )
+        news: deque[Held] = deque()
+        last: datetime | None = None
+        fetched = True
+
+        def hear(ended: object) -> bool:
+            nonlocal fetched, last
+            if ended is None:
+                fetched = False
+            elif self._held.at is last:
+                return False  # The fetch failed.
+            else:
+                last = self._held.at
+                news.append(self._held)
+            wait.wake()
+            return ended is None
+
+        def first() -> Reading[_T] | None:
+            """Return the first reading that will do, of those that came."""
+            stopped = not fetched
+            while news:
+                held = news.popleft()
+                if _satisfies(predicate, held.value):
+                    return self._read(held)
+            if stopped:
+                raise TimeoutError(
+                    f"no value of source {self._name!r} satisfied the predicate, and "
+                    "none will come, since no poller is running it. Wait inside the "
+                    "block of `with Poller(source):`"
+                )
+            return None
+
+        with Wait(self._held.clock, timeout) as wait:
+            with self._lock:
+                last = self._held.at
+                if self._read(self._held).status == "fresh":
+                    news.append(self._held)
+                if self._fetcher is None:
+                    fetched = False
+                else:
+                    self._ears[hear] = None
+            try:
+                yield wait, first
+            finally:
+                self._ignore(hear)
+
+    def _too_late(self, timeout: float | None) -> TimeoutError:
+        held = self._held
+        why = (
+            self._why_empty(held)
+            if held.at is None
+            else f"the last value came {self._read(held).age:.1f} s ago"
+        )
+        error = TimeoutError(
+            f"no value of source {self._name!r} satisfied the predicate within "
+            f"{timeout} s: {why}"
+        )
+        error.__cause__ = held.error
+        return error
+
     def _check(
         self, call: Callable[..., Any], max_age: float | None, timeout: float | None
     ) -> None:
         """Refuse a call that cannot mean what it says."""
         if max_age is not None:
-            _check_wait("max_age", max_age, math.inf)
+            check_wait("max_age", max_age, math.inf)
         if timeout is not None:
-            _check_wait("timeout", timeout)
+            check_wait("timeout", timeout)
         here = fetch_here.get()
         if here is not None and here.source is self and here.running:
             raise RuntimeError(
@@ -360,11 +469,16 @@ def _seconds(name: str, value: float, limit: float = 1e9) -> float:
     return float(value)
 
 
-def _check_wait(name: str, value: float, limit: float = 1e9) -> None:
-    check_seconds(name, value)
-    if not 0 <= value <= limit:
-        most = "" if limit == math.inf else f" and at most {limit:.0e}"
-        raise ValueError(f"{name} must be 0 or more seconds{most}, but was {value!r}")
+def _satisfies(predicate: Callable[[Any], object], value: Any) -> bool:
+    answer = predicate(value)
+    if inspect.isawaitable(answer):
+        if inspect.iscoroutine(answer):
+            answer.close()
+        raise TypeError(
+            f"the predicate returned an awaitable, {answer!r}, which is always true. "
+            "Pass a plain function that returns a bool"
+        )
+    return bool(answer)
 
 
 def _is_recent(reading: Reading[Any], max_age: float | None) -> bool:

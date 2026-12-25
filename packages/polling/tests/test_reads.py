@@ -362,12 +362,17 @@ def test_a_blocking_call_on_an_event_loop_says_what_to_await() -> None:
     source = Source(lambda: 1, interval=10.0)
 
     async def main() -> None:
-        for name in ("get", "refresh"):
+        for name, call in {
+            "source.get": source.get,
+            "source.refresh": source.refresh,
+            "source.wait_for": lambda: source.wait_for(bool, timeout=1.0),
+            "poller.wait_until_ready": lambda: Poller(source).wait_until_ready(1.0),
+        }.items():
             with pytest.raises(RuntimeError) as caught:
-                getattr(source, name)()
+                call()
             assert str(caught.value) == (
-                f"source.{name} would block the event loop that is running here. "
-                f"Use `await source.{name}_async(...)`"
+                f"{name} would block the event loop that is running here. "
+                f"Use `await {name}_async(...)`"
             )
 
     asyncio.run(main())
@@ -414,6 +419,217 @@ def test_a_wait_that_means_nothing_is_refused(
         with pytest.raises(kind) as caught:
             asyncio.run(getattr(source, f"{name}_async")(**settings))
         assert str(caught.value) == message
+
+
+@four_ways
+async def test_wait_for_returns_the_first_value_that_will_do(world: World) -> None:
+    source = Source(world.upstream(), interval=10.0)
+    seen: list[int] = []
+
+    def enough(value: int) -> bool:
+        seen.append(value)
+        return value >= 3
+
+    async with world.polling(source):
+        call = world.begin(source, "wait_for", enough, timeout=None)
+        await world.heard(source, 1)
+        await world.advance(19.0)
+        assert not call.done()
+        await world.advance(6.0)
+        reading = await world.result(call)
+        # It is the reading of 20 s, as it was then.
+        assert (reading.value, reading.age, reading.status) == (3, 0.0, "fresh")
+    assert seen == [1, 2, 3]
+    assert source._ears == {}
+
+
+@four_ways
+async def test_wait_for_accepts_the_stored_value_only_while_it_is_fresh(
+    world: World,
+) -> None:
+    upstream = world.upstream()
+    source = Source(upstream, interval=10.0, fresh_for=15.0, name="arm")
+
+    def some(value: int) -> bool:
+        return True
+
+    async with world.polling(source):
+        await world.advance(5.0)
+        reading = await world.call(source, "wait_for", some, timeout=0)
+        assert (reading.value, reading.age) == (1, 5.0)
+        upstream.fails = ConnectionError("no route")
+        await world.advance(10.0)
+        with pytest.raises(TimeoutError) as caught:
+            await world.call(source, "wait_for", some, timeout=0)
+        assert str(caught.value) == (
+            "no value of source 'arm' satisfied the predicate within 0 s: the "
+            "last value came 15.0 s ago"
+        )
+        assert caught.value.__cause__ is upstream.fails
+
+
+@four_ways
+async def test_wait_for_gives_up_on_time(world: World) -> None:
+    upstream = world.upstream()
+    upstream.fails = ConnectionError("no route")
+    source = Source(upstream, interval=10.0, name="arm")
+    async with world.polling(source):
+        call = world.begin(source, "wait_for", bool, timeout=30.0)
+        await world.heard(source, 1)
+        await world.advance(29.9)
+        assert not call.done()
+        await world.advance(0.1)
+        with pytest.raises(TimeoutError) as caught:
+            await world.result(call)
+    assert str(caught.value) == (
+        "no value of source 'arm' satisfied the predicate within 30.0 s: no fetch of "
+        "source 'arm' has succeeded yet"
+    )
+    assert caught.value.__cause__ is upstream.fails
+
+
+@four_ways
+async def test_a_value_that_comes_as_the_time_runs_out_is_in_time(world: World) -> None:
+    source = Source(world.upstream(takes=4.0), interval=10.0)
+    polled = Source(world.upstream(), interval=10.0)
+    async with world.polling(source, polled):
+        call = world.begin(source, "get", timeout=4.0)
+        await world.heard(source, 1)
+        waits = world.begin(polled, "wait_for", lambda count: count > 1, timeout=10.0)
+        await world.heard(polled, 1)
+        await world.advance(10.0)
+        assert (await world.result(call)).value == 1
+        assert (await world.result(waits)).value == 2
+
+
+@four_ways
+async def test_a_poller_that_stops_ends_wait_for(world: World) -> None:
+    source = Source(world.upstream(), interval=10.0, name="arm")
+    async with world.polling(source):
+        call = world.begin(source, "wait_for", lambda count: count > 9, timeout=None)
+        await world.heard(source, 1)
+        await world.advance(1.0)
+    with pytest.raises(TimeoutError) as stopped:
+        await world.result(call)
+    with pytest.raises(TimeoutError) as none:
+        await world.call(source, "wait_for", lambda count: count > 9, timeout=60.0)
+    assert (await world.call(source, "wait_for", bool, timeout=60.0)).value == 1
+    assert str(stopped.value) == str(none.value)
+    assert str(none.value) == (
+        "no value of source 'arm' satisfied the predicate, and none will come, since "
+        "no poller is running it. Wait inside the block of `with Poller(source):`"
+    )
+
+
+@four_ways
+async def test_a_predicate_that_is_wrong_says_why(world: World) -> None:
+    async def later(value: int) -> bool:
+        return True
+
+    def broken(value: int) -> bool:
+        raise ZeroDivisionError
+
+    source = Source(world.upstream(), interval=10.0)
+    async with world.polling(source):
+        await world.advance(0)
+        with pytest.raises(ZeroDivisionError):
+            await world.call(source, "wait_for", broken, timeout=1.0)
+        with pytest.raises(TypeError, match="returned an awaitable, <coroutine"):
+            await world.call(source, "wait_for", later, timeout=1.0)
+        with pytest.raises(TypeError, match=r"must be a function of the value, but"):
+            await world.call(source, "wait_for", 30.0, timeout=1.0)
+    assert source._ears == {}
+
+
+@four_ways
+async def test_a_poller_is_ready_once_every_source_has_a_value(world: World) -> None:
+    slow = world.upstream(takes=3.0)
+    failing = world.upstream()
+    failing.fails = ConnectionError("no route")
+    sources = [
+        Source(slow, interval=10.0),
+        Source(failing, interval=2.0),
+        Source(world.upstream(), interval=5.0),
+    ]
+    async with world.polling(*sources) as poller:
+        call = world.begin(poller, "wait_until_ready", timeout=None)
+        for source in sources:
+            await world.heard(source, 1)
+        await world.advance(5.0)
+        assert not call.done()
+        assert not await world.call(poller, "wait_until_ready", 0)
+        late = world.begin(poller, "wait_until_ready", 0.5)
+        await world.heard(sources[1], 2)
+        await world.advance(0.5)
+        assert await world.result(late) is False
+        failing.fails = None
+        await world.advance(0.5)
+        assert await world.result(call) is True
+        failing.fails = ConnectionError("no route")
+        await world.advance(10.0)
+        # A source that fails keeps its value, and so is ready.
+        assert await world.call(poller, "wait_until_ready", 0)
+    assert await world.call(poller, "wait_until_ready", None)
+    assert not any(source._ears for source in sources)
+
+
+@four_ways
+async def test_a_poller_that_does_not_run_gets_no_readier(world: World) -> None:
+    source = Source(world.upstream(takes=5.0), interval=10.0)
+    poller = Poller(source, clock=world.clock)
+    assert await world.call(poller, "wait_until_ready", None) is False
+    async with world.polling(source) as poller:
+        call = world.begin(poller, "wait_until_ready", None)
+        await world.heard(source, 1)
+        await world.advance(1.0)
+    assert await world.result(call) is False
+
+
+@four_ways
+async def test_a_poller_of_nothing_is_ready(world: World) -> None:
+    async with world.polling() as poller:
+        assert await world.call(poller, "wait_until_ready", None) is True
+
+
+@four_ways
+async def test_a_fetch_that_waits_for_its_own_poller_is_told(world: World) -> None:
+    pollers: list[Poller] = []
+
+    def blocking() -> bool:
+        return pollers[0].wait_until_ready(None)
+
+    async def awaited() -> bool:
+        return await pollers[0].wait_until_ready_async(None)
+
+    source = Source(awaited if world.is_async else blocking, interval=10.0)
+    async with world.polling(source) as poller:
+        pollers.append(poller)
+        error = (await world.call(source, "refresh")).error
+    assert isinstance(error, RuntimeError)
+    assert str(error).endswith(
+        "on it, and would wait for itself to end. Call it where the poller is started"
+    )
+
+
+def test_wait_for_misses_no_value_in_real_time() -> None:
+    counts = itertools.count(1)
+    source = Source(lambda: next(counts), interval=0.001, timeout=LIMIT)
+    seen: list[list[int]] = [[] for _ in range(8)]
+
+    def watch(on_loop: bool, values: list[int]) -> int:
+        def enough(value: int) -> bool:
+            values.append(value)
+            return len(values) == 200
+
+        if on_loop:
+            return asyncio.run(source.wait_for_async(enough, timeout=LIMIT)).value
+        return source.wait_for(enough, timeout=LIMIT).value
+
+    with Poller(source) as poller, ThreadPoolExecutor(len(seen)) as pool:
+        assert poller.wait_until_ready(LIMIT)
+        last = list(pool.map(watch, [False, True] * 4, seen))
+    for values, value in zip(seen, last, strict=True):
+        assert values == list(range(value - 199, value + 1))
 
 
 def modelled(

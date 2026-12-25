@@ -42,8 +42,8 @@ Agreed, where the design was silent:
 ## Commit points
 
 - [x] `feat(polling): get and refresh a source on demand`
-- [ ] `feat(polling): wait for a value, or for every source`
+- [x] `feat(polling): wait for a value, or for every source`
 
 ## Next step
 
-Write `wait_for`, whose predicate runs where the caller waits, with its test.
+Run the tests on Windows and macOS, then finish the branch.
