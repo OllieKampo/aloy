@@ -19,6 +19,10 @@
 //! squared deviations as values come and go, and keeps its extremes in
 //! monotonic queues. Its shape, trend and quantiles are computed from the
 //! ring when read, and kept until the next push.
+//!
+//! A time window keeps the values of its last s seconds, however many,
+//! each with its time, in the same way. The times are the caller's: this
+//! crate reads no clock.
 
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -297,6 +301,57 @@ impl Extremes {
     }
 }
 
+/// The values of a window that can still become one of its extremes, each
+/// with its number, counting the values the window has taken from 0.
+#[derive(Clone, Debug, Default)]
+struct Candidates {
+    /// For the minimum, oldest first, increasing: a value with a smaller
+    /// one after it can never be the minimum.
+    mins: VecDeque<(u64, f64)>,
+    /// For the maximum, oldest first, decreasing.
+    maxs: VecDeque<(u64, f64)>,
+}
+
+impl Candidates {
+    fn push(&mut self, number: u64, value: f64) {
+        while self.mins.back().is_some_and(|&(_, kept)| kept >= value) {
+            self.mins.pop_back();
+        }
+        self.mins.push_back((number, value));
+        while self.maxs.back().is_some_and(|&(_, kept)| kept <= value) {
+            self.maxs.pop_back();
+        }
+        self.maxs.push_back((number, value));
+    }
+
+    /// Forgets the values numbered below `oldest`, which have left.
+    fn drop_before(&mut self, oldest: u64) {
+        while self.mins.front().is_some_and(|&(n, _)| n < oldest) {
+            self.mins.pop_front();
+        }
+        while self.maxs.front().is_some_and(|&(n, _)| n < oldest) {
+            self.maxs.pop_front();
+        }
+    }
+
+    /// Starts again from these values, oldest first, the first being
+    /// numbered `first`.
+    fn renumber(&mut self, first: u64, values: impl Iterator<Item = f64>) {
+        self.mins.clear();
+        self.maxs.clear();
+        for (number, value) in (first..).zip(values) {
+            self.push(number, value);
+        }
+    }
+
+    fn extremes(&self) -> Extremes {
+        match (self.mins.front(), self.maxs.front()) {
+            (Some(&(_, min)), Some(&(_, max))) => Extremes { min, max },
+            _ => Extremes::default(),
+        }
+    }
+}
+
 /// The most relative rounding a window's `m2` may carry before it is
 /// recomputed from the values. Steady streams reach it only after millions
 /// of pushes, so it costs nothing there; a stream that falls quiet after a
@@ -352,11 +407,7 @@ struct Window {
     drift: f64,
     /// The number of values this window has taken, which numbers them.
     taken: u64,
-    /// Candidates for the minimum, numbered, oldest first, increasing:
-    /// a value with a smaller one after it can never be the minimum.
-    mins: VecDeque<(u64, f64)>,
-    /// Candidates for the maximum, numbered, oldest first, decreasing.
-    maxs: VecDeque<(u64, f64)>,
+    candidates: Candidates,
     cache: Cache,
 }
 
@@ -372,8 +423,7 @@ impl Window {
             until_refresh: size.get(),
             drift: 0.0,
             taken: 0,
-            mins: VecDeque::new(),
-            maxs: VecDeque::new(),
+            candidates: Candidates::default(),
             cache: Cache::default(),
         }
     }
@@ -421,23 +471,10 @@ impl Window {
         if self.until_refresh == 0 || stale {
             self.refresh();
         }
-        let number = self.taken;
+        self.candidates.push(self.taken, value);
         self.taken += 1;
-        while self.mins.back().is_some_and(|&(_, kept)| kept >= value) {
-            self.mins.pop_back();
-        }
-        self.mins.push_back((number, value));
-        while self.maxs.back().is_some_and(|&(_, kept)| kept <= value) {
-            self.maxs.pop_back();
-        }
-        self.maxs.push_back((number, value));
-        let oldest = self.taken.saturating_sub(self.size as u64);
-        while self.mins.front().is_some_and(|&(n, _)| n < oldest) {
-            self.mins.pop_front();
-        }
-        while self.maxs.front().is_some_and(|&(n, _)| n < oldest) {
-            self.maxs.pop_front();
-        }
+        self.candidates
+            .drop_before(self.taken.saturating_sub(self.size as u64));
     }
 
     fn push_slice(&mut self, values: &[f64]) {
@@ -459,26 +496,9 @@ impl Window {
         self.head = 0;
         self.taken = taken;
         self.refresh();
-        self.number_extremes();
-    }
-
-    /// Rebuilds the queues of extremes from the ring.
-    fn number_extremes(&mut self) {
-        self.mins.clear();
-        self.maxs.clear();
+        // `fill` leaves the oldest value first in the ring.
         let first = self.taken - self.ring.len() as u64;
-        let ordered: Vec<f64> = self.ordered().collect();
-        for (offset, value) in ordered.into_iter().enumerate() {
-            let number = first + offset as u64;
-            while self.mins.back().is_some_and(|&(_, kept)| kept >= value) {
-                self.mins.pop_back();
-            }
-            self.mins.push_back((number, value));
-            while self.maxs.back().is_some_and(|&(_, kept)| kept <= value) {
-                self.maxs.pop_back();
-            }
-            self.maxs.push_back((number, value));
-        }
+        self.candidates.renumber(first, self.ring.iter().copied());
     }
 
     /// Recomputes the mean and squared deviations from the ring.
@@ -495,10 +515,7 @@ impl Window {
     }
 
     fn extremes(&self) -> Extremes {
-        match (self.mins.front(), self.maxs.front()) {
-            (Some(&(_, min)), Some(&(_, max))) => Extremes { min, max },
-            _ => Extremes::default(),
-        }
+        self.candidates.extremes()
     }
 
     /// The moments of the values, from two fresh passes.
@@ -540,6 +557,276 @@ impl Window {
         if !self.cache.sorted_fresh {
             self.cache.sorted.clear();
             self.cache.sorted.extend_from_slice(&self.ring);
+            self.cache.sorted.sort_unstable_by(f64::total_cmp);
+            self.cache.sorted_fresh = true;
+        }
+        &self.cache.sorted
+    }
+}
+
+/// The fewest values that come or go between two recomputations of a time
+/// window's mean and squared deviations. A window that holds few values
+/// would otherwise recompute them at nearly every push.
+const REFRESH_FLOOR: usize = 8;
+
+/// The values of the last `duration` seconds, each with its time, with
+/// their running mean and sum of squared deviations and queues that keep
+/// the extremes.
+#[derive(Clone, Debug)]
+struct Timed {
+    duration: f64,
+    /// The times of the values, oldest first, never decreasing.
+    times: VecDeque<f64>,
+    /// The values, in step with `times`.
+    values: VecDeque<f64>,
+    /// A value near the mean, and the mean less it, as in a count window.
+    shift: f64,
+    offset: f64,
+    m2: f64,
+    /// Values that may still come or go before the mean and `m2` are
+    /// recomputed from the values. It starts at the number then held, so
+    /// that recomputing costs an amortised two reads for each.
+    until_refresh: usize,
+    /// A bound on the rounding in `m2`, as in a count window.
+    drift: f64,
+    /// The number of values this window has taken, which numbers them.
+    taken: u64,
+    candidates: Candidates,
+    cache: Cache,
+}
+
+impl Timed {
+    fn new(duration: f64) -> Self {
+        Self {
+            duration,
+            times: VecDeque::new(),
+            values: VecDeque::new(),
+            shift: 0.0,
+            offset: 0.0,
+            m2: 0.0,
+            until_refresh: REFRESH_FLOOR,
+            drift: 0.0,
+            taken: 0,
+            candidates: Candidates::default(),
+            cache: Cache::default(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Takes a value in, letting none go. The time must not be earlier
+    /// than the newest.
+    fn add(&mut self, value: f64, time: f64) {
+        if self.values.is_empty() {
+            (self.shift, self.offset, self.m2, self.drift) = (value, 0.0, 0.0, 0.0);
+        }
+        self.times.push_back(time);
+        self.values.push_back(value);
+        let shifted = value - self.shift;
+        let delta = shifted - self.offset;
+        self.offset += delta / self.values.len() as f64;
+        self.moved(delta * (shifted - self.offset));
+        self.candidates.push(self.taken, value);
+        self.taken += 1;
+    }
+
+    /// Lets the oldest value go: Welford's update, run backwards.
+    fn drop_oldest(&mut self) {
+        self.times.pop_front();
+        let Some(old) = self.values.pop_front() else {
+            return;
+        };
+        let left = self.values.len();
+        if left == 0 {
+            (self.shift, self.offset, self.m2, self.drift) = (0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+        let shifted = old - self.shift;
+        let delta = shifted - self.offset;
+        self.offset -= delta / left as f64;
+        self.moved(-delta * (shifted - self.offset));
+    }
+
+    /// Accounts for a change of `term` to `m2`.
+    fn moved(&mut self, term: f64) {
+        self.m2 += term;
+        self.drift += term.abs() + self.m2.abs();
+        self.until_refresh = self.until_refresh.saturating_sub(1);
+    }
+
+    /// Whether a value of this time is `duration` old or more at `as_of`.
+    /// The age is a difference of two nearby times, which is exact where
+    /// `as_of - duration` would round, so a value is never too old at its
+    /// own time, however far from zero the times are.
+    fn too_old(&self, time: f64, as_of: f64) -> bool {
+        as_of - time >= self.duration
+    }
+
+    /// Lets go every value that is too old at `as_of`, and says whether
+    /// any went.
+    fn expire(&mut self, as_of: f64) -> bool {
+        let before = self.values.len();
+        while self
+            .times
+            .front()
+            .is_some_and(|&time| self.too_old(time, as_of))
+        {
+            self.drop_oldest();
+        }
+        let gone = self.values.len() < before;
+        if gone {
+            self.candidates
+                .drop_before(self.taken - self.values.len() as u64);
+        }
+        gone
+    }
+
+    /// Finishes a change: forgets what was computed from the old values,
+    /// and recomputes the mean and `m2` if they are due or could have
+    /// rounded visibly, as in a count window.
+    fn settle(&mut self) {
+        self.cache.clear();
+        let stale = self.m2.is_nan() || self.drift * f64::EPSILON > DRIFT_LIMIT * self.m2;
+        if self.until_refresh == 0 || stale {
+            self.refresh();
+        }
+    }
+
+    fn push(&mut self, value: f64, time: f64) {
+        self.add(value, time);
+        self.expire(time);
+        self.settle();
+    }
+
+    /// Takes values in at the newest time held, or at 0 when none is, so
+    /// that no time passes. Kept out of line: a push with no time is the
+    /// other modes' fastest path, which this would only lengthen.
+    #[inline(never)]
+    fn push_untimed(&mut self, values: &[f64]) {
+        let time = self.times.back().copied().unwrap_or(0.0);
+        self.push_slice(values, &vec![time; values.len()]);
+    }
+
+    /// Takes values in, each with its time, the times never decreasing
+    /// and none earlier than the newest held.
+    fn push_slice(&mut self, values: &[f64], times: &[f64]) {
+        let Some(&last) = times.last() else {
+            return;
+        };
+        // The first of these that is not already too old at the last.
+        let stays = times.partition_point(|&time| self.too_old(time, last));
+        if stays == 0 && values.len() < self.values.len() {
+            for (&value, &time) in values.iter().zip(times) {
+                self.add(value, time);
+            }
+            self.expire(last);
+            self.settle();
+            return;
+        }
+        // These are most of what will be held, so the window is rebuilt
+        // rather than slid through each of them.
+        if stays > 0 {
+            // Everything held is older than a value that is too old.
+            self.times.clear();
+            self.values.clear();
+        } else {
+            while self
+                .times
+                .front()
+                .is_some_and(|&time| self.too_old(time, last))
+            {
+                self.times.pop_front();
+                self.values.pop_front();
+            }
+        }
+        self.times.extend(&times[stays..]);
+        self.values.extend(&values[stays..]);
+        self.taken += values.len() as u64;
+        self.rebuild();
+    }
+
+    /// Replaces what is held with these values and times, oldest first,
+    /// which must all be within `duration` of the last.
+    fn fill(&mut self, values: Vec<f64>, times: Vec<f64>) {
+        self.taken = values.len() as u64;
+        self.values = values.into();
+        self.times = times.into();
+        self.rebuild();
+    }
+
+    /// Recomputes everything kept beside the values from them.
+    fn rebuild(&mut self) {
+        self.refresh();
+        let first = self.taken - self.values.len() as u64;
+        self.candidates.renumber(first, self.values.iter().copied());
+    }
+
+    /// Recomputes the mean and squared deviations from the values.
+    fn refresh(&mut self) {
+        self.cache.clear();
+        self.until_refresh = self.values.len().max(REFRESH_FLOOR);
+        self.drift = 0.0;
+        if self.values.is_empty() {
+            (self.shift, self.offset, self.m2) = (0.0, 0.0, 0.0);
+            return;
+        }
+        let moments = Moments::of_batch(self.values.make_contiguous());
+        (self.shift, self.offset, self.m2) = (moments.mean(), 0.0, moments.m2);
+    }
+
+    fn extremes(&self) -> Extremes {
+        self.candidates.extremes()
+    }
+
+    /// The moments of the values, from two fresh passes.
+    fn moments(&mut self) -> Moments {
+        if self.cache.moments.is_none() && !self.values.is_empty() {
+            self.cache.moments = Some(Moments::of_batch(self.values.make_contiguous()));
+        }
+        self.cache.moments.unwrap_or_default()
+    }
+
+    /// The slope of the least-squares line through the values against
+    /// their times. NaN while the times are all the same, when no line
+    /// fits.
+    fn slope(&mut self) -> f64 {
+        if let Some(slope) = self.cache.slope {
+            return slope;
+        }
+        let slope = match self.times.front() {
+            Some(&first) if self.values.len() >= 2 => {
+                // Times are counted from the first, so that their mean
+                // keeps the digits that tell neighbours apart however far
+                // from zero the times are.
+                let count = self.values.len() as f64;
+                let centre = self.times.iter().map(|time| time - first).sum::<f64>() / count;
+                let (shift, offset) = (self.shift, self.offset);
+                let (mut squares, mut products) = (0.0, 0.0);
+                for (time, value) in self.times.iter().zip(&self.values) {
+                    let ahead = (time - first) - centre;
+                    squares += ahead * ahead;
+                    products += ahead * ((value - shift) - offset);
+                }
+                if squares == 0.0 {
+                    f64::NAN
+                } else if self.extremes().all_equal() {
+                    0.0
+                } else {
+                    products / squares
+                }
+            }
+            _ => f64::NAN,
+        };
+        self.cache.slope = Some(slope);
+        slope
+    }
+
+    fn sorted(&mut self) -> &[f64] {
+        if !self.cache.sorted_fresh {
+            self.cache.sorted.clear();
+            self.cache.sorted.extend(&self.values);
             self.cache.sorted.sort_unstable_by(f64::total_cmp);
             self.cache.sorted_fresh = true;
         }
@@ -635,6 +922,9 @@ pub enum Mode {
     /// Every value, a value pushed n values ago weighing half as much as
     /// the newest. The half-life must be positive and finite.
     HalfLife(f64),
+    /// The values of the last s seconds, however many. The duration must
+    /// be positive and finite.
+    Duration(f64),
 }
 
 /// The summary's numbers, enough to rebuild it. Two summaries with the
@@ -697,6 +987,23 @@ pub enum State {
         /// The largest value.
         max: f64,
     },
+    /// A time window: its duration, the values it holds with their times,
+    /// oldest first, and the extremes of everything it was ever given. Its
+    /// mean and variance are recomputed from the values, so they may
+    /// differ from the original's in the last digit.
+    Duration {
+        /// The seconds a value stays.
+        duration: f64,
+        /// The times of the values it holds, oldest first.
+        times: Vec<f64>,
+        /// The values it holds, oldest first.
+        values: Vec<f64>,
+        /// The smallest and largest value ever pushed, or `None` when
+        /// none was. A time window can outlast its values, so these are
+        /// kept when it holds none. `None` beside values, in a state
+        /// given back, stands for the extremes of those values.
+        all_time: Option<(f64, f64)>,
+    },
 }
 
 /// Why a state cannot be a summary's. Each carries the numbers at fault.
@@ -724,6 +1031,19 @@ pub enum BadState {
     /// Weights that no stream of values gives: the sum of the weights and
     /// of their squares.
     BadWeights(f64, f64),
+    /// A duration is not positive and finite: the duration.
+    BadDuration(f64),
+    /// A time window's times and values differ in number: the number of
+    /// times, then of values.
+    TimesLength(usize, usize),
+    /// One of a time window's times is not finite: its index and the time.
+    TimeNotFinite(usize, f64),
+    /// One of a time window's times is earlier than the one before it:
+    /// its index, the time and the one before.
+    TimeWentBack(usize, f64, f64),
+    /// A time window's oldest time is its duration or more before its
+    /// newest: the oldest, the newest and the duration.
+    TooOld(f64, f64, f64),
 }
 
 impl std::fmt::Display for BadState {
@@ -768,6 +1088,29 @@ impl std::fmt::Display for BadState {
                 "weight and weight_sq must be at least 1, with weight_sq no more than weight, \
                  but weight is {weight:?} and weight_sq is {weight_sq:?}"
             ),
+            Self::BadDuration(duration) => {
+                write!(
+                    f,
+                    "duration must be positive and finite, but is {duration:?}"
+                )
+            }
+            Self::TimesLength(times, values) => write!(
+                f,
+                "times and values must be equally long, but there are {times} times and \
+                 {values} values"
+            ),
+            Self::TimeNotFinite(index, time) => {
+                write!(f, "every time must be finite, but time {index} is {time:?}")
+            }
+            Self::TimeWentBack(index, time, before) => write!(
+                f,
+                "times cannot go backwards, but time {index} is {time:?}, after {before:?}"
+            ),
+            Self::TooOld(oldest, newest, duration) => write!(
+                f,
+                "every time must be less than duration before the newest, but the oldest is \
+                 {oldest:?}, the newest is {newest:?} and duration is {duration:?}"
+            ),
         }
     }
 }
@@ -794,11 +1137,58 @@ impl std::fmt::Display for QuantileError {
 
 impl std::error::Error for QuantileError {}
 
+/// Why values pushed with their times were refused. Nothing was pushed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TimeError {
+    /// The summary is not a time window, so its values have no times: its
+    /// mode.
+    NoTimes(Mode),
+    /// The values and the times differ in number: the number of values,
+    /// then of times.
+    Lengths(usize, usize),
+    /// A value is not finite.
+    Value(NotFinite),
+    /// A time is not finite: its index among the times given, and the
+    /// time.
+    NotFinite(usize, f64),
+    /// A time is earlier than the one before it, or than the newest
+    /// value's: its index among the times given, the time, and the time
+    /// it must not come before.
+    WentBack(usize, f64, f64),
+}
+
+impl std::fmt::Display for TimeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::NoTimes(mode) => write!(
+                f,
+                "only a time window takes values with times, and this summary's mode is {mode:?}"
+            ),
+            Self::Lengths(values, times) => write!(
+                f,
+                "each value needs one time, but there are {values} values and {times} times"
+            ),
+            Self::Value(refused) => refused.fmt(f),
+            Self::NotFinite(index, time) => {
+                write!(f, "time {time:?} at index {index} is not finite")
+            }
+            Self::WentBack(index, time, after) => write!(
+                f,
+                "time {time:?} at index {index} is earlier than {after:?}, the time before it, \
+                 and a time window takes its values in time order"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TimeError {}
+
 #[derive(Clone, Debug)]
 enum Kind {
     Whole(Moments),
     Window(Window),
     HalfLife(Decayed),
+    Duration(Timed),
 }
 
 /// A summary of a stream of numbers.
@@ -820,6 +1210,16 @@ enum Kind {
 /// assert_eq!((last_three.mean(), last_three.max()), (3.0, 4.0));
 /// assert_eq!(last_three.all_time_max(), 9.0);
 /// assert_eq!(last_three.slope(), Some(1.0));
+///
+/// // The last ten seconds, by times the caller gives.
+/// let mut recent = RunningStats::new(Mode::Duration(10.0));
+/// recent.push_at(81.0, 100.0).unwrap();
+/// recent.push_at(79.0, 104.0).unwrap();
+/// recent.push_at(77.0, 112.0).unwrap();
+/// assert_eq!((recent.count(), recent.mean()), (2, 78.0));
+/// assert_eq!(recent.slope(), Some(-0.25));
+/// recent.expire(125.0);
+/// assert_eq!(recent.count(), 0);
 /// ```
 #[derive(Clone, Debug)]
 pub struct RunningStats {
@@ -838,7 +1238,7 @@ impl RunningStats {
     ///
     /// # Panics
     ///
-    /// If a half-life is not positive and finite.
+    /// If a half-life or a duration is not positive and finite.
     pub fn new(mode: Mode) -> Self {
         let kind = match mode {
             Mode::Whole => Kind::Whole(Moments::default()),
@@ -849,6 +1249,13 @@ impl RunningStats {
                     "a half-life must be positive and finite, not {halflife}"
                 );
                 Kind::HalfLife(Decayed::new(halflife))
+            }
+            Mode::Duration(duration) => {
+                assert!(
+                    duration > 0.0 && duration.is_finite(),
+                    "a duration must be positive and finite, not {duration}"
+                );
+                Kind::Duration(Timed::new(duration))
             }
         };
         Self {
@@ -865,11 +1272,16 @@ impl RunningStats {
                 Mode::Window(NonZeroUsize::new(window.size).expect("a window is never empty"))
             }
             Kind::HalfLife(decayed) => Mode::HalfLife(decayed.halflife),
+            Kind::Duration(timed) => Mode::Duration(timed.duration),
         }
     }
 
     /// Adds a value, or refuses one that is not finite and changes nothing.
     /// O(1), amortised in a window.
+    ///
+    /// A time window takes it at the time of its newest value, or at 0
+    /// when it holds none, so that no time passes: give it a time with
+    /// [`push_at`](Self::push_at).
     pub fn push(&mut self, value: f64) -> Result<(), NotFinite> {
         if !value.is_finite() {
             return Err(NotFinite { index: 0, value });
@@ -878,6 +1290,7 @@ impl RunningStats {
             Kind::Whole(moments) => moments.push(value),
             Kind::Window(window) => window.push(value),
             Kind::HalfLife(decayed) => decayed.push(value),
+            Kind::Duration(timed) => timed.push_untimed(&[value]),
         }
         self.all_time.push(value);
         Ok(())
@@ -885,15 +1298,96 @@ impl RunningStats {
 
     /// Adds values in order, or refuses them all, changing nothing, if any
     /// is not finite. O(n) for n values.
+    ///
+    /// A time window takes them all at the time of its newest value, as
+    /// [`push`](Self::push) does: give them times with
+    /// [`push_slice_at`](Self::push_slice_at).
     pub fn push_slice(&mut self, values: &[f64]) -> Result<(), NotFinite> {
         check_finite(values)?;
         match &mut self.kind {
             Kind::Whole(moments) => moments.push_slice(values),
             Kind::Window(window) => window.push_slice(values),
             Kind::HalfLife(decayed) => values.iter().for_each(|&value| decayed.push(value)),
+            Kind::Duration(timed) => timed.push_untimed(values),
         }
         self.all_time.push_slice(values);
         Ok(())
+    }
+
+    /// Adds a value at a time, in seconds on any scale, to a time window,
+    /// and lets go the values that are its duration old or more at that
+    /// time. Refuses, changing nothing, a value or a time that is not
+    /// finite, a time earlier than the newest value's, and a summary that
+    /// is not a time window. Amortised O(1).
+    pub fn push_at(&mut self, value: f64, time: f64) -> Result<(), TimeError> {
+        let mode = self.mode();
+        let Kind::Duration(timed) = &mut self.kind else {
+            return Err(TimeError::NoTimes(mode));
+        };
+        if !value.is_finite() {
+            return Err(TimeError::Value(NotFinite { index: 0, value }));
+        }
+        if !time.is_finite() {
+            return Err(TimeError::NotFinite(0, time));
+        }
+        if let Some(&newest) = timed.times.back()
+            && time < newest
+        {
+            return Err(TimeError::WentBack(0, time, newest));
+        }
+        timed.push(value, time);
+        self.all_time.push(value);
+        Ok(())
+    }
+
+    /// Adds values in order, each at its time, to a time window, or
+    /// refuses them all, changing nothing, for the reasons
+    /// [`push_at`](Self::push_at) does, or when the times and the values
+    /// differ in number. The times must not go backwards. O(n) for n
+    /// values.
+    pub fn push_slice_at(&mut self, values: &[f64], times: &[f64]) -> Result<(), TimeError> {
+        let mode = self.mode();
+        let Kind::Duration(timed) = &mut self.kind else {
+            return Err(TimeError::NoTimes(mode));
+        };
+        if values.len() != times.len() {
+            return Err(TimeError::Lengths(values.len(), times.len()));
+        }
+        check_finite(values).map_err(TimeError::Value)?;
+        let mut before = timed.times.back().copied().unwrap_or(f64::NEG_INFINITY);
+        for (index, &time) in times.iter().enumerate() {
+            if !time.is_finite() {
+                return Err(TimeError::NotFinite(index, time));
+            }
+            if time < before {
+                return Err(TimeError::WentBack(index, time, before));
+            }
+            before = time;
+        }
+        timed.push_slice(values, times);
+        self.all_time.push_slice(values);
+        Ok(())
+    }
+
+    /// Lets go a time window's values that are its duration old or more
+    /// as of a time, which a push does only as of its own. A time no later
+    /// than the newest value's, a NaN, and any time in another mode change
+    /// nothing. O(1) for each value that goes.
+    pub fn expire(&mut self, as_of: f64) {
+        if let Kind::Duration(timed) = &mut self.kind
+            && timed.expire(as_of)
+        {
+            timed.settle();
+        }
+    }
+
+    /// The time of a time window's newest value, or `None` when it holds
+    /// none or in another mode. A later value's time must not be earlier.
+    pub fn newest_time(&self) -> Option<f64> {
+        match &self.kind {
+            Kind::Duration(timed) => timed.times.back().copied(),
+            Kind::Whole(_) | Kind::Window(_) | Kind::HalfLife(_) => None,
+        }
     }
 
     /// The number of values summarised: in a window, those it holds.
@@ -902,6 +1396,7 @@ impl RunningStats {
             Kind::Whole(moments) => moments.count,
             Kind::Window(window) => window.len() as u64,
             Kind::HalfLife(decayed) => decayed.count,
+            Kind::Duration(timed) => timed.len() as u64,
         }
     }
 
@@ -915,6 +1410,10 @@ impl RunningStats {
                 window.len() as f64,
             ),
             Kind::HalfLife(decayed) => (within(decayed.mean(), self.all_time), decayed.weight),
+            Kind::Duration(timed) => (
+                within(timed.shift + timed.offset, timed.extremes()),
+                timed.len() as f64,
+            ),
         }
     }
 
@@ -936,6 +1435,7 @@ impl RunningStats {
         match &self.kind {
             Kind::Whole(_) | Kind::HalfLife(_) => self.all_time,
             Kind::Window(window) => window.extremes(),
+            Kind::Duration(timed) => timed.extremes(),
         }
     }
 
@@ -953,6 +1453,12 @@ impl RunningStats {
             }
             .variance(),
             Kind::HalfLife(decayed) => decayed.variance(),
+            Kind::Duration(timed) => Moments {
+                count: timed.len() as u64,
+                m2: timed.m2,
+                ..Moments::default()
+            }
+            .variance(),
         }
     }
 
@@ -1017,6 +1523,7 @@ impl RunningStats {
         let moments = match &mut self.kind {
             Kind::Whole(moments) => *moments,
             Kind::Window(window) => window.moments(),
+            Kind::Duration(timed) => timed.moments(),
             Kind::HalfLife(_) => return None,
         };
         Some((!undefined).then_some(moments))
@@ -1037,11 +1544,14 @@ impl RunningStats {
             .map(|moments| moments.map_or(f64::NAN, |m| m.kurtosis()))
     }
 
-    /// The least-squares trend of a window's values against their order,
-    /// per value. NaN below two values. `None` without a window.
+    /// The least-squares trend of a window's values: against their order,
+    /// per value, in a count window, and against their times, per second,
+    /// in a time window. NaN below two values, and in a time window while
+    /// every value has the same time. `None` without a window.
     pub fn slope(&mut self) -> Option<f64> {
         match &mut self.kind {
             Kind::Window(window) => Some(window.slope()),
+            Kind::Duration(timed) => Some(timed.slope()),
             Kind::Whole(_) | Kind::HalfLife(_) => None,
         }
     }
@@ -1050,13 +1560,14 @@ impl RunningStats {
     /// interpolated linearly between neighbours as `numpy.quantile` does
     /// by default. NaN for an empty window.
     pub fn quantile(&mut self, q: f64) -> Result<f64, QuantileError> {
-        let Kind::Window(window) = &mut self.kind else {
-            return Err(QuantileError::NoValues);
+        let sorted = match &mut self.kind {
+            Kind::Window(window) => window.sorted(),
+            Kind::Duration(timed) => timed.sorted(),
+            Kind::Whole(_) | Kind::HalfLife(_) => return Err(QuantileError::NoValues),
         };
         if !(0.0..=1.0).contains(&q) {
             return Err(QuantileError::OutOfRange);
         }
-        let sorted = window.sorted();
         let Some(last) = sorted.len().checked_sub(1) else {
             return Ok(f64::NAN);
         };
@@ -1071,7 +1582,17 @@ impl RunningStats {
     pub fn values(&self) -> Option<Vec<f64>> {
         match &self.kind {
             Kind::Window(window) => Some(window.ordered().collect()),
+            Kind::Duration(timed) => Some(timed.values.iter().copied().collect()),
             Kind::Whole(_) | Kind::HalfLife(_) => None,
+        }
+    }
+
+    /// The times of a time window's values, oldest first, or `None` in
+    /// another mode.
+    pub fn times(&self) -> Option<Vec<f64>> {
+        match &self.kind {
+            Kind::Duration(timed) => Some(timed.times.iter().copied().collect()),
+            Kind::Whole(_) | Kind::Window(_) | Kind::HalfLife(_) => None,
         }
     }
 
@@ -1081,7 +1602,7 @@ impl RunningStats {
     pub fn merge(&mut self, other: &Self) -> Result<(), Mode> {
         let theirs = match &other.kind {
             Kind::Whole(moments) => *moments,
-            Kind::Window(_) | Kind::HalfLife(_) => return Err(other.mode()),
+            Kind::Window(_) | Kind::HalfLife(_) | Kind::Duration(_) => return Err(other.mode()),
         };
         let Kind::Whole(mine) = &mut self.kind else {
             return Err(self.mode());
@@ -1144,6 +1665,13 @@ impl RunningStats {
                     max: all_time.max,
                 }
             }
+            Kind::Duration(timed) => State::Duration {
+                duration: timed.duration,
+                times: timed.times.iter().copied().collect(),
+                values: timed.values.iter().copied().collect(),
+                all_time: (!self.all_time.min.is_nan())
+                    .then_some((self.all_time.min, self.all_time.max)),
+            },
         }
     }
 
@@ -1294,6 +1822,64 @@ impl RunningStats {
                 Ok(Self {
                     kind: Kind::HalfLife(decayed),
                     all_time: Extremes { min, max },
+                })
+            }
+            State::Duration {
+                duration,
+                times,
+                values,
+                all_time,
+            } => {
+                if !(duration > 0.0 && duration.is_finite()) {
+                    return Err(BadState::BadDuration(duration));
+                }
+                if times.len() != values.len() {
+                    return Err(BadState::TimesLength(times.len(), values.len()));
+                }
+                if let Err(refused) = check_finite(&values) {
+                    return Err(BadState::ValueNotFinite(refused.index, refused.value));
+                }
+                let mut before = f64::NEG_INFINITY;
+                for (index, &time) in times.iter().enumerate() {
+                    if !time.is_finite() {
+                        return Err(BadState::TimeNotFinite(index, time));
+                    }
+                    if time < before {
+                        return Err(BadState::TimeWentBack(index, time, before));
+                    }
+                    before = time;
+                }
+                let mut timed = Timed::new(duration);
+                if let (Some(&oldest), Some(&newest)) = (times.first(), times.last())
+                    && timed.too_old(oldest, newest)
+                {
+                    return Err(BadState::TooOld(oldest, newest, duration));
+                }
+                let mut held = Extremes::default();
+                held.push_slice(&values);
+                let all_time = match all_time {
+                    // Nothing was ever pushed, so nothing can be held.
+                    None if values.is_empty() => Extremes::default(),
+                    None => held,
+                    Some((min, max)) => {
+                        for (name, number) in [("all_time_min", min), ("all_time_max", max)] {
+                            if !number.is_finite() {
+                                return Err(BadState::NotFinite(name, number));
+                            }
+                        }
+                        if min > max {
+                            return Err(BadState::MinAboveMax(min, max));
+                        }
+                        if held.min < min || held.max > max {
+                            return Err(BadState::OutsideAllTime(held.min, held.max, min, max));
+                        }
+                        Extremes { min, max }
+                    }
+                };
+                timed.fill(values, times);
+                Ok(Self {
+                    kind: Kind::Duration(timed),
+                    all_time,
                 })
             }
         }
@@ -1858,6 +2444,8 @@ mod tests {
             whole(&[0.1, 0.1, 0.1]),
             window(3, &[0.1, 0.1, 0.1]),
             window(2, &[5.0, 0.1, 0.1]),
+            timed(9.0, &[(0.0, 0.1), (1.0, 0.1), (2.0, 0.1)]),
+            timed(2.0, &[(0.0, 5.0), (1.0, 0.1), (2.0, 0.1)]),
         ] {
             assert_eq!(stats.mean(), 0.1);
             assert_eq!(RunningStats::from_state(stats.state()).unwrap(), stats);
@@ -1950,11 +2538,468 @@ mod tests {
         );
     }
 
+    fn timed(duration: f64, pairs: &[(f64, f64)]) -> RunningStats {
+        let mut stats = RunningStats::new(Mode::Duration(duration));
+        for &(time, value) in pairs {
+            stats.push_at(value, time).unwrap();
+        }
+        stats
+    }
+
+    #[test]
+    fn a_time_window_summarises_the_values_of_its_last_seconds() {
+        let mut stats = timed(
+            10.0,
+            &[(0.0, 5.0), (4.0, 1.0), (9.0, 9.0), (12.0, 2.0), (13.5, 6.0)],
+        );
+        // At 13.5, the values timed after 3.5.
+        assert_eq!(stats.values(), Some(vec![1.0, 9.0, 2.0, 6.0]));
+        assert_eq!(stats.times(), Some(vec![4.0, 9.0, 12.0, 13.5]));
+        assert_eq!(stats.newest_time(), Some(13.5));
+        assert_eq!(stats.count(), 4);
+        assert_eq!((stats.mean(), stats.sum()), (4.5, 18.0));
+        assert!(close(stats.variance(), 41.0 / 3.0));
+        assert_eq!((stats.min(), stats.max()), (1.0, 9.0));
+        assert_eq!((stats.all_time_min(), stats.all_time_max()), (1.0, 9.0));
+        assert_eq!(stats.quantile(0.5), Ok(4.0));
+        assert_eq!(stats.mode(), Mode::Duration(10.0));
+        stats.push_at(3.0, 22.0).unwrap();
+        assert_eq!(stats.values(), Some(vec![6.0, 3.0]));
+        assert_eq!((stats.min(), stats.max()), (3.0, 6.0));
+        assert_eq!((stats.all_time_min(), stats.all_time_max()), (1.0, 9.0));
+    }
+
+    #[test]
+    fn a_value_leaves_once_it_is_the_duration_old() {
+        assert_eq!(timed(10.0, &[(0.0, 1.0), (9.999, 2.0)]).count(), 2);
+        let stats = timed(10.0, &[(0.0, 1.0), (10.0, 2.0)]);
+        assert_eq!(stats.values(), Some(vec![2.0]));
+        // Values of one time leave together.
+        let stats = timed(10.0, &[(0.0, 1.0), (0.0, 2.0), (5.0, 3.0), (10.0, 4.0)]);
+        assert_eq!(stats.values(), Some(vec![3.0, 4.0]));
+    }
+
+    #[test]
+    fn a_value_is_never_too_old_at_its_own_time() {
+        // This far from zero, a time less the duration rounds to the time.
+        let now = 1e17;
+        assert_eq!(now - 1.0, now);
+        let mut stats = timed(1.0, &[(now, 3.0), (now, 4.0)]);
+        assert_eq!(stats.count(), 2);
+        stats.push_at(5.0, now + 16.0).unwrap();
+        assert_eq!(stats.values(), Some(vec![5.0]));
+    }
+
+    #[test]
+    fn expiring_lets_values_go_without_a_push() {
+        let mut stats = timed(10.0, &[(0.0, 4.0), (6.0, 8.0)]);
+        stats.expire(9.0);
+        assert_eq!(stats.count(), 2);
+        stats.expire(10.0);
+        assert_eq!(stats.values(), Some(vec![8.0]));
+        assert_eq!((stats.mean(), stats.min()), (8.0, 8.0));
+        stats.expire(f64::NAN);
+        stats.expire(2.0);
+        assert_eq!(stats.count(), 1);
+        stats.expire(16.0);
+        assert_eq!((stats.count(), stats.sum()), (0, 0.0));
+        assert!(stats.mean().is_nan() && stats.min().is_nan() && stats.variance().is_nan());
+        assert_eq!(stats.newest_time(), None);
+        // What it was ever given is kept, and it starts again at any time.
+        assert_eq!((stats.all_time_min(), stats.all_time_max()), (4.0, 8.0));
+        stats.push_at(5.0, 3.0).unwrap();
+        assert_eq!((stats.count(), stats.mean()), (1, 5.0));
+        // Another mode has nothing to let go.
+        let mut all = whole(&[1.0]);
+        all.expire(1e9);
+        assert_eq!(all.count(), 1);
+    }
+
+    #[test]
+    fn a_time_that_goes_backwards_is_refused_and_changes_nothing() {
+        let mut stats = timed(10.0, &[(5.0, 1.0)]);
+        let before = stats.state();
+        assert_eq!(
+            stats.push_at(2.0, 4.0),
+            Err(TimeError::WentBack(0, 4.0, 5.0))
+        );
+        assert_eq!(
+            stats.push_at(2.0, f64::INFINITY),
+            Err(TimeError::NotFinite(0, f64::INFINITY))
+        );
+        assert!(matches!(
+            stats.push_at(f64::NAN, 6.0),
+            Err(TimeError::Value(NotFinite { index: 0, .. }))
+        ));
+        assert_eq!(
+            stats.push_slice_at(&[1.0, 2.0], &[6.0]),
+            Err(TimeError::Lengths(2, 1))
+        );
+        assert_eq!(
+            stats.push_slice_at(&[1.0, 2.0, 3.0], &[6.0, 8.0, 7.0]),
+            Err(TimeError::WentBack(2, 7.0, 8.0))
+        );
+        assert_eq!(
+            stats.push_slice_at(&[1.0, 2.0], &[4.0, 8.0]),
+            Err(TimeError::WentBack(0, 4.0, 5.0))
+        );
+        assert!(matches!(
+            stats.push_slice_at(&[1.0, 2.0], &[6.0, f64::NAN]),
+            Err(TimeError::NotFinite(1, _))
+        ));
+        assert!(matches!(
+            stats.push_slice_at(&[1.0, f64::INFINITY], &[6.0, 7.0]),
+            Err(TimeError::Value(NotFinite { index: 1, .. }))
+        ));
+        assert_eq!(stats.state(), before);
+        // The newest time again is fine.
+        stats.push_at(2.0, 5.0).unwrap();
+        assert_eq!(stats.times(), Some(vec![5.0, 5.0]));
+    }
+
+    #[test]
+    fn only_a_time_window_has_times() {
+        for mut stats in [whole(&[1.0]), window(3, &[1.0]), halflife(2.0, &[1.0])] {
+            let mode = stats.mode();
+            let before = stats.state();
+            assert_eq!(stats.push_at(1.0, 0.0), Err(TimeError::NoTimes(mode)));
+            assert_eq!(
+                stats.push_slice_at(&[1.0], &[0.0]),
+                Err(TimeError::NoTimes(mode))
+            );
+            assert_eq!((stats.times(), stats.newest_time()), (None, None));
+            assert_eq!(stats.state(), before);
+        }
+    }
+
+    #[test]
+    fn a_time_error_says_what_is_wrong() {
+        let cases = [
+            (
+                TimeError::NoTimes(Mode::Whole),
+                "only a time window takes values with times, and this summary's mode is Whole",
+            ),
+            (
+                TimeError::Lengths(2, 1),
+                "each value needs one time, but there are 2 values and 1 times",
+            ),
+            (
+                TimeError::Value(NotFinite {
+                    index: 3,
+                    value: f64::INFINITY,
+                }),
+                "value inf at index 3 is not finite, and one such value would poison every \
+                 later result",
+            ),
+            (
+                TimeError::NotFinite(1, f64::NAN),
+                "time NaN at index 1 is not finite",
+            ),
+            (
+                TimeError::WentBack(2, 7.0, 8.0),
+                "time 7.0 at index 2 is earlier than 8.0, the time before it, and a time \
+                 window takes its values in time order",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn a_push_without_a_time_takes_the_newest() {
+        let mut stats = RunningStats::new(Mode::Duration(10.0));
+        stats.push(1.0).unwrap();
+        stats.push_at(2.0, 7.0).unwrap();
+        stats.push(3.0).unwrap();
+        stats.push_slice(&[4.0, 5.0]).unwrap();
+        assert_eq!(stats.times(), Some(vec![0.0, 7.0, 7.0, 7.0, 7.0]));
+        assert_eq!(stats.mean(), 3.0);
+        assert!(stats.push(f64::NAN).is_err());
+        assert_eq!(stats.count(), 5);
+    }
+
+    #[test]
+    fn slope_in_a_time_window_is_the_fitted_trend_per_second() {
+        let mut steady = timed(100.0, &[(10.0, 81.0), (14.0, 79.0), (22.0, 75.0)]);
+        assert!(close(steady.slope().unwrap(), -0.5));
+        // Not on a line: the textbook formula gives -3/7.
+        let mut bent = timed(100.0, &[(0.0, 1.0), (1.0, 2.0), (3.0, 0.0)]);
+        assert!(close(bent.slope().unwrap(), -3.0 / 7.0));
+        // Times counted from 1970 keep the same trend.
+        let base = 1.7e9;
+        let mut late = timed(100.0, &[(base, 1.0), (base + 1.0, 2.0), (base + 3.0, 0.0)]);
+        assert!(close(late.slope().unwrap(), -3.0 / 7.0));
+        // No line fits one value, or values of one time.
+        assert!(timed(100.0, &[]).slope().unwrap().is_nan());
+        assert!(timed(100.0, &[(5.0, 1.0)]).slope().unwrap().is_nan());
+        let mut together = timed(100.0, &[(5.0, 1.0), (5.0, 2.0)]);
+        assert!(together.slope().unwrap().is_nan());
+        // Equal values at different times are flat, exactly.
+        let mut flat = timed(100.0, &[(0.0, 0.1), (1.0, 0.1), (5.0, 0.1)]);
+        assert_eq!(flat.slope(), Some(0.0));
+        // Times so far from zero that neighbours are one step of a float
+        // apart, where a mean of the times themselves would round.
+        let far = 2_f64.powi(52);
+        let spread = [(0.0, 1.0), (1.0, 2.0), (2.0, 0.0), (4.0, 3.0)];
+        let mut near = timed(100.0, &spread);
+        let mut coarse = timed(100.0, &spread.map(|(time, value)| (far + time, value)));
+        assert_eq!(coarse.slope(), near.slope());
+    }
+
+    #[test]
+    fn a_time_window_has_a_shape_and_quantiles() {
+        let values = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+        let mut stats = RunningStats::new(Mode::Duration(100.0));
+        for (seconds, &value) in (0_u8..).zip(&values) {
+            stats.push_at(value, f64::from(seconds)).unwrap();
+        }
+        let mut all = whole(&values);
+        assert!(close(stats.skewness().unwrap(), all.skewness().unwrap()));
+        assert!(close(stats.kurtosis().unwrap(), all.kurtosis().unwrap()));
+        let mut counted = window(8, &values);
+        for q in [0.0, 0.25, 0.5, 0.95, 1.0] {
+            assert_eq!(stats.quantile(q), counted.quantile(q));
+        }
+        assert_eq!(stats.quantile(2.0), Err(QuantileError::OutOfRange));
+        let mut empty = timed(1.0, &[]);
+        assert!(empty.quantile(0.5).unwrap().is_nan());
+        assert!(empty.skewness().unwrap().is_nan());
+    }
+
+    #[test]
+    fn a_batch_with_times_agrees_with_pushes_one_at_a_time() {
+        // Four values a second through a window of five seconds.
+        let values: Vec<f64> = (0..400).map(|i| f64::from(i * 37 % 101) / 4.0).collect();
+        let times: Vec<f64> = (0..400).map(|i| f64::from(i) * 0.25).collect();
+        for first in [0, 1, 3, 15, 25, 150, 399, 400] {
+            for size in [1, 2, 7, 19, 30, 400] {
+                let mut single = RunningStats::new(Mode::Duration(5.0));
+                for (&value, &time) in values.iter().zip(&times) {
+                    single.push_at(value, time).unwrap();
+                }
+                let mut batched = RunningStats::new(Mode::Duration(5.0));
+                for (&value, &time) in values[..first].iter().zip(&times) {
+                    batched.push_at(value, time).unwrap();
+                }
+                for (batch, batch_times) in values[first..]
+                    .chunks(size)
+                    .zip(times[first..].chunks(size))
+                {
+                    batched.push_slice_at(batch, batch_times).unwrap();
+                }
+                assert_eq!(batched.values(), single.values());
+                assert_eq!(batched.times(), single.times());
+                assert_eq!((batched.min(), batched.max()), (single.min(), single.max()));
+                assert_eq!(batched.all_time_max(), single.all_time_max());
+                assert!(close(batched.mean(), single.mean()));
+                assert!(close(batched.variance(), single.variance()));
+                assert!(close(batched.slope().unwrap(), single.slope().unwrap()));
+            }
+        }
+        let mut stats = RunningStats::new(Mode::Duration(5.0));
+        stats.push_slice_at(&[], &[]).unwrap();
+        assert_eq!(stats.count(), 0);
+    }
+
+    #[test]
+    fn a_long_run_through_a_time_window_stays_accurate() {
+        let mut stats = RunningStats::new(Mode::Duration(10.0));
+        for i in 0..100_003 {
+            let value = if i % 2 == 0 { 1e9 + f64::from(i) } else { -1e9 };
+            stats.push_at(value, f64::from(i)).unwrap();
+        }
+        let held = stats.values().unwrap();
+        assert_eq!(held.len(), 10);
+        let mut fresh = whole(&held);
+        assert!(close(stats.mean(), fresh.mean()));
+        assert!(close(stats.variance(), fresh.variance()));
+        assert!(close(stats.skewness().unwrap(), fresh.skewness().unwrap()));
+    }
+
+    #[test]
+    fn a_time_window_that_falls_quiet_after_a_burst_is_exact_again() {
+        let stats = timed(
+            3.0,
+            &[(0.0, 999_998.375), (1.0, 0.0), (2.0, 0.0), (3.0, 0.125)],
+        );
+        let fresh = whole(&[0.0, 0.0, 0.125]);
+        assert!((stats.variance() - fresh.variance()).abs() <= 1e-15 * fresh.variance());
+        assert!((stats.mean() - fresh.mean()).abs() <= 1e-15 * fresh.mean());
+        // Emptied by time alone, it holds no trace of what left.
+        let mut emptied = timed(3.0, &[(0.0, 1e12), (1.0, -1e12), (2.0, 0.3)]);
+        emptied.expire(4.5);
+        assert_eq!((emptied.mean(), emptied.max()), (0.3, 0.3));
+    }
+
+    #[test]
+    fn a_time_window_recovers_once_values_too_large_to_square_leave() {
+        let mut stats = timed(100.0, &[(0.0, 1e160), (1.0, -1e160)]);
+        assert_eq!(stats.variance(), f64::INFINITY);
+        let quiet: Vec<f64> = (0..150).map(|i| f64::from(i % 3)).collect();
+        for (seconds, &value) in (2_u8..).zip(&quiet) {
+            stats.push_at(value, f64::from(seconds)).unwrap();
+        }
+        // At 151, the values timed after 51: the last 100 of the quiet.
+        let exact = whole(&quiet[50..]);
+        assert_eq!(stats.count(), 100);
+        assert!((stats.mean() - exact.mean()).abs() < 1e-12);
+        assert!((stats.variance() - exact.variance()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_time_window_keeps_the_spread_of_values_far_from_zero() {
+        // As for the other modes: timestamps as values, a second apart,
+        // a thousand to a window.
+        let base = 1.7e9;
+        let values: Vec<f64> = (0..1999)
+            .map(|i| base + f64::from(i * 7919 % 1000) * 1e-6)
+            .collect();
+        let size = NonZeroUsize::new(1000).unwrap();
+        let mut reference = RunningStats::new(Mode::Window(size));
+        let mut stats = RunningStats::new(Mode::Duration(1000.0));
+        for (seconds, &value) in (0_u16..).zip(&values) {
+            stats.push_at(value, base + f64::from(seconds)).unwrap();
+            reference.push(value - base).unwrap();
+        }
+        let agree = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
+        assert_eq!(stats.count(), 1000);
+        assert!(agree(stats.variance(), reference.variance()));
+        assert!((stats.mean() - base - reference.mean()).abs() < 1e-6);
+        let rebuilt = RunningStats::from_state(stats.state()).unwrap();
+        assert!(agree(rebuilt.variance(), reference.variance()));
+    }
+
+    #[test]
+    fn a_time_window_state_rebuilds_it() {
+        let stats = timed(10.0, &[(0.0, 5.0), (4.0, 1.0), (12.0, 2.0)]);
+        assert_eq!(
+            stats.state(),
+            State::Duration {
+                duration: 10.0,
+                times: vec![4.0, 12.0],
+                values: vec![1.0, 2.0],
+                all_time: Some((1.0, 5.0)),
+            }
+        );
+        let mut rebuilt = RunningStats::from_state(stats.state()).unwrap();
+        assert_eq!(rebuilt, stats);
+        assert_eq!((rebuilt.max(), rebuilt.all_time_max()), (2.0, 5.0));
+        rebuilt.push_at(7.0, 15.0).unwrap();
+        assert_eq!(rebuilt.values(), Some(vec![2.0, 7.0]));
+        assert_ne!(rebuilt, stats);
+
+        let empty = RunningStats::new(Mode::Duration(10.0));
+        assert_eq!(
+            empty.state(),
+            State::Duration {
+                duration: 10.0,
+                times: vec![],
+                values: vec![],
+                all_time: None,
+            }
+        );
+        assert_eq!(RunningStats::from_state(empty.state()).unwrap(), empty);
+
+        // One that time has emptied still knows what it was given.
+        let mut emptied = stats.clone();
+        emptied.expire(100.0);
+        let rebuilt = RunningStats::from_state(emptied.state()).unwrap();
+        assert_eq!(rebuilt, emptied);
+        assert_eq!((rebuilt.count(), rebuilt.all_time_min()), (0, 1.0));
+        assert_ne!(emptied, empty);
+
+        // Without the all-time extremes, they are those of the values.
+        let bare = RunningStats::from_state(State::Duration {
+            duration: 10.0,
+            times: vec![4.0, 12.0],
+            values: vec![1.0, 2.0],
+            all_time: None,
+        })
+        .unwrap();
+        assert_eq!((bare.all_time_min(), bare.all_time_max()), (1.0, 2.0));
+    }
+
+    #[test]
+    fn a_time_window_state_with_impossible_numbers_is_refused() {
+        let state = |duration: f64, times: Vec<f64>, values: Vec<f64>, all_time| State::Duration {
+            duration,
+            times,
+            values,
+            all_time,
+        };
+        let cases = [
+            (
+                state(0.0, vec![], vec![], None),
+                "duration must be positive and finite, but is 0.0",
+            ),
+            (
+                state(f64::INFINITY, vec![], vec![], None),
+                "duration must be positive and finite, but is inf",
+            ),
+            (
+                state(10.0, vec![1.0], vec![1.0, 2.0], None),
+                "times and values must be equally long, but there are 1 times and 2 values",
+            ),
+            (
+                state(10.0, vec![1.0, 2.0], vec![1.0, f64::NAN], None),
+                "every value must be finite, but value 1 is NaN",
+            ),
+            (
+                state(10.0, vec![1.0, f64::INFINITY], vec![1.0, 2.0], None),
+                "every time must be finite, but time 1 is inf",
+            ),
+            (
+                state(10.0, vec![1.0, 3.0, 2.0], vec![1.0, 2.0, 3.0], None),
+                "times cannot go backwards, but time 2 is 2.0, after 3.0",
+            ),
+            (
+                state(10.0, vec![1.0, 11.0], vec![1.0, 2.0], None),
+                "every time must be less than duration before the newest, but the oldest is \
+                 1.0, the newest is 11.0 and duration is 10.0",
+            ),
+            (
+                state(10.0, vec![1.0], vec![1.0], Some((f64::NEG_INFINITY, 5.0))),
+                "all_time_min must be finite, but is -inf",
+            ),
+            (
+                state(10.0, vec![], vec![], Some((5.0, 1.0))),
+                "min cannot be above max, but min is 5.0 and max is 1.0",
+            ),
+            (
+                state(10.0, vec![1.0, 2.0], vec![1.0, 6.0], Some((0.0, 5.0))),
+                "every value must lie between all_time_min and all_time_max, but the values \
+                 run from 1.0 to 6.0, outside 0.0 to 5.0",
+            ),
+        ];
+        for (state, expected) in cases {
+            assert_eq!(
+                RunningStats::from_state(state).unwrap_err().to_string(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn time_windows_do_not_merge() {
+        let mut stats = timed(3.0, &[(0.0, 1.0)]);
+        assert_eq!(stats.merge(&whole(&[1.0])), Err(Mode::Duration(3.0)));
+        let mut total = whole(&[2.0]);
+        assert_eq!(total.merge(&stats), Err(Mode::Duration(3.0)));
+        assert_eq!(total, whole(&[2.0]));
+    }
+
     #[test]
     fn clearing_keeps_the_mode() {
         let mut stats = whole(&[1.0, 2.0]);
         stats.clear();
         assert_eq!(stats, RunningStats::whole());
         assert_eq!(stats.mode(), Mode::Whole);
+        let mut stats = timed(3.0, &[(5.0, 1.0)]);
+        stats.clear();
+        assert_eq!(stats, RunningStats::new(Mode::Duration(3.0)));
+        assert!(stats.all_time_min().is_nan());
+        // Emptied, it takes any time.
+        stats.push_at(2.0, 1.0).unwrap();
     }
 }

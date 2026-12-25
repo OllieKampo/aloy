@@ -276,6 +276,20 @@ fn state_to_dict<'py>(py: Python<'py>, state: &State) -> PyResult<Bound<'py, PyD
                 dict.set_item("max", max)?;
             }
         }
+        State::Duration {
+            duration,
+            ref times,
+            ref values,
+            all_time,
+        } => {
+            dict.set_item("duration", duration)?;
+            if let Some((min, max)) = all_time {
+                dict.set_item("times", PyList::new(py, times)?)?;
+                dict.set_item("values", PyList::new(py, values)?)?;
+                dict.set_item("all_time_min", min)?;
+                dict.set_item("all_time_max", max)?;
+            }
+        }
     }
     Ok(dict)
 }
@@ -556,6 +570,7 @@ fn mode_source(mode: Mode) -> String {
         Mode::Whole => String::from("RunningStats()"),
         Mode::Window(size) => format!("RunningStats(window={size})"),
         Mode::HalfLife(halflife) => format!("RunningStats(halflife={halflife:?})"),
+        Mode::Duration(duration) => format!("RunningStats(duration={duration:?})"),
     }
 }
 
@@ -734,7 +749,7 @@ impl RunningStats {
     fn window(&self, py: Python<'_>) -> Option<usize> {
         match self.with(py, |stats| stats.mode()) {
             Mode::Window(size) => Some(size.get()),
-            Mode::Whole | Mode::HalfLife(_) => None,
+            Mode::Whole | Mode::HalfLife(_) | Mode::Duration(_) => None,
         }
     }
 
@@ -744,7 +759,7 @@ impl RunningStats {
     fn halflife(&self, py: Python<'_>) -> Option<f64> {
         match self.with(py, |stats| stats.mode()) {
             Mode::HalfLife(halflife) => Some(halflife),
-            Mode::Whole | Mode::Window(_) => None,
+            Mode::Whole | Mode::Window(_) | Mode::Duration(_) => None,
         }
     }
 

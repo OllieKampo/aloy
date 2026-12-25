@@ -40,11 +40,11 @@ designs, and ships as aloy-structures 0.1.2.
 ## Commit points
 
 - [x] `docs(structures): settle the time window of RunningStats`
-- [ ] `feat(structures): add a time window to the RunningStats core`
+- [x] `feat(structures): add a time window to the RunningStats core`
 - [ ] `feat(structures): add RunningStats(duration=s)`
 - [ ] `test(structures): race the time window against rolling`
 - [ ] `test(structures): add a first-use task for the time window`
 
 ## Next step
 
-Add the time window to `core/src/running_stats.rs`, with its model test.
+Give the binding `duration`, `time` and `times`, and the clock.

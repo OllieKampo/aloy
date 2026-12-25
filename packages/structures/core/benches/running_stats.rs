@@ -124,5 +124,66 @@ fn windows(criterion: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, whole_stream, windows);
+/// A value every 5 ms through windows of 1 and of 500 seconds, which hold
+/// the 200 and 100,000 values the count windows do.
+fn time_windows(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("time_window");
+    let values = readings(1_000_000);
+    let times: Vec<f64> = (0..values.len()).map(|i| i as f64 * 0.005).collect();
+    group.throughput(Throughput::Elements(values.len() as u64));
+    for (held, duration) in [(200, 1.0), (100_000, 500.0)] {
+        let mode = Mode::Duration(duration);
+        let stream = (&values, &times);
+        group.bench_with_input(
+            BenchmarkId::new("push_at", held),
+            &stream,
+            |bencher, (values, times)| {
+                bencher.iter(|| {
+                    let mut stats = RunningStats::new(mode);
+                    for (&value, &time) in black_box(values).iter().zip(black_box(*times)) {
+                        stats.push_at(value, time).unwrap();
+                    }
+                    stats.mean()
+                })
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("push_at_and_read", held),
+            &stream,
+            |bencher, (values, times)| {
+                bencher.iter(|| {
+                    let mut stats = RunningStats::new(mode);
+                    let mut outliers = 0;
+                    for (&value, &time) in black_box(values).iter().zip(black_box(*times)) {
+                        stats.expire(time);
+                        if stats.zscore(value).abs() > 3.0 {
+                            outliers += 1;
+                        }
+                        stats.push_at(value, time).unwrap();
+                    }
+                    (outliers, stats.max())
+                })
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("push_slice_at", held),
+            &stream,
+            |bencher, (values, times)| {
+                bencher.iter(|| {
+                    let mut stats = RunningStats::new(mode);
+                    for (values, times) in black_box(values)
+                        .chunks(100)
+                        .zip(black_box(*times).chunks(100))
+                    {
+                        stats.push_slice_at(values, times).unwrap();
+                    }
+                    stats.mean()
+                })
+            },
+        );
+    }
+    group.finish();
+}
+
+criterion_group!(benches, whole_stream, windows, time_windows);
 criterion_main!(benches);
