@@ -142,6 +142,29 @@ async def test_a_timeout_of_0_asks_for_a_fetch_and_does_not_wait(world: World) -
     assert upstream.calls == [0.0, 5.0]
 
 
+def test_a_timeout_of_0_returns_what_was_stored_however_quick_the_fetch() -> None:
+    counts = itertools.count(1)
+    source = Source(lambda: next(counts), interval=HOUR)
+
+    class Quick:
+        """What fetches the source, and has done so before it returns."""
+
+        def ask(self, *call: Any) -> Any:
+            before = source.latest().value
+            ear = lane.ask(*call)
+            wait_until(lambda: source.latest().value == before + 1)
+            return ear
+
+    with Poller(source) as poller:
+        poller.wait_until_ready(LIMIT)
+        lane: Any = source._fetcher
+        source._fetcher = Quick()
+        assert source.refresh(timeout=0).value == 1
+        assert source.get(max_age=0, timeout=0).value == 2
+        assert asyncio.run(source.refresh_async(timeout=0)).value == 3
+        assert asyncio.run(source.get_async(max_age=0, timeout=0)).value == 4
+
+
 def test_a_task_makes_its_call_before_time_moves(clock: ManualClock) -> None:
     async def main() -> None:
         source = Source(AsyncUpstream(clock, takes=5.0), interval=10.0)
@@ -739,6 +762,28 @@ def test_a_predicate_slower_than_the_values_does_not_outlast_the_wait(
         else:
             with pytest.raises(TimeoutError, match=r"within 0\.2 s"):
                 source.wait_for(slow, timeout=0.2)
+
+
+@pytest.mark.parametrize("program", ["threads", "asyncio"])
+def test_values_that_come_while_a_predicate_runs_are_tested_next(program: str) -> None:
+    counts = itertools.count(1)
+    source = Source(lambda: next(counts), interval=HOUR)
+    seen: list[int] = []
+
+    def last(value: int) -> bool:
+        seen.append(value)
+        if value == 1:
+            for _ in range(3):
+                pool.submit(source.refresh).result(LIMIT)
+        return value == 4
+
+    with Poller(source), ThreadPoolExecutor(1) as pool:
+        # Nothing comes after those to wake it.
+        if program == "asyncio":
+            asyncio.run(source.wait_for_async(last, timeout=LIMIT))
+        else:
+            source.wait_for(last, timeout=LIMIT)
+    assert seen == [1, 2, 3, 4]
 
 
 def test_wait_for_misses_no_value_in_real_time() -> None:
