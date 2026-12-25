@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 use aloy_concurrency_core::channel::{self as core, Overflow, WaitError};
-use aloy_concurrency_core::wait::Sleeper;
+use aloy_concurrency_core::wait::Rest;
 use pyo3::PyTraverseError;
 use pyo3::exceptions::{
     PyOverflowError, PyRuntimeError, PyTimeoutError, PyTypeError, PyValueError,
@@ -152,13 +152,13 @@ fn run_signal_handlers() -> Result<bool, Stop> {
 fn sleep(
     py: Python<'_>,
     timeout: Option<Duration>,
-) -> impl FnMut(&Sleeper) -> Result<(), Stop> + use<'_> {
+) -> impl FnMut(Rest<'_>) -> Result<(), Stop> + use<'_> {
     let mut until = None;
-    move |sleeper| {
+    move |rest| {
         if until.is_none() {
             until = timeout.map(|timeout| Instant::now() + timeout);
         }
-        match py.detach(|| sleeper.sleep(until, run_signal_handlers))? {
+        match py.detach(|| rest.rest(until, run_signal_handlers))? {
             true => Ok(()),
             false => Err(Stop::TimedOut),
         }

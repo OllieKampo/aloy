@@ -92,8 +92,8 @@ impl Line {
     }
 }
 
-/// How many times a thread looks again before it sleeps. Waking a thread
-/// that sleeps takes far longer than most answers do to come.
+/// How many times a thread looks again before it joins a line and sleeps.
+/// Waking a thread that sleeps takes far longer than most answers do to come.
 const SPINS: u32 = 40;
 
 /// How often a sleeping thread calls its check.
@@ -140,12 +140,6 @@ impl Sleeper {
         mut check: impl FnMut() -> Result<bool, E>,
     ) -> Result<bool, E> {
         debug_assert_eq!(self.thread.id(), thread::current().id());
-        for _ in 0..SPINS {
-            if self.woken() {
-                return Ok(true);
-            }
-            thread::yield_now();
-        }
         let mut next_check = Some(Instant::now() + CHECK_EVERY);
         loop {
             // Another use of the thread's park, or none at all, can end one
@@ -154,17 +148,55 @@ impl Sleeper {
                 return Ok(true);
             }
             let now = Instant::now();
-            if until.is_some_and(|until| until <= now) {
-                return Ok(false);
-            }
+            // Before the deadline, since a system may end a sleep late enough
+            // to miss both.
             if next_check.is_some_and(|due| due <= now) {
                 next_check = check()?.then(|| Instant::now() + CHECK_EVERY);
                 continue;
+            }
+            if until.is_some_and(|until| until <= now) {
+                return Ok(false);
             }
             match until.into_iter().chain(next_check).min() {
                 Some(end) => thread::park_timeout(end - now),
                 None => thread::park(),
             }
+        }
+    }
+}
+
+/// A thread that has found nothing, and rests before it looks again.
+pub enum Rest<'a> {
+    /// It has joined no line yet. It is told whether to look again.
+    Spin(&'a (dyn Fn() -> bool + Sync)),
+    /// It stands in line, and sleeps until it is woken.
+    Sleep(&'a Sleeper),
+}
+
+impl Rest<'_> {
+    /// Rests until it is worth looking again, or until the deadline if there
+    /// is one. Returns false once that has passed. `check` is as for
+    /// [`Sleeper::sleep`].
+    ///
+    /// # Errors
+    ///
+    /// The error that `check` returned.
+    pub fn rest<E>(
+        &self,
+        until: Option<Instant>,
+        check: impl FnMut() -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        match self {
+            Self::Spin(ready) => {
+                for _ in 0..SPINS {
+                    if ready() {
+                        break;
+                    }
+                    thread::yield_now();
+                }
+                Ok(true)
+            }
+            Self::Sleep(sleeper) => sleeper.sleep(until, check),
         }
     }
 }

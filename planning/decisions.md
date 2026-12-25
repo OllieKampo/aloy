@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-25 · In concurrency, a value enters or leaves a channel only while the thread holds the interpreter. A waiting thread lets go of it only to sleep, and takes its value once it has the interpreter again.
+  Why: Python's garbage collector counts the references a channel holds. A thread that took a value during the count, without the interpreter, had the value finalised while it was still in use, in 5% of tries on a free-threaded build.
+
 2026-12-25 · A channel that drops its oldest value must have a capacity, or it raises `ValueError`. `send` does not say when it has dropped a value. In concurrency, as in polling, a negative `timeout` raises `ValueError`.
   Why: a channel with no capacity could never drop, so asking for it is a mistake. A sender that drops has chosen not to care which values are lost. A negative timeout is a sum gone wrong, and one rule for both packages is easier to guess.
 

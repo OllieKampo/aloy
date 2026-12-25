@@ -3,13 +3,17 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::wait::{Line, Place, Sleeper};
+use crate::wait::{Line, Place, Rest, Sleeper};
 
 /// The room for values that an empty channel keeps. More than this is given
 /// back, or one burst would hold its memory for as long as the channel lives.
 const KEEP: usize = 1024;
+
+/// What `glance` says of a closed channel.
+const CLOSED: usize = usize::MAX;
 
 /// What a full channel does with one more value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,11 +52,25 @@ pub enum WaitError<E> {
     GaveUp(E),
 }
 
+#[repr(C)]
 struct State<T> {
     values: VecDeque<T>,
     closed: bool,
     receivers: Line,
     senders: Line,
+}
+
+/// What the threads that share a channel write to.
+///
+/// All that a call without a wait changes is laid out first, in one cache
+/// line, which moves between the processors that send and receive. It is
+/// boxed, so that nothing else is written to that line.
+#[repr(C, align(64))]
+struct Shared<T> {
+    /// How many values are waiting, or `CLOSED`. It is written under the lock
+    /// and read without it, by threads that decide whether to look again.
+    glance: AtomicUsize,
+    state: Mutex<State<T>>,
 }
 
 /// The line that a waiter stands in.
@@ -81,21 +99,24 @@ impl<T> State<T> {
 /// taken nothing. It must then [leave the line](Self::leave_receivers), which
 /// wakes another in its place if it had been woken.
 pub struct Channel<T> {
-    state: Mutex<State<T>>,
+    shared: Box<Shared<T>>,
     capacity: Option<NonZeroUsize>,
     overflow: Overflow,
 }
 
-impl<T> Channel<T> {
+impl<T: Send> Channel<T> {
     /// Makes an open, empty channel. With no capacity it is never full.
     #[must_use]
     pub fn new(capacity: Option<NonZeroUsize>, overflow: Overflow) -> Self {
         Self {
-            state: Mutex::new(State {
-                values: VecDeque::new(),
-                closed: false,
-                receivers: Line::default(),
-                senders: Line::default(),
+            shared: Box::new(Shared {
+                glance: AtomicUsize::new(0),
+                state: Mutex::new(State {
+                    values: VecDeque::new(),
+                    closed: false,
+                    receivers: Line::default(),
+                    senders: Line::default(),
+                }),
             }),
             capacity,
             overflow,
@@ -104,7 +125,36 @@ impl<T> Channel<T> {
 
     // No code of the caller's runs under the lock, not even a value's drop.
     fn lock(&self) -> MutexGuard<'_, State<T>> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Updates `glance` after a change.
+    fn show(&self, state: &State<T>) {
+        let count = if state.closed {
+            CLOSED
+        } else {
+            state.values.len()
+        };
+        self.shared.glance.store(count, Ordering::Relaxed);
+    }
+
+    /// Whether a receiver is likely to find a value, or the end.
+    fn may_receive(&self) -> bool {
+        self.shared.glance.load(Ordering::Relaxed) > 0
+    }
+
+    /// Whether it is time for a sender to look for room, or the end.
+    ///
+    /// The receivers have work enough for now, so it lets a quarter of the
+    /// room come free. It then sends that many without stopping, where it
+    /// would otherwise wait again for each value.
+    fn may_send(&self) -> bool {
+        let count = self.shared.glance.load(Ordering::Relaxed);
+        let enough = |capacity: NonZeroUsize| count <= capacity.get() - capacity.get().div_ceil(4);
+        count == CLOSED || self.capacity.is_none_or(enough)
     }
 
     /// The most values it holds, or `None` if there is no limit.
@@ -148,6 +198,7 @@ impl<T> Channel<T> {
     pub fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
+        self.show(&state);
         let mut waiters = state.receivers.all();
         waiters.extend(state.senders.all());
         drop(state);
@@ -212,6 +263,7 @@ impl<T> Channel<T> {
             dropped = state.values.pop_front();
         }
         state.values.push_back(value);
+        self.show(&state);
         if let Some(place) = place {
             state.senders.leave(place);
         }
@@ -266,6 +318,7 @@ impl<T> Channel<T> {
             return Err(ReceiveError::Empty);
         }
         let (taken, count) = take(&mut state.values);
+        self.show(&state);
         if state.values.is_empty() && state.values.capacity() > KEEP {
             state.values = VecDeque::new();
         }
@@ -325,7 +378,7 @@ impl<T> Channel<T> {
     pub fn send_with<E>(
         &self,
         value: T,
-        sleep: impl FnMut(&Sleeper) -> Result<(), E>,
+        sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     ) -> Result<Option<T>, WaitError<E>> {
         let mut unsent = Some(value);
         let attempt = |place: Option<&mut Place>| {
@@ -343,7 +396,9 @@ impl<T> Channel<T> {
                 }
             }
         };
-        wait(attempt, sleep, |place| self.leave_senders(place))
+        wait(attempt, &|| self.may_send(), sleep, |place| {
+            self.leave_senders(place)
+        })
     }
 
     /// Takes the oldest value, waiting for one. `sleep` is as for
@@ -354,10 +409,12 @@ impl<T> Channel<T> {
     /// If the channel is closed and empty or `sleep` gave up.
     pub fn receive_with<E>(
         &self,
-        sleep: impl FnMut(&Sleeper) -> Result<(), E>,
+        sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     ) -> Result<T, WaitError<E>> {
         let attempt = |place: Option<&mut Place>| self.receive_or_wait(place).into();
-        wait(attempt, sleep, |place| self.leave_receivers(place))
+        wait(attempt, &|| self.may_receive(), sleep, |place| {
+            self.leave_receivers(place)
+        })
     }
 
     /// Waits for one value, then takes whatever else is there, up to `limit`
@@ -369,14 +426,16 @@ impl<T> Channel<T> {
     pub fn receive_many_with<E>(
         &self,
         limit: NonZeroUsize,
-        sleep: impl FnMut(&Sleeper) -> Result<(), E>,
+        sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     ) -> Result<Vec<T>, WaitError<E>> {
         let attempt = |place: Option<&mut Place>| self.receive_many_or_wait(limit, place).into();
-        wait(attempt, sleep, |place| self.leave_receivers(place))
+        wait(attempt, &|| self.may_receive(), sleep, |place| {
+            self.leave_receivers(place)
+        })
     }
 }
 
-impl<T> fmt::Debug for Channel<T> {
+impl<T: Send> fmt::Debug for Channel<T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (len, closed) = {
             let state = self.lock();
@@ -413,7 +472,8 @@ impl<R> From<Result<R, ReceiveError>> for Attempt<R> {
 /// Tries until an attempt is done, sleeping in between.
 fn wait<R, E>(
     mut attempt: impl FnMut(Option<&mut Place>) -> Attempt<R>,
-    mut sleep: impl FnMut(&Sleeper) -> Result<(), E>,
+    ready: &(dyn Fn() -> bool + Sync),
+    mut sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     leave: impl FnOnce(&mut Place),
 ) -> Result<R, WaitError<E>> {
     // Most calls need not wait, so the first try makes no place in line.
@@ -422,6 +482,7 @@ fn wait<R, E>(
         Attempt::Closed => return Err(WaitError::Closed),
         Attempt::Wait => {}
     }
+    sleep(Rest::Spin(ready)).map_err(WaitError::GaveUp)?;
     let sleeper = Arc::new(Sleeper::new());
     let mut place = Place::new(sleeper.clone());
     loop {
@@ -431,7 +492,7 @@ fn wait<R, E>(
             Attempt::Closed => return Err(WaitError::Closed),
             Attempt::Wait => {}
         }
-        if let Err(reason) = sleep(&sleeper) {
+        if let Err(reason) = sleep(Rest::Sleep(&sleeper)) {
             leave(&mut place);
             return Err(WaitError::GaveUp(reason));
         }
@@ -450,9 +511,9 @@ mod tests {
     }
 
     /// Sleeps until woken, or gives up after `limit`.
-    fn within(limit: Duration) -> impl FnMut(&Sleeper) -> Result<(), &'static str> {
+    fn within(limit: Duration) -> impl FnMut(Rest<'_>) -> Result<(), &'static str> {
         let until = Some(Instant::now() + limit);
-        move |sleeper| match sleeper.sleep(until, || Ok(false))? {
+        move |rest| match rest.rest(until, || Ok(false))? {
             true => Ok(()),
             false => Err("too late"),
         }
