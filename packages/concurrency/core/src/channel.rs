@@ -146,10 +146,15 @@ impl<T: Send> Channel<T> {
         self.shared.glance.load(Ordering::Relaxed) > 0
     }
 
-    /// Whether a sender is likely to find room, or the end.
+    /// Whether it is time for a sender to look for room, or the end.
+    ///
+    /// The receivers have work enough for now, so it lets a quarter of the
+    /// room come free. It then sends that many without stopping, where it
+    /// would otherwise wait again for each value.
     fn may_send(&self) -> bool {
         let count = self.shared.glance.load(Ordering::Relaxed);
-        count == CLOSED || self.capacity.is_none_or(|capacity| count < capacity.get())
+        let enough = |capacity: NonZeroUsize| count <= capacity.get() - capacity.get().div_ceil(4);
+        count == CLOSED || self.capacity.is_none_or(enough)
     }
 
     /// The most values it holds, or `None` if there is no limit.

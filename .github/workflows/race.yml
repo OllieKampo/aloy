@@ -1,4 +1,4 @@
-# Temporary: compares five versions of the channel on GitHub's Linux machine.
+# Temporary: looks into the speed of the channel on GitHub's Linux machine.
 # It goes before this branch's pull request opens.
 name: Race
 
@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.14t"]
-        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        copy: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
@@ -34,34 +34,41 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: |
           lscpu | grep -E "Model name|Thread|Core"
-          for build in q40 q150 q400 n150 n400; do
-            case $build in q*) commit=0476652ccf7372fa1baac0aaaec5e05e6302a659;; n*) commit=a4bb214efa1cc0615acaf7e380cd6fc9662055e8;; esac
-            git worktree add --detach ../$build $commit
-            sed -i "s/^const SPINS: u32 = 40;/const SPINS: u32 = ${build:1};/" ../$build/packages/concurrency/core/src/wait.rs
-            grep "^const SPINS" ../$build/packages/concurrency/core/src/wait.rs
-            uv venv -q ../env-$build
-            VIRTUAL_ENV=$PWD/../env-$build uv pip install -q ../$build/packages/concurrency pytest aiologic
-          done
+          uv venv -q ../env
+          VIRTUAL_ENV=$PWD/../env uv pip install -q ./packages/concurrency pytest aiologic
           cat > ../one.py <<'END'
-          import os, sys, resource, statistics as st, time
+          import sys, statistics as st, time, threading, collections
           sys.path.insert(0, "packages/concurrency/benches")
           import test_channel as b
-          which = ["aloy", "queue.Queue"]
-          t = time.perf_counter()
-          for _ in range(100_000): os.sched_yield()
-          print("YIELD", (time.perf_counter() - t) * 1e4, "ns")
-          for limit, pairs, count in [(100, 1, 20000), (100, 4, 20000), (1, 1, 5000), (None, 1, 50000), (None, 0, 5000)]:
-              res = {w: [] for w in which}; naps = 0
-              for r in range(12):
-                  for w in which:
-                      n = resource.getrusage(resource.RUSAGE_SELF).ru_nvcsw
-                      t = time.perf_counter()
-                      if pairs: b.stream(lambda: b.RIVALS[w](limit), count, pairs)
-                      else: b.answers(lambda: b.RIVALS[w](limit), count)
-                      if r: res[w].append((time.perf_counter() - t) / count * 1e6)
-                      if w == "aloy": naps += resource.getrusage(resource.RUSAGE_SELF).ru_nvcsw - n
-              m = {w: st.median(v) for w, v in res.items()}
-              print("NAPS", sys.argv[1], limit, pairs, f"{naps / 12 / count * 1000:.2f} per 1000")
-              print("RESULT", sys.argv[1], limit, pairs, "  ".join(f"{w} {min(v):.2f}/{m[w]:.2f}/{max(v):.2f}" for w, v in res.items()), f"= {m['queue.Queue'] / m['aloy']:.2f}x", flush=True)
+          END = b.END
+          def stream(make, values):
+              send, receive = make()
+              def sender():
+                  for v in values: send(v)
+                  send(END)
+              def receiver():
+                  while receive() is not END: pass
+              b.run(sender, receiver)
+          N = 20000
+          kinds = {"fresh": lambda: range(1000, 1000 + N), "none": lambda: [None] * N, "made": lambda: list(range(1000, 1000 + N))}
+          for kind, make in kinds.items():
+              for limit in (100, 1000, None):
+                  out = []
+                  for w in ("aloy", "queue.Queue"):
+                      ts = []
+                      for r in range(16):
+                          values = make(); t = time.perf_counter(); stream(lambda: b.RIVALS[w](limit), values); ts.append((time.perf_counter() - t) / N * 1e6)
+                      out.append(f"{w} {min(ts):.2f}/{st.median(ts):.2f}/{max(ts):.2f}")
+                  print("KIND", kind, limit, *out, flush=True)
+          # Where the channel stands while it runs.
+          from aloy.concurrency import Channel
+          seen = collections.Counter()
+          for r in range(16):
+              c = Channel(100); done = []
+              def watch():
+                  while not done: seen[min(len(c) // 10, 9)] += 1; time.sleep(5e-5)
+              w = threading.Thread(target=watch); w.start(); stream(lambda: (c.send, c.receive), range(1000, 1000 + N)); done.append(1); w.join()
+          print("HELD by tens", [seen[i] for i in range(10)])
           END
-          for i in 1 2; do for build in q40 q150 q400 n150 n400; do ../env-$build/bin/python ../one.py $build; done; done
+          ../env/bin/python ../one.py
+          cargo bench -q -p aloy-concurrency-core -- "capacity" --warm-up-time 1 --measurement-time 3 2>&1 | grep -E "time:|thrpt:|^stream"
