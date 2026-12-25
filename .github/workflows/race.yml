@@ -22,8 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.14+gil", "3.14t"]
-        copy: [1, 2, 3]
+        python: ["3.14t"]
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
@@ -35,7 +35,8 @@ jobs:
       - run: |
           lscpu | grep -E "Model name|Thread|Core"
           git worktree add ../before f2cc880679c8e520622cf2098315acf88d8f5cdb
-          for build in before aloy; do
+          git worktree add ../quarter 0476652ccf7372fa1baac0aaaec5e05e6302a659
+          for build in before quarter aloy; do
             uv venv -q ../env-$build
             VIRTUAL_ENV=$PWD/../env-$build uv pip install -q ../$build/packages/concurrency pytest aiologic
           done
@@ -44,7 +45,7 @@ jobs:
           sys.path.insert(0, "packages/concurrency/benches")
           import test_channel as b
           which = ["aloy", "queue.Queue"]
-          for limit, pairs, count in [(100, 1, 20000), (100, 4, 20000), (None, 1, 50000), (None, 4, 50000), (1, 1, 4000), (None, 0, 4000)]:
+          for limit, pairs, count in [(100, 1, 20000), (100, 4, 20000), (None, 1, 50000)]:
               res = {w: [] for w in which}
               for r in range(12):
                   for w in which:
@@ -55,4 +56,4 @@ jobs:
               m = {w: st.median(v) for w, v in res.items()}
               print("RESULT", sys.argv[1], limit, pairs, "  ".join(f"{w} {min(v):.2f}/{m[w]:.2f}/{max(v):.2f}" for w, v in res.items()), f"= {m['queue.Queue'] / m['aloy']:.2f}x", flush=True)
           END
-          for i in 1 2 3; do for build in before aloy; do ../env-$build/bin/python ../one.py $build; done; done
+          for i in 1 2 3; do for build in before quarter aloy; do ../env-$build/bin/python ../one.py $build; done; done
