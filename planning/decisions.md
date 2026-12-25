@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-23 · Stopping a poller does not wait for a blocking fetch that is still running: the fetch is left to end by itself and its result is ignored, while async fetches are cancelled and waited for. `ManualClock` gains `sleep` and `sleep_async`, which let a fetch in a test take the clock's time.
+  Why: a hung upstream must not hold up Ctrl-C or a deployment, and a thread cannot be killed. Without a way to take manual time, no test could reach a timeout or a skipped poll without a real wait.
+
 2026-12-23 · `aloy-concurrency` 0.1 has ten public names. `CancelToken` joins: a flag set once, by a call or by a timeout, that wakes every thread and task waiting on it and that `select` accepts. `after` goes, since a token with a timeout does its job, and `synchronized` goes, since wrapt has it. `ConcurrentMap` stays for convenience and is plain Python, and its atomic change is `update_value`, because `update` on a mapping is its bulk load. This replaces the list in the entry of 2026-12-13 on `aloy-concurrency`, and keeps channels with `select` as its centre.
   Why: a value sent to a channel reaches one receiver, so a channel cannot tell ten workers to stop. In a prototype the map ran at 1.1 to 1.5 times the speed of a dict with a lock on four threads without the GIL, short of what Rust must show, but its two compound calls are easy to get wrong by hand.
 

@@ -72,3 +72,11 @@ percentage that started, Python's scheduler / Rust's:
 - **Threads take turns to watch the clock.** The thread that sees a poll
   fall due runs it, and keeps the interpreter for the next one. A scheduler
   that passed each fetch to a pool would wait for the interpreter twice.
+- **The threads now call the fetch from Python.** In this race Rust called
+  it, which aborted a program that ended during a fetch, before Python 3.14.
+  A second race after the change kept the result on threads: Rust was sooner
+  or level in every column but one, a source beside a busy thread on Windows
+  3.14, at 16 / 21 ms. Rust's times moved by 1 ms or less on Linux, and by
+  2 ms or less on Windows. On the Mac, which was busier for both schedulers,
+  200 sources in an idle program went from 114 / 12 to 151 / 98 ms on 3.14,
+  where Rust's five rounds ran from 11 to 196 ms.

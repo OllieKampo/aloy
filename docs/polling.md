@@ -259,8 +259,10 @@ async with Poller(robot, clock=clock):
     await clock.advance_async(10.0)               # the same, on an event loop
 ```
 
-- **`advance` returns when the polls have finished.** The next line can assert on the result.
+- **`advance` returns when the polls have finished.** The next line can assert on the result. A fetch that is asleep on the clock when the time is up stays asleep until a later call.
+- **Nothing is fetched until the first `advance`.** Each source's first poll is due when the poller starts, and `advance(0)` runs it.
 - **On an event loop, `advance_async` is awaited.** The polls it runs need the loop, so the blocking `advance` called inside a running loop raises an error that points to `advance_async`, as `get` does to `get_async`.
+- **A fake fetch can take time.** `clock.sleep(5.0)` in a blocking fetch, or `await clock.sleep_async(5.0)` in an async one, lasts 5 seconds of the clock's time and none of the test's. That is how a test covers a slow fetch, a timeout or a skipped poll. Both raise an error anywhere but in a fetch, since a test moves time with `advance`.
 - **`push` sets a reading directly.** A test of a consumer needs no fake upstream.
 - **The package's own scheduling tests run on it.** That keeps them fast and repeatable.
 
@@ -287,6 +289,7 @@ async with Poller(robot, clock=clock):
 ## Starting, stopping and changing a poller
 
 - **A source with no running poller still answers.** `latest()` returns what the source holds. `get` and `refresh` return the stored reading at once, since no fetch can come, and nothing raises. Asking an empty reading for its value then raises `EmptyReadingError` with a message that says no poller is running the source, which is the usual mistake.
+- **Stopping does not wait for a blocking fetch.** Async fetches are cancelled, and the block ends once they have. A thread cannot be killed, so a blocking fetch that is still running is left to end by itself, and its result is ignored. A hung upstream therefore never holds up Ctrl-C or the end of the program. The exception is a call that an async fetch makes with `asyncio.to_thread`: the block ends without it, but Python waits for it as the program ends, so a call that may hang belongs in a `def` fetch. A connection that a blocking fetch uses may still be in use for a moment after the block.
 - **A stopped poller starts again.** `with poller:` can be entered again after it has exited, on threads or on whichever event loop is running by then. Its sources keep their readings in between, and the readings go on ageing. A test that starts an application several times needs this.
 - **Sources come and go while it runs.** `poller.add(robot)` starts polling a source or a group at once, and `poller.remove(robot)` stops it. A group's `open` and `close` run as they do when the poller starts and stops. A fleet whose devices connect and disconnect needs one poller, not one for each change.
 

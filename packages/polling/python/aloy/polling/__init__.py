@@ -9,5 +9,16 @@ True
 """
 
 from aloy.polling._core import __version__
+from aloy.polling._manual_clock import ManualClock
+from aloy.polling._poller import Poller
+from aloy.polling._reading import EmptyReadingError, Reading
+from aloy.polling._source import Source
 
-__all__ = ["__version__"]
+__all__ = [
+    "EmptyReadingError",
+    "ManualClock",
+    "Poller",
+    "Reading",
+    "Source",
+    "__version__",
+]
