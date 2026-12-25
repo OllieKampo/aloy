@@ -168,7 +168,10 @@ async def test_a_fetch_on_demand_cannot_advance_its_clock(world: World) -> None:
     fetch: Callable[[], Any] = awaited if world.is_async else blocking
     async with world.polling(source := Source(fetch, interval=10.0)):
         reading = await world.call(source, "get")
-    assert "one call at a time can do so" in str(reading.error)
+    assert str(reading.error) == (
+        "time stands still while a fetch or a predicate runs, so neither can advance "
+        "its clock. A fetch that takes time calls clock.sleep"
+    )
 
 
 def test_a_cancelled_caller_ends_no_fetch(clock: ManualClock) -> None:
@@ -607,6 +610,9 @@ async def test_a_predicate_that_is_wrong_says_why(world: World) -> None:
     source = Source(world.upstream(), interval=10.0)
     async with world.polling(source):
         await world.advance(0)
+        if not world.on_loop:
+            with pytest.raises(RuntimeError, match="neither can advance its clock"):
+                source.wait_for(lambda _: world.clock.advance(1.0), timeout=1.0)
         with pytest.raises(ZeroDivisionError):
             await world.call(source, "wait_for", broken, timeout=1.0)
         with pytest.raises(TypeError, match="returned an awaitable, <coroutine"):

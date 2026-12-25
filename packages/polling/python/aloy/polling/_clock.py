@@ -291,10 +291,15 @@ class HandClock:
         sleeper = None if here is None else here.sleeper
         in_fetch = sleeper is not None and sleeper.clock is self and not sleeper.ended
         with self._changed:
-            if self._advancing or in_fetch:
+            if in_fetch:
+                raise RuntimeError(
+                    "time stands still while a fetch or a predicate runs, so neither "
+                    "can advance its clock. A fetch that takes time calls clock.sleep"
+                )
+            if self._advancing:
                 raise RuntimeError(
                     "this clock is being advanced already, and one call at a time "
-                    "can do so. A fetch that should take time calls clock.sleep"
+                    "can do so"
                 )
             self._advancing = True
         try:

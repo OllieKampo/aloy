@@ -311,7 +311,7 @@ class Source(Generic[_T]):  # noqa: UP046
             stopped = not fetched
             while news:
                 held = news.popleft()
-                if _satisfies(predicate, held.value):
+                if _is_true(wait.run(functools.partial(predicate, held.value))):
                     return self._read(held)
             if stopped:
                 raise TimeoutError(
@@ -469,8 +469,7 @@ def _seconds(name: str, value: float, limit: float = 1e9) -> float:
     return float(value)
 
 
-def _satisfies(predicate: Callable[[Any], object], value: Any) -> bool:
-    answer = predicate(value)
+def _is_true(answer: object) -> bool:
     if inspect.isawaitable(answer):
         if inspect.iscoroutine(answer):
             answer.close()

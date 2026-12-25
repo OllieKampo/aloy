@@ -19,6 +19,6 @@ the next builds on, so each is a branch.
 
 | Phase | Done when | Branch | PR | Status |
 | --- | --- | --- | --- | --- |
-| 1. Reads that wait: `get`, `refresh`, `wait_for`, `wait_until_ready` and their async twins | Any number of callers share one fetch, none can cancel it, and stopping the poller releases them all | `claude/project-thread-hg3bxd` | | In progress |
+| 1. Reads that wait: `get`, `refresh`, `wait_for`, `wait_until_ready` and their async twins | Any number of callers share one fetch, none can cancel it, and stopping the poller releases them all | `claude/project-thread-hg3bxd` | | Done |
 | 2. Values that arrive: `push`, push-only sources, `subscribe` and `updates` | Newer never loses to older, a subscriber hears of a value that turns stale, and callbacks run in order | | | Planned |
 | 3. A poller that changes: `idle_timeout`, restarting, `add` and `remove` | A source nobody reads stops polling until it is read, a closed subscription is no longer demand, and a poller starts again and takes new sources while it runs | | | Planned |

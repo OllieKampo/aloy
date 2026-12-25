@@ -34,17 +34,21 @@ class Wait:
     but while it waits. So what it was woken for is still so as it returns.
     """
 
+    # What a predicate sees of the call that runs it, as code sees its fetch.
+    running = True
+    source = None
+
     def __init__(self, clock: Clock, timeout: float | None) -> None:
         self._clock = clock
         here = fetch_here.get()
-        self._sleeper = None if here is None else here.sleeper
+        self.sleeper = None if here is None else here.sleeper
         self._outside = False
         if isinstance(clock, HandClock) and (
-            self._sleeper is None
-            or self._sleeper.clock is not clock
-            or self._sleeper.ended
+            self.sleeper is None
+            or self.sleeper.clock is not clock
+            or self.sleeper.ended
         ):
-            self._sleeper = Sleeper(clock, None)
+            self.sleeper = Sleeper(clock, None)
             self._outside = True
             clock.enter()
         self._until = None if timeout is None else clock.now() + round(timeout * SECOND)
@@ -57,8 +61,16 @@ class Wait:
 
     def __exit__(self, *_: object) -> None:
         if self._outside:
-            assert self._sleeper is not None
-            self._sleeper.clock.end(self._sleeper)
+            assert self.sleeper is not None
+            self.sleeper.clock.end(self.sleeper)
+
+    def run(self, do: Callable[[], object]) -> object:
+        """Call a function of the caller's, which cannot advance the clock."""
+        token = fetch_here.set(fetch_here.get() or self)
+        try:
+            return do()
+        finally:
+            fetch_here.reset(token)
 
     def wake(self) -> None:
         """End the wait, or the next one if there is none. Any thread can."""
@@ -136,12 +148,12 @@ class Wait:
         self, hand: HandClock, wake: Callable[[], object], leave: Callable[[], object]
     ) -> Nap | None:
         """Wait as a fetch sleeps, so that time can move on."""
-        assert self._sleeper is not None
+        assert self.sleeper is not None
         with self._lock:
             if self._woken:
                 return None
             rank = OUTSIDE if self._outside else INSIDE
-            nap = hand.nap(self._sleeper, self._until, wake, leave, rank)
+            nap = hand.nap(self.sleeper, self._until, wake, leave, rank)
             if nap is not None:
                 self._ring = functools.partial(hand.wake, nap)
             return nap
