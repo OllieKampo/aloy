@@ -18,6 +18,11 @@ def read_joint(name: str) -> int:
     return len(name)
 
 
+async def uses_async(source: Source[int]) -> None:
+    assert_type(await source.get_async(max_age=1.0), Reading[int])
+    assert_type(await source.refresh_async(timeout=None), Reading[int])
+
+
 def uses() -> None:
     blocking = Source(read_level, interval=1.0)
     assert_type(blocking, Source[float])
@@ -30,6 +35,10 @@ def uses() -> None:
 
     assert_type(Source(partial(read_joint, "elbow"), interval=1.0), Source[int])
     assert_type(Source(lambda: "ready", interval=1.0), Source[str])
+
+    assert_type(blocking.get(max_age=1, timeout=0.5), Reading[float])
+    assert_type(blocking.refresh(), Reading[float])
+    blocking.get(1.0)  # type: ignore[call-arg]
 
     clock = ManualClock()
     with Poller(blocking, awaited, clock=clock) as poller:

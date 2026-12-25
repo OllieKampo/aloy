@@ -141,6 +141,11 @@ class Poller:
                 self._loop = LoopLane(self._clock, awaited)
             if blocking:
                 self._threads = ThreadLane(self._clock, blocking)
+            # Both, before any fetch starts, since it may ask for another.
+            for lane in (self._loop, self._threads):
+                if lane is not None:
+                    lane.serve()
+            if self._threads is not None:
                 self._threads.open()
         except BaseException:
             self._stop()

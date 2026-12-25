@@ -38,6 +38,10 @@ class aloy.polling.Source(fetch, *, interval, timeout=None, fresh_for=None, name
     def __init__(self, fetch, *, interval, timeout=None, fresh_for=None, name=None)
     def __reduce__(self)
     def __repr__(self)
+    def get(self, *, max_age=None, timeout=None)
+    def get_async(self, *, max_age=None, timeout=None)
     def latest(self)
     name: property
+    def refresh(self, *, timeout=None)
+    def refresh_async(self, *, timeout=None)
 aloy.polling.__version__: str

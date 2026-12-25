@@ -41,9 +41,9 @@ Agreed, where the design was silent:
 
 ## Commit points
 
-- [ ] `feat(polling): get and refresh a source on demand`
+- [x] `feat(polling): get and refresh a source on demand`
 - [ ] `feat(polling): wait for a value, or for every source`
 
 ## Next step
 
-Write `get` for a blocking fetch, with its test.
+Write `wait_for`, whose predicate runs where the caller waits, with its test.

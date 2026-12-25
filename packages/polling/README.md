@@ -13,6 +13,8 @@ A fresh local copy of remote state, with its age and status.
   keeps each `Source` fetched.
 - Every value must say how old it is and whether the last fetch worked: a
   `Reading` does.
+- Some callers cannot use an old value: `source.get(max_age=...)` and
+  `source.refresh()` fetch now, once for everyone who is asking.
 - You want to test such code without waiting: move a `ManualClock` by hand.
 - A service has to answer its own clients quickly from data it polls
   elsewhere.

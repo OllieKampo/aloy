@@ -6,12 +6,15 @@ import functools
 import inspect
 import math
 import threading
-from collections.abc import Callable, Coroutine
+from asyncio import _get_running_loop
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Generic, NamedTuple, TypeVar, final, overload
+from typing import Any, Generic, NamedTuple, Protocol, TypeVar, final, overload
 
-from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds
+from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds, fetch_here
 from aloy.polling._reading import Reading, empty_reading
+from aloy.polling._waits import Wait, refuse_to_block
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
 _T = TypeVar("_T")
@@ -25,6 +28,23 @@ class Held(NamedTuple):
     at: datetime | None = None
     arrived: int = 0
     error: BaseException | None = None
+
+
+# Told, by whoever holds the source's lock, of each fetch as it ends, and of
+# None as the poller stops. It returns whether it has heard enough.
+Ear = Callable[[object], bool]
+
+
+class Fetcher(Protocol):
+    """What fetches a source while its poller runs."""
+
+    def ask(self, source: Source[Any], wait: Wait, seen: Held | None) -> Ear | None:
+        """Fetch the source now, and wake the wait when that has ended.
+
+        A fetch that is running already will do for a caller that has seen
+        what the source held. With no ``seen``, the fetch must start from now.
+        Return what listens for the end, or None if no fetch can come.
+        """
 
 
 @final
@@ -77,8 +97,38 @@ class Source(Generic[_T]):  # noqa: UP046
     - ``name``: what errors and logs call the source, by default the
       function's name.
 
-    ``latest()`` returns a ``Reading`` of the stored value, with its age at
-    this moment. O(1).
+    A caller that cannot use an old value asks for a new one, and waits for
+    it. All who wait share one fetch:
+
+    >>> with Poller(battery, clock=clock):
+    ...     clock.advance(4.0)
+    ...     stored = battery.get(max_age=5.0)  # new enough, so nothing is fetched
+    ...     fetched = battery.get(max_age=1.0)
+    ...     clock.advance(3.0)
+    ...     after = battery.refresh()  # always fetches
+    >>> stored.age, fetched.age, after.age
+    (4.0, 0.0, 0.0)
+
+    Each way to read returns a ``Reading``, with its age at this moment:
+
+    - ``latest()``: the stored one, without waiting. O(1).
+    - ``get(max_age=None, timeout=None)``: the stored one if it is at most
+      ``max_age`` seconds old or, with no ``max_age``, if it is fresh. If it
+      is not, fetch now, or join the fetch that is running, and wait. O(1)
+      with no fetch, and otherwise O(log n) for a poller of n sources.
+    - ``refresh(timeout=None)``: fetch now, and wait. The fetch starts after
+      the call, so it sees what a command sent before the call has changed.
+      O(log n).
+    - ``get_async`` and ``refresh_async``: the same, awaited. Use them on a
+      running event loop, where the other two raise ``RuntimeError``.
+
+    A call that fetches returns once the fetch has ended, or ``timeout``
+    seconds after it began to wait, and the fetch then runs on for others.
+    Neither that nor a fetch that fails raises: the call returns the stored
+    reading as it stands, so check its ``status``, ``age`` and ``error``. It
+    does so at once if no fetch can come: no poller runs the source, or a
+    blocking fetch is stuck beyond its own ``timeout``. The next poll is due
+    one interval after a fetch that a call asked for.
 
     A source can be read from any thread, and one poller at a time can run
     it. It belongs to its program, so it does not pickle or copy.
@@ -132,6 +182,10 @@ class Source(Generic[_T]):  # noqa: UP046
         # Held to change what the source holds or who runs it, never to read.
         self._lock = threading.Lock()
         self._poller: object | None = None
+        # What fetches it, from when the poller starts until it is to stop.
+        self._fetcher: Fetcher | None = None
+        # A dict, for its order.
+        self._ears: dict[Ear, None] = {}
 
     @property
     def name(self) -> str:
@@ -140,7 +194,85 @@ class Source(Generic[_T]):  # noqa: UP046
 
     def latest(self) -> Reading[_T]:
         """Return the stored value as a reading, without waiting."""
-        held = self._held
+        return self._read(self._held)
+
+    def get(
+        self, *, max_age: float | None = None, timeout: float | None = None
+    ) -> Reading[_T]:
+        """Return the stored reading if it is recent enough, or fetch one."""
+        if _get_running_loop() is not None:
+            refuse_to_block("source.get")
+        self._check(self.get, max_age, timeout)
+        seen = self._held
+        reading = self._read(seen)
+        if not _is_recent(reading, max_age):
+            with self._asking(timeout, seen) as wait:
+                wait.block()
+                reading = self.latest()
+        return reading
+
+    async def get_async(
+        self, *, max_age: float | None = None, timeout: float | None = None
+    ) -> Reading[_T]:
+        """Do as ``get`` does, without blocking the event loop."""
+        self._check(self.get_async, max_age, timeout)
+        seen = self._held
+        reading = self._read(seen)
+        if not _is_recent(reading, max_age):
+            with self._asking(timeout, seen) as wait:
+                await wait.pause()
+                reading = self.latest()
+        return reading
+
+    def refresh(self, *, timeout: float | None = None) -> Reading[_T]:
+        """Fetch now, and return the reading that comes of it."""
+        if _get_running_loop() is not None:
+            refuse_to_block("source.refresh")
+        self._check(self.refresh, None, timeout)
+        with self._asking(timeout) as wait:
+            wait.block()
+            return self.latest()
+
+    async def refresh_async(self, *, timeout: float | None = None) -> Reading[_T]:
+        """Do as ``refresh`` does, without blocking the event loop."""
+        self._check(self.refresh_async, None, timeout)
+        with self._asking(timeout) as wait:
+            await wait.pause()
+            return self.latest()
+
+    def _check(
+        self, call: Callable[..., Any], max_age: float | None, timeout: float | None
+    ) -> None:
+        """Refuse a call that cannot mean what it says."""
+        if max_age is not None:
+            _check_wait("max_age", max_age, math.inf)
+        if timeout is not None:
+            _check_wait("timeout", timeout)
+        here = fetch_here.get()
+        if here is not None and here.source is self and here.running:
+            raise RuntimeError(
+                f"the fetch of source {self._name!r} called {call.__name__} on its "
+                "own source, and would wait for itself to end. Read the last value "
+                "with source.latest()"
+            )
+
+    @contextmanager
+    def _asking(
+        self, timeout: float | None, seen: Held | None = None
+    ) -> Iterator[Wait]:
+        """Ask for a fetch, and give the wait for its end."""
+        fetcher = self._fetcher
+        with Wait(self._held.clock, timeout) as wait:
+            ear = None if fetcher is None else fetcher.ask(self, wait, seen)
+            if ear is None:
+                wait.wake()
+            try:
+                yield wait
+            finally:
+                if ear is not None:
+                    self._ignore(ear)
+
+    def _read(self, held: Held) -> Reading[_T]:
         if held.at is None:
             return empty_reading(held.error, self._why_empty(held))
         age = max(0, held.clock.now() - held.arrived) / SECOND
@@ -193,6 +325,29 @@ class Source(Generic[_T]):  # noqa: UP046
         with self._lock:
             self._poller = None
 
+    def _change(self, held: Held, fetch: object) -> None:
+        """Store what came of a fetch. The caller holds the lock."""
+        self._held = held
+        self._tell(fetch)
+
+    def _part(self) -> None:
+        """Release every call that waits, because the poller is to stop."""
+        with self._lock:
+            self._fetcher = None
+            self._tell(None)
+
+    def _listen(self, ear: Ear) -> None:
+        with self._lock:
+            self._ears[ear] = None
+
+    def _ignore(self, ear: Ear) -> None:
+        with self._lock:
+            self._ears.pop(ear, None)
+
+    def _tell(self, ended: object) -> None:
+        for ear in [ear for ear in self._ears if ear(ended)]:
+            del self._ears[ear]
+
 
 def _seconds(name: str, value: float, limit: float = 1e9) -> float:
     check_seconds(name, value)
@@ -203,6 +358,19 @@ def _seconds(name: str, value: float, limit: float = 1e9) -> float:
             f"It is in seconds, as in {name}=2.0"
         )
     return float(value)
+
+
+def _check_wait(name: str, value: float, limit: float = 1e9) -> None:
+    check_seconds(name, value)
+    if not 0 <= value <= limit:
+        most = "" if limit == math.inf else f" and at most {limit:.0e}"
+        raise ValueError(f"{name} must be 0 or more seconds{most}, but was {value!r}")
+
+
+def _is_recent(reading: Reading[Any], max_age: float | None) -> bool:
+    if max_age is None:
+        return reading.status == "fresh"
+    return reading.status != "empty" and reading.age <= max_age
 
 
 def _name_of(fetch: Callable[[], Any]) -> str:

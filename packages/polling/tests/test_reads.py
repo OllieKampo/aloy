@@ -1,0 +1,634 @@
+"""The calls that wait for a value, on threads and on asyncio."""
+
+import asyncio
+import itertools
+import math
+import random
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from aloy.polling import ManualClock, Poller, Source
+
+from .worlds import (
+    HOUR,
+    LIMIT,
+    AsyncUpstream,
+    World,
+    four_ways,
+    time_of,
+    wait_until,
+)
+
+
+@pytest.fixture
+def clock() -> ManualClock:
+    return ManualClock()
+
+
+@four_ways
+async def test_get_fetches_only_what_is_too_old(world: World) -> None:
+    upstream = world.upstream()
+    source = Source(upstream, interval=10.0, fresh_for=6.0)
+    async with world.polling(source):
+        first = await world.call(source, "get")  # with no advance
+        assert (first.value, first.age, first.status) == (1, 0.0, "fresh")
+        await world.advance(4.0)
+        assert (await world.call(source, "get")).value == 1
+        assert (await world.call(source, "get", max_age=4.0)).value == 1
+        assert (await world.call(source, "get", max_age=3.9)).value == 2
+        await world.advance(6.0)
+        assert source.latest().status == "stale"
+        assert (await world.call(source, "get", max_age=6.0)).value == 2
+        assert (await world.call(source, "get", max_age=math.inf)).value == 2
+        assert (await world.call(source, "get")).value == 3
+        assert (await world.call(source, "get", max_age=0)).value == 3
+        await world.advance(0.1)
+        assert (await world.call(source, "get", max_age=0)).value == 4
+    assert upstream.calls == [0.0, 4.0, 10.0, 10.1]
+
+
+@four_ways
+async def test_a_fetch_on_demand_restarts_the_count(world: World) -> None:
+    upstream = world.upstream()
+    source = Source(upstream, interval=10.0)
+    async with world.polling(source):
+        await world.advance(14.0)
+        assert (await world.call(source, "refresh")).value == 3
+        await world.advance(9.9)
+        assert upstream.calls == [0.0, 10.0, 14.0]
+        await world.advance(10.1)
+    assert upstream.calls == [0.0, 10.0, 14.0, 24.0, 34.0]
+
+
+@four_ways
+async def test_get_shares_a_fetch_that_is_running_and_refresh_does_not(
+    world: World,
+) -> None:
+    upstream = world.upstream(takes=3.0)
+    source = Source(upstream, interval=10.0)
+    async with world.polling(source):
+        await world.advance(1.0)
+        gets = [world.begin(source, "get") for _ in range(3)]
+        refreshes = [world.begin(source, "refresh") for _ in range(3)]
+        await world.heard(source, 6)
+        await world.advance(2.0)
+        assert [(await world.result(get)).value for get in gets] == [1, 1, 1]
+        await world.heard(source, 3)
+        # The next begins as that one ends, and the count starts again there.
+        assert upstream.calls == [0.0, 3.0]
+        await world.advance(3.0)
+        readings = [await world.result(refresh) for refresh in refreshes]
+        assert [reading.value for reading in readings] == [2, 2, 2]
+        await world.advance(7.0)
+        assert upstream.calls == [0.0, 3.0, 13.0]
+
+
+@four_ways
+async def test_a_failed_fetch_ends_the_wait(world: World) -> None:
+    upstream = world.upstream()
+    source = Source(upstream, interval=10.0)
+    async with world.polling(source):
+        assert (await world.call(source, "refresh")).value == 1
+        await world.advance(5.0)
+        upstream.fails = ConnectionError("no route")
+        for name in ("refresh", "refresh"):
+            reading = await world.call(source, name)
+            assert (reading.value, reading.age) == (1, 5.0)
+            assert reading.error is upstream.fails
+        assert (await world.call(source, "get", max_age=1.0)).age == 5.0
+    assert upstream.calls == [0.0, 5.0, 5.0, 5.0]
+
+
+@four_ways
+async def test_a_caller_whose_time_is_up_ends_no_fetch(world: World) -> None:
+    upstream = world.upstream(takes=5.0)
+    source = Source(upstream, interval=10.0)
+    async with world.polling(source):
+        calls = [
+            world.begin(source, "get", timeout=2.0),
+            world.begin(source, "refresh", timeout=2.0),
+            world.begin(source, "get", timeout=5.1),
+        ]
+        await world.heard(source, 3)
+        await world.advance(1.9)
+        assert not any(call.done() for call in calls)
+        await world.advance(0.1)
+        for call in calls[:2]:
+            assert (await world.result(call)).status == "empty"
+        await world.advance(3.0)
+        reading = await world.result(calls[2])
+        assert (reading.value, reading.age) == (1, 0.0)
+    assert upstream.calls[0] == 0.0
+
+
+@four_ways
+async def test_a_timeout_of_0_asks_for_a_fetch_and_does_not_wait(world: World) -> None:
+    upstream = world.upstream()
+    source = Source(upstream, interval=10.0)
+    async with world.polling(source):
+        await world.advance(5.0)
+        assert (await world.call(source, "refresh", timeout=0)).value in (1, 2)
+        await world.advance(0)
+        assert source.latest().value == 2
+    assert upstream.calls == [0.0, 5.0]
+
+
+def test_a_task_makes_its_call_before_time_moves(clock: ManualClock) -> None:
+    async def main() -> None:
+        source = Source(AsyncUpstream(clock, takes=5.0), interval=10.0)
+        async with Poller(source, clock=clock):
+            short = asyncio.create_task(source.get_async(timeout=2.0))
+            full = asyncio.create_task(source.get_async())
+            await clock.advance_async(2.0)
+            assert short.done()
+            assert short.result().status == "empty"
+            await clock.advance_async(3.0)
+            assert full.done()
+            assert (full.result().value, full.result().age) == (1, 0.0)
+
+    asyncio.run(main())
+
+
+@four_ways
+async def test_a_fetch_on_demand_cannot_advance_its_clock(world: World) -> None:
+    def blocking() -> None:
+        world.clock.advance(1.0)
+
+    async def awaited() -> None:
+        await world.clock.advance_async(1.0)
+
+    fetch: Callable[[], Any] = awaited if world.is_async else blocking
+    async with world.polling(source := Source(fetch, interval=10.0)):
+        reading = await world.call(source, "get")
+    assert "one call at a time can do so" in str(reading.error)
+
+
+def test_a_cancelled_caller_ends_no_fetch(clock: ManualClock) -> None:
+    async def main() -> None:
+        source = Source(AsyncUpstream(clock, takes=5.0), interval=10.0)
+        async with Poller(source, clock=clock):
+            calls = [asyncio.create_task(source.get_async()) for _ in range(2)]
+            await asyncio.sleep(0)
+            await clock.advance_async(1.0)
+            calls[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await calls[0]
+            assert len(source._ears) == 1
+            await clock.advance_async(4.0)
+            assert (await calls[1]).value == 1
+
+    asyncio.run(main())
+
+
+@four_ways
+async def test_a_thousand_callers_share_one_fetch(world: World) -> None:
+    upstream = world.upstream(takes=1.0)
+    source = Source(upstream, interval=HOUR)
+    async with world.polling(source):
+        calls = [world.begin(source, "get") for _ in range(1000)]
+        await world.heard(source, 1000)
+        await world.advance(1.0)
+        assert {(await world.result(call)).value for call in calls} == {1}
+        first = world.begin(source, "refresh")
+        await world.until(lambda: len(upstream.calls) == 2)
+        calls = [world.begin(source, "refresh") for _ in range(1000)]
+        await world.heard(source, 1001)
+        await world.advance(2.0)
+        assert (await world.result(first)).value == 2
+        assert {(await world.result(call)).value for call in calls} == {3}
+    assert upstream.calls == [0.0, 1.0, 2.0]
+
+
+@four_ways
+async def test_stopping_the_poller_releases_every_caller(world: World) -> None:
+    sources = [Source(world.upstream(takes=5.0), interval=10.0) for _ in range(2)]
+    async with world.polling(*sources):
+        await world.advance(6.0)
+        calls = [
+            world.begin(source, name)
+            for source in sources
+            for name in ("refresh", "refresh")
+        ]
+        for source in sources:
+            await world.heard(source, 2)
+        await world.advance(1.0)
+    for call in calls:
+        reading = await world.result(call)
+        assert (reading.value, reading.age) == (1, 2.0)
+    assert not any(source._ears for source in sources)
+
+
+@four_ways
+async def test_a_source_with_no_poller_answers_at_once(world: World) -> None:
+    upstream = world.upstream()
+    source = Source(upstream, interval=10.0)
+    for name in ("get", "refresh"):
+        assert (await world.call(source, name)).status == "empty"
+    async with world.polling(source):
+        await world.advance(0)
+    await world.advance(50.0)
+    for name in ("get", "refresh"):
+        reading = await world.call(source, name)
+        assert (reading.value, reading.age) == (1, 50.0)
+    assert upstream.calls == [0.0]
+
+
+@pytest.mark.parametrize("program", ["threads", "asyncio"])
+def test_no_caller_waits_for_a_blocking_fetch_that_hangs(program: str) -> None:
+    world = World(program, "def")
+
+    async def main() -> None:
+        upstream = world.upstream(takes=23.0)
+        source = Source(upstream, interval=10.0, timeout=4.0)
+        async with world.polling(source):
+            calls = [world.begin(source, name) for name in ("get", "refresh")]
+            await world.heard(source, 2)
+            late = world.begin(source, "refresh")
+            await world.heard(source, 3)
+            await world.advance(4.0)
+            for call in [*calls, late]:
+                reading = await world.result(call)
+                assert isinstance(reading.error, TimeoutError)
+            for name in ("get", "refresh"):
+                assert (await world.call(source, name)).error is reading.error
+            assert upstream.calls == [0.0]
+            # Once it has ended, a caller can ask for the next.
+            await world.advance(20.0)
+            upstream.takes = 0.0
+            assert (await world.call(source, "refresh")).value == 2
+        assert upstream.calls == [0.0, 24.0]
+
+    world.run(main())
+
+
+@pytest.mark.parametrize("program", ["threads", "asyncio"])
+def test_refresh_waits_for_the_fetch_after_one_that_is_cancelled(program: str) -> None:
+    world = World(program, "async def")
+
+    async def main() -> None:
+        upstream = world.upstream(takes=5.0)
+        source = Source(upstream, interval=10.0, timeout=4.0)
+        async with world.polling(source):
+            await world.advance(1.0)
+            get, refresh = (world.begin(source, name) for name in ("get", "refresh"))
+            await world.heard(source, 2)
+            upstream.takes = 1.0
+            await world.advance(3.0)
+            assert isinstance((await world.result(get)).error, TimeoutError)
+            await world.advance(1.0)
+            assert (await world.result(refresh)).value == 2
+        assert upstream.calls == [0.0, 4.0]
+
+    world.run(main())
+
+
+@four_ways
+async def test_a_fetch_waits_for_another_source(world: World) -> None:
+    battery = Source(world.upstream(takes=2.0), interval=10.0)
+
+    def blocking() -> tuple[int, float]:
+        reading = battery.get(max_age=1.0)
+        return reading.value, time_of(world.clock)
+
+    async def awaited() -> tuple[int, float]:
+        reading = await battery.get_async(max_age=1.0)
+        return reading.value, time_of(world.clock)
+
+    fetch: Callable[[], Any] = awaited if world.is_async else blocking
+    robot = Source(fetch, interval=4.0)
+    async with world.polling(robot, battery):
+        await world.advance(1.9)
+        assert robot.latest().status == "empty"
+        await world.advance(0.1)
+        assert robot.latest().value == (1, 2.0)
+        await world.advance(4.0)  # its fetch at 4 s asked for one, which took 2
+        assert robot.latest().value == (2, 6.0)
+
+
+@four_ways
+async def test_a_fetch_that_waits_for_its_own_source_is_told(world: World) -> None:
+    source: Source[Any]
+
+    def blocking() -> Any:
+        return source.get()
+
+    async def awaited() -> Any:
+        return await source.refresh_async()
+
+    source = Source(awaited if world.is_async else blocking, interval=10.0, name="arm")
+    async with world.polling(source):
+        reading = await world.call(source, "get")
+    call = "refresh_async" if world.is_async else "get"
+    assert isinstance(reading.error, RuntimeError)
+    assert str(reading.error) == (
+        f"the fetch of source 'arm' called {call} on its own source, and would wait "
+        "for itself to end. Read the last value with source.latest()"
+    )
+
+
+def test_a_task_that_a_fetch_left_behind_may_wait_for_its_source(
+    clock: ManualClock,
+) -> None:
+    async def main() -> None:
+        left: list[asyncio.Task[Any]] = []
+
+        async def later() -> Any:
+            await clock.sleep_async(1.0)
+            return await source.refresh_async()
+
+        async def fetch() -> int:
+            if not left:
+                left.append(asyncio.create_task(later()))
+                return 1
+            return 2
+
+        source = Source(fetch, interval=10.0)
+        async with Poller(source, clock=clock):
+            await clock.advance_async(1.0)
+            assert (await asyncio.wait_for(left[0], LIMIT)).value == 2
+
+    asyncio.run(main())
+
+
+def test_a_blocking_call_on_an_event_loop_says_what_to_await() -> None:
+    source = Source(lambda: 1, interval=10.0)
+
+    async def main() -> None:
+        for name in ("get", "refresh"):
+            with pytest.raises(RuntimeError) as caught:
+                getattr(source, name)()
+            assert str(caught.value) == (
+                f"source.{name} would block the event loop that is running here. "
+                f"Use `await source.{name}_async(...)`"
+            )
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("names", "settings", "kind", "message"),
+    [
+        (
+            ("get", "refresh"),
+            {"timeout": -1.0},
+            ValueError,
+            "timeout must be 0 or more seconds and at most 1e+09, but was -1.0",
+        ),
+        (
+            ("get", "refresh"),
+            {"timeout": math.inf},
+            ValueError,
+            "timeout must be 0 or more seconds and at most 1e+09, but was inf",
+        ),
+        (
+            ("get",),
+            {"max_age": math.nan},
+            ValueError,
+            "max_age must be 0 or more seconds, but was nan",
+        ),
+        (
+            ("get",),
+            {"max_age": timedelta(seconds=1)},
+            TypeError,
+            "max_age must be a number of seconds, such as 10.0, but was "
+            "datetime.timedelta(seconds=1). Pass its total_seconds()",
+        ),
+    ],
+)
+def test_a_wait_that_means_nothing_is_refused(
+    names: tuple[str, ...], settings: dict[str, Any], kind: type, message: str
+) -> None:
+    source = Source(lambda: 1, interval=10.0)
+    for name in names:
+        with pytest.raises(kind) as caught:
+            getattr(source, name)(**settings)
+        assert str(caught.value) == message
+        with pytest.raises(kind) as caught:
+            asyncio.run(getattr(source, f"{name}_async")(**settings))
+        assert str(caught.value) == message
+
+
+def modelled(
+    steps: list[tuple[str, int]], interval: int, takes: int
+) -> tuple[list[int], list[tuple[int, int] | None]]:
+    """Work out one source's fetches, and what it holds after each step."""
+    calls: list[int] = []
+    held: tuple[int, int] | None = None
+    now, due, ends, wanted = 0, 0, -1, False
+    seen: list[tuple[int, int] | None] = []
+    for step, amount in [("advance", 0), *steps]:
+        end = now + (amount if step == "advance" else 0)
+        needed = held is None or now - held[1] > amount
+        wanted = wanted or step == "refresh" or (step == "get" and needed and ends < 0)
+        while True:
+            if ends < 0 and (wanted or due <= end):
+                now = now if wanted else due
+                calls.append(now)
+                due, ends, wanted = now, now + takes, False
+            elif 0 <= ends <= end:
+                now, held = ends, (len(calls), ends)
+                due += interval * max(1, -((due - ends) // interval))
+                ends = -1
+            else:
+                break
+        now = end
+        seen.append(held)
+    return calls, seen
+
+
+@given(
+    steps=st.lists(
+        st.one_of(
+            st.tuples(st.just("advance"), st.integers(0, 25)),
+            st.tuples(st.just("get"), st.integers(0, 12)),
+            st.tuples(st.just("refresh"), st.just(0)),
+        ),
+        max_size=12,
+    ),
+    interval=st.integers(1, 9),
+    takes=st.integers(0, 12),
+    program=st.sampled_from(["threads", "asyncio"]),
+    fetches=st.sampled_from(["def", "async def"]),
+)
+@settings(deadline=None, max_examples=150)
+def test_reads_match_a_model(
+    steps: list[tuple[str, int]], interval: int, takes: int, program: str, fetches: str
+) -> None:
+    world = World(program, fetches)
+    upstream = world.upstream(takes=float(takes))
+    source = Source(upstream, interval=float(interval), timeout=1000.0)
+    calls, seen = modelled(steps, interval, takes)
+
+    async def main() -> None:
+        async with world.polling(source):
+            for (step, amount), held in zip(
+                [("advance", 0), *steps], seen, strict=True
+            ):
+                if step == "advance":
+                    await world.advance(float(amount))
+                elif step == "get":
+                    await world.call(source, "get", max_age=amount, timeout=0)
+                else:
+                    await world.call(source, "refresh", timeout=0)
+                await world.advance(0)
+                reading = source.latest()
+                if held is None:
+                    assert reading.status == "empty"
+                else:
+                    arrived = time_of(world.clock) - reading.age
+                    assert (reading.value, arrived) == held
+
+    world.run(main())
+    assert upstream.calls == calls
+
+
+@four_ways
+async def test_a_wait_ends_on_time_in_real_time(world: World) -> None:
+    free = threading.Event()
+
+    def blocking() -> int:
+        free.wait(LIMIT)
+        return 1
+
+    async def awaited() -> int:
+        while not free.is_set():
+            await asyncio.sleep(0.001)
+        return 1
+
+    source = Source(awaited if world.is_async else blocking, interval=HOUR)
+    poller = Poller(source)
+    if world.on_loop:
+        await poller.__aenter__()
+    else:
+        poller.__enter__()
+    try:
+        began = time.monotonic()
+        for name in ("get", "refresh"):
+            assert (await world.call(source, name, timeout=0.05)).status == "empty"
+        assert 0.09 < time.monotonic() - began < LIMIT
+        get, refresh = (world.begin(source, name) for name in ("get", "refresh"))
+        await world.heard(source, 2)
+        free.set()
+        assert (await world.result(get)).value == 1
+        assert (await world.result(refresh)).value == 1
+    finally:
+        if world.on_loop:
+            await poller.__aexit__(None, None, None)
+        else:
+            poller.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("fetches", ["def", "async def"])
+def test_a_refresh_from_any_thread_starts_after_the_call(fetches: str) -> None:
+    running = itertools.count()
+
+    def blocking() -> float:
+        began = time.perf_counter()
+        assert next(running) % 2 == 0  # no other beside it
+        time.sleep(random.random() / 2000)
+        next(running)
+        return began
+
+    async def awaited() -> float:
+        began = time.perf_counter()
+        await asyncio.sleep(random.random() / 2000)
+        return began
+
+    fetch: Callable[[], Any] = blocking if fetches == "def" else awaited
+    source = Source(fetch, interval=0.002, timeout=LIMIT)
+    end = time.monotonic() + 0.5
+
+    def read() -> int:
+        count = 0
+        while time.monotonic() < end:
+            began = time.perf_counter()
+            if random.random() < 0.5:
+                assert source.refresh().value >= began
+            else:
+                reading = source.get(max_age=0.0005)
+                assert reading.value >= began - 0.01 - reading.age or reading.age > 0
+            count += 1
+        return count
+
+    async def read_async() -> int:
+        count = 0
+        while time.monotonic() < end:
+            began = time.perf_counter()
+            if random.random() < 0.3:
+                await source.refresh_async(timeout=random.random() / 1000)
+            else:
+                assert (await source.refresh_async()).value >= began
+            count += 1
+        return count
+
+    async def many() -> list[int]:
+        return await asyncio.gather(*[read_async() for _ in range(20)])
+
+    with Poller(source), ThreadPoolExecutor(7) as pool:
+        counts = [pool.submit(read) for _ in range(6)]
+        loops = pool.submit(asyncio.run, many())
+        assert min(count.result(LIMIT) for count in counts) > 0
+        assert min(loops.result(LIMIT)) > 0
+    assert source._ears == {}
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_caller_whose_event_loop_has_closed_harms_no_fetch(by_hand: bool) -> None:
+    clock = ManualClock() if by_hand else None
+    free = threading.Event()
+    source = Source(lambda: free.wait(LIMIT), interval=HOUR)
+    with Poller(source, clock=clock):
+        loop = asyncio.new_event_loop()
+        task = loop.create_task(source.get_async())
+        while not source._ears:
+            loop.run_until_complete(asyncio.sleep(0))
+        loop.close()
+        with ThreadPoolExecutor(1) as pool:
+            get = pool.submit(source.get)
+            wait_until(lambda: len(source._ears) == 2)
+            free.set()
+            reading = get.result(LIMIT)
+        assert (reading.value, reading.error) == (True, None)
+        assert not task.done()
+        task._log_destroy_pending = False  # type: ignore[attr-defined]
+
+
+def test_an_event_loop_of_one_call_does_not_hold_up_the_clock(
+    clock: ManualClock,
+) -> None:
+    async def pose() -> int:
+        await clock.sleep_async(1.0)
+        return 1
+
+    # Each fetch, and the test, has a loop that closes as soon as it can.
+    slept = Source(lambda: asyncio.run(pose()), interval=10.0)
+    waited = Source(lambda: asyncio.run(slept.refresh_async()).value, interval=10.0)
+    with Poller(slept, waited, clock=clock):
+        for count in range(1, 4):
+            reading = asyncio.run(waited.refresh_async(timeout=0))
+            clock.advance(4.0)
+            assert (waited.latest().value, waited.latest().age) == (1, 3.0)
+            assert reading.status == ("empty" if count == 1 else "fresh")
+
+
+def test_a_source_asked_for_while_its_poller_starts_is_fetched() -> None:
+    pose = Source(AsyncUpstream(ManualClock()), interval=HOUR)
+    begun = threading.Event()
+
+    def fetch() -> Any:
+        begun.set()
+        return pose.get().error
+
+    # Its fetch, on a thread, starts before the event loop of the other does.
+    robot = Source(fetch, interval=HOUR)
+    with Poller(robot, pose):
+        assert isinstance(robot.get().value, RuntimeError)
+    assert begun.is_set()
