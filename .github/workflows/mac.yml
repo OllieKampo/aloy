@@ -1,0 +1,48 @@
+# Temporary: looks into one slow figure on GitHub's Intel Macs. It goes
+# before this branch's pull request opens.
+name: Mac
+
+on:
+  push:
+    branches: [claude/project-thread-h94rea]
+    paths: [.github/workflows/mac.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Mac (${{ matrix.os }}, ${{ matrix.copy }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel]
+        copy: [1, 2, 3, 4]
+    env:
+      UV_PYTHON: 3.14t
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          uv venv -q ../env
+          VIRTUAL_ENV=$PWD/../env uv pip install -q ./packages/concurrency pytest
+          cat > ../turns.py <<'END'
+          import sys, time, statistics as st
+          sys.path.insert(0, "packages/concurrency/benches")
+          import test_channel as b
+          for limit, pairs, count in [(None, 4, 50_000), (100, 4, 20_000), (None, 1, 50_000)]:
+              names = [n for n in ("aloy", "queue.Queue", "queue.SimpleQueue") if limit is None or n != "queue.SimpleQueue"]
+              took = {n: [] for n in names}
+              for r in range(40):
+                  for n in names:
+                      t = time.perf_counter(); b.stream(lambda: b.RIVALS[n](limit), range(count // pairs), pairs)
+                      took[n].append((time.perf_counter() - t) / count * 1e6)
+              for n in names:
+                  x = sorted(took[n]); print("TURNS", limit, pairs, n, " ".join(f"{x[int(q * 39)]:.2f}" for q in (0, .1, .25, .5, .75, .9, 1)), flush=True)
+              print("ORDER", " ".join(f"{x:.1f}" for x in took["aloy"]))
+          END
+          ../env/bin/python ../turns.py
