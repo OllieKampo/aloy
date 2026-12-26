@@ -9,33 +9,38 @@ above 1 means aloy is faster.
 
 The gate is `queue.Queue`: twice its speed with no limit on what is waiting
 and with a limit of 100, and no slower at a limit of 1 or when two threads
-answer each other. It is met on every system, with the GIL and without it,
-except for one stream without the GIL on two of three AMD processors.
+answer each other. It is met on Linux, Windows and ARM Macs, with the GIL and
+without it, except for one stream without the GIL on two of three AMD
+processors.
 
 aloy's time in µs for a value, or for a value and its answer, then
 `queue.Queue`'s time as a multiple of it.
-Medians of nine rounds on GitHub's runners (x86_64), 26 December 2026:
+Medians of nine rounds on GitHub's runners, 26 December 2026:
 
-| Race | Linux 3.14 | Linux 3.14t | Windows 3.14 | Windows 3.14t | macOS 3.14 | macOS 3.14t |
+| Race | Linux 3.14 | Linux 3.14t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14 | ARM Mac 3.14t |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| No limit, 1 thread to 1 | 0.10 / 6.2 | 0.23 / 7.5 | 0.19 / 7.5 | 0.31 / 11.4 | 0.60 / 7.1 | 1.14 / 5.6 |
-| No limit, 4 to 4 | 0.10 / 6.1 | 0.36 / 9.4 | 0.21 / 7.1 | 0.54 / 14.5 | 0.60 / 6.5 | 1.08 / 6.4 |
-| Limit of 100, 1 to 1 | 0.17 / 6.3 | 0.51 / 3.8 | 0.50 / 4.2 | 0.53 / 9.2 | 1.70 / 2.9 | 1.25 / 6.9 |
-| The same, kept values | 0.16 / 6.3 | 0.22 / 7.6 | 0.47 / 4.4 | 0.27 / 15.6 | 1.89 / 3.1 | 1.04 / 4.7 |
-| Limit of 100, 4 to 4 | 0.52 / 3.2 | 0.56 / 7.0 | 0.96 / 3.9 | 1.15 / 10.7 | 2.75 / 3.1 | 1.48 / 18.4 |
-| Limit of 1, 1 to 1 | 0.70 / 12.5 | 1.45 / 9.1 | 1.30 / 26.9 | 1.38 / 14.4 | 64.72 / 1.3 | 1.57 / 21.3 |
-| Answers | 1.10 / 8.9 | 1.30 / 10.7 | 1.30 / 28.8 | 1.68 / 24.6 | 57.67 / 1.5 | 1.95 / 17.6 |
+| No limit, 1 thread to 1 | 0.13 / 6.2 | 0.42 / 3.4 | 0.20 / 7.3 | 0.29 / 13.4 | 0.13 / 7.2 | 0.27 / 5.6 |
+| No limit, 4 to 4 | 0.14 / 5.9 | 0.33 / 6.5 | 0.22 / 6.8 | 0.30 / 43.0 | 0.17 / 5.8 | 0.45 / 5.7 |
+| Limit of 100, 1 to 1 | 0.51 / 2.7 | 0.55 / 3.1 | 0.54 / 4.1 | 0.38 / 11.4 | 0.41 / 3.2 | 0.71 / 5.5 |
+| The same, kept values | 0.39 / 3.3 | 0.36 / 3.6 | 0.51 / 4.3 | 0.20 / 20.6 | 0.31 / 5.2 | 0.18 / 8.7 |
+| Limit of 100, 4 to 4 | 0.73 / 3.3 | 0.43 / 5.5 | 1.19 / 3.4 | 0.52 / 30.4 | 0.53 / 3.9 | 0.72 / 7.9 |
+| Limit of 1, 1 to 1 | 1.50 / 17.3 | 0.97 / 11.2 | 1.32 / 25.6 | 0.82 / 15.2 | 4.17 / 3.4 | 0.80 / 45.8 |
+| Answers | 1.62 / 16.2 | 1.30 / 9.1 | 1.43 / 26.5 | 1.12 / 11.6 | 3.12 / 5.5 | 1.68 / 19.9 |
 
 - **`queue.SimpleQueue` is faster one way.** It is written in C, and has no
-  limit and no `close`. It took 0.6 to 0.9 times aloy's time in streams with
-  no limit. When two threads answered each other it took 1.9 to 34 times as
-  long, but 0.9 times on the Mac with the GIL.
-- **aiologic is slower in every race.** It took 2.7 to 6.2 times as long with
-  no limit, and at least 19 times as long with a limit of 100. Its queues
+  limit and no `close`. In streams with no limit it took 0.4 to 0.8 times
+  aloy's time, and 1.3 times in one of the twelve. When two threads answered
+  each other it took 3.8 to 25 times as long.
+- **aiologic is slower in every race.** It took 2.8 to 6.2 times as long with
+  no limit, and at least 21 times as long with a limit of 100. Its queues
   serve asyncio tasks too.
-- **An ARM Mac with the GIL met the gate as well.** With no limit
-  `queue.Queue` took 9.4 times as long there, one thread to one, and 2.2
-  times as long when two threads answered each other.
+- **GitHub's Intel Macs are too busy to judge by.** In one race of four
+  threads to four with no limit, on 3.14t, `queue.Queue` took 0.6 times
+  aloy's time. The libraries then took turns, 40 rounds each on three such
+  Macs. `SimpleQueue` slowed down about as often as aloy, by up to 90 times.
+  `queue.Queue` took 1.9 to 4.8 times as long as aloy at the
+  median, and 5.6 to 5.9 times at the lower quartile. Every other race there
+  met the gate.
 - **Without the GIL, new values can cost more than the queue does.** A thread
   that drops the last reference to an object which another thread made pays
   for it, whatever carried it. In the streams above, every value is an `int`
