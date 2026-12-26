@@ -22,8 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: [3.14t, 3.15t]
-        copy: [1, 2, 3, 4, 5]
+        python: [3.14t]
+        copy: [1, 2, 3, 4, 5, 6]
     env:
       CARGO_PROFILE_RELEASE_DEBUG: 1
       CARGO_PROFILE_RELEASE_STRIP: "false"
@@ -45,12 +45,6 @@ jobs:
             VIRTUAL_ENV=$PWD/../$build uv pip install -q ./packages/concurrency pytest
             ls ../$build/lib/*/site-packages/aloy/concurrency/*.so
           done
-          for i in 1 2 3; do
-            LABEL=plain ../plain/bin/python .github/trial/trial.py aloy
-            LABEL=own-wheel ../patched/bin/python .github/trial/trial.py aloy
-            LABEL=shared SHARED=1 ../patched/bin/python .github/trial/trial.py aloy
-          done
-          LABEL=queue ../plain/bin/python .github/trial/trial.py queue.Queue
       - run: |
           sudo apt-get install -y -q linux-tools-$(uname -r) > /dev/null 2>&1 || sudo apt-get install -y -q linux-tools-azure > /dev/null 2>&1
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
@@ -62,10 +56,6 @@ jobs:
           END
           for s in 0 1; do
             echo "PROFILE SHARED=$s"
-            SHARED=$s perf record -q -F 4000 -e cpu-clock -g -o ../perf.data ../patched/bin/python ../one.py 2>&1 | tail -3
-            perf report -i ../perf.data --no-children -g none --percent-limit 1 --stdio 2>/dev/null | grep -v "^#" | grep -v "^$" | cut -c1-130 | head -40
+            SHARED=$s perf record -q -F 2000 -e cpu-clock --call-graph dwarf,16384 -o ../perf.data timeout -s INT 5 ../patched/bin/python ../one.py > /dev/null 2>&1
+            perf script -i ../perf.data -F comm,ip,sym,dso 2>/dev/null | python3 .github/trial/fold.py
           done
-          SHARED=0 perf record -q -F 4000 -e cpu-clock --call-graph dwarf,4096 -o ../perf.data timeout 6 ../patched/bin/python ../one.py 2>&1 | tail -3
-          echo "WHO YIELDS"
-          perf report -i ../perf.data --no-children -S __sched_yield,sched_yield -g caller,0.5,callee --stdio 2>/dev/null | grep -v "^#" | grep -v "^$" | cut -c1-130 | head -50
-          perf script -i ../perf.data -F ip,sym 2>/dev/null | awk 'BEGIN{RS="";n=0} {t++} /sched_yield/ {y++; if (/PyMutex|brc/) m++; else if (/aloy|rest/) a++} END {print "YIELDS of", t, "samples:", y, "in a Python mutex", m, "in the channel", a}'
