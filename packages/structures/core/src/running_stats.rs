@@ -18,7 +18,7 @@
 //! A count window keeps its last n values in a ring, slides its mean and
 //! squared deviations as values come and go, and keeps its extremes in
 //! monotonic queues. Its shape, trend and quantiles are computed from the
-//! ring when read, and kept until the next push.
+//! ring when read, and kept until those change.
 //!
 //! A time window keeps the values of its last s seconds, however many,
 //! each with its time, in the same way. The times are the caller's: this
@@ -361,7 +361,7 @@ impl Candidates {
 const DRIFT_LIMIT: f64 = 1e-9;
 
 /// The window's own statistics that are computed from its values when
-/// read, kept until the next push.
+/// read, kept until those change.
 #[derive(Clone, Debug, Default)]
 struct Cache {
     /// The window's moments from two fresh passes.
@@ -512,8 +512,10 @@ impl Window {
             (self.shift, self.offset, self.m2) = (0.0, 0.0, 0.0);
             return;
         }
+        // The offset stays apart from the shift: added to one far from zero
+        // it would round away, and every later push would start from there.
         let moments = Moments::of_batch(&self.ring);
-        (self.shift, self.offset, self.m2) = (moments.mean(), 0.0, moments.m2);
+        (self.shift, self.offset, self.m2) = (moments.shift, moments.offset, moments.m2);
     }
 
     #[inline]
@@ -766,17 +768,32 @@ impl Timed {
         self.candidates.renumber(first, self.values.iter().copied());
     }
 
+    /// Gives back most of the memory of a burst that has left. Called at
+    /// each refresh, which already costs time in proportion to what is held.
+    fn give_back(&mut self) {
+        let held = self.values.len().max(REFRESH_FLOOR);
+        if self.values.capacity() > 4 * held {
+            self.times.shrink_to(2 * held);
+            self.values.shrink_to(2 * held);
+            self.candidates.mins.shrink_to(2 * held);
+            self.candidates.maxs.shrink_to(2 * held);
+            // It is out of date after any change, whatever it holds.
+            self.cache.sorted = Vec::new();
+        }
+    }
+
     /// Recomputes the mean and squared deviations from the values.
     fn refresh(&mut self) {
         self.cache.clear();
         self.until_refresh = self.values.len().max(REFRESH_FLOOR);
         self.drift = 0.0;
+        self.give_back();
         if self.values.is_empty() {
             (self.shift, self.offset, self.m2) = (0.0, 0.0, 0.0);
             return;
         }
         let moments = Moments::of_batch(self.values.make_contiguous());
-        (self.shift, self.offset, self.m2) = (moments.mean(), 0.0, moments.m2);
+        (self.shift, self.offset, self.m2) = (moments.shift, moments.offset, moments.m2);
     }
 
     #[inline]
@@ -2501,6 +2518,13 @@ mod tests {
         assert!((stats.variance() - exact.variance()).abs() < 1e-12);
     }
 
+    /// Whole numbers below 10,007 in no order, which do not repeat in the
+    /// first 5,000: a window that takes back each value it lets go would
+    /// hide the rounding between them.
+    fn scattered(i: u32) -> f64 {
+        f64::from(i * i % 10_007)
+    }
+
     #[test]
     fn values_far_from_zero_keep_their_spread() {
         // Timestamps in seconds with millisecond jitter. A mean that moves
@@ -2509,9 +2533,7 @@ mod tests {
         // near them. Subtracting the base is exact, so a summary of the
         // differences is the reference.
         let base = 1.7e9;
-        let values: Vec<f64> = (0..1999)
-            .map(|i| base + f64::from(i * 7919 % 1000) * 1e-6)
-            .collect();
+        let values: Vec<f64> = (0..1999).map(|i| base + scattered(i) * 1e-7).collect();
         let differences: Vec<f64> = values.iter().map(|value| value - base).collect();
         let agree = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
         for mode in [
@@ -2852,6 +2874,35 @@ mod tests {
     }
 
     #[test]
+    fn a_time_window_gives_back_the_memory_of_a_burst() {
+        let room = |stats: &RunningStats| match &stats.kind {
+            Kind::Duration(timed) => {
+                timed.times.capacity()
+                    + timed.values.capacity()
+                    + timed.candidates.mins.capacity()
+                    + timed.candidates.maxs.capacity()
+                    + timed.cache.sorted.capacity()
+            }
+            _ => unreachable!("a time window"),
+        };
+        let mut stats = RunningStats::new(Mode::Duration(1.0));
+        for i in 0..10_000 {
+            stats.push_at(f64::from(i), 0.0).unwrap();
+        }
+        stats.quantile(0.5).unwrap();
+        assert!(room(&stats) >= 40_000);
+        // At the push that lets the burst go, and at a read that does.
+        let mut read = stats.clone();
+        for i in 0..20 {
+            stats.push_at(2.0, 1.0 + f64::from(i)).unwrap();
+        }
+        assert!(room(&stats) < 1_000, "{}", room(&stats));
+        read.expire(1.0);
+        assert_eq!(read.count(), 0);
+        assert!(room(&read) < 1_000, "{}", room(&read));
+    }
+
+    #[test]
     fn a_time_window_recovers_once_values_too_large_to_square_leave() {
         let mut stats = timed(100.0, &[(0.0, 1e160), (1.0, -1e160)]);
         assert_eq!(stats.variance(), f64::INFINITY);
@@ -2867,13 +2918,44 @@ mod tests {
     }
 
     #[test]
+    fn a_window_keeps_the_spread_of_values_far_from_zero_at_every_push() {
+        // Short windows refresh often, and what a refresh rounds off the
+        // mean stays in the variance until the next.
+        let base = 1.7e9;
+        for held in [2_u8, 3, 10, 200] {
+            let held_len = usize::from(held);
+            let mut counted = RunningStats::new(Mode::Window(NonZeroUsize::new(held_len).unwrap()));
+            let mut timed = RunningStats::new(Mode::Duration(f64::from(held)));
+            let mut differences = Vec::new();
+            for i in 0..2000 {
+                let value = base + scattered(i) * 1e-7;
+                counted.push(value).unwrap();
+                timed.push_at(value, f64::from(i)).unwrap();
+                differences.push(value - base);
+                let exact = whole(&differences[differences.len().saturating_sub(held_len)..]);
+                if exact.count() < 2 {
+                    continue;
+                }
+                for stats in [&counted, &timed] {
+                    let error = (stats.variance() - exact.variance()).abs();
+                    assert!(
+                        error <= 1e-9 * exact.variance(),
+                        "{:?} at push {i}: {} against {}",
+                        stats.mode(),
+                        stats.variance(),
+                        exact.variance()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_time_window_keeps_the_spread_of_values_far_from_zero() {
         // As for the other modes: timestamps as values, a second apart,
         // a thousand to a window.
         let base = 1.7e9;
-        let values: Vec<f64> = (0..1999)
-            .map(|i| base + f64::from(i * 7919 % 1000) * 1e-6)
-            .collect();
+        let values: Vec<f64> = (0..1999).map(|i| base + scattered(i) * 1e-7).collect();
         let size = NonZeroUsize::new(1000).unwrap();
         let mut reference = RunningStats::new(Mode::Window(size));
         let mut stats = RunningStats::new(Mode::Duration(1000.0));
