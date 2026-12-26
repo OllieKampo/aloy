@@ -68,16 +68,21 @@ index d0b22e8..d0e535d 100644
      leave: impl FnOnce(&mut Place),
  ) -> Result<R, WaitError<E>> {
 diff --git a/packages/concurrency/core/src/wait.rs b/packages/concurrency/core/src/wait.rs
-index cced221..f73097f 100644
+index cced221..d048af5 100644
 --- a/packages/concurrency/core/src/wait.rs
 +++ b/packages/concurrency/core/src/wait.rs
-@@ -165,10 +165,20 @@ impl Sleeper {
+@@ -165,10 +165,25 @@ impl Sleeper {
      }
  }
  
 +/// Trial.
 +pub fn setting(name: &str) -> u32 {
 +    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0)
++}
++/// Trial.
++pub fn hint() -> u32 {
++    static G: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *G.get_or_init(|| setting("HINT"))
 +}
 +/// Trial.
 +pub fn gather() -> u32 {
@@ -93,11 +98,19 @@ index cced221..f73097f 100644
      /// It stands in line, and sleeps until it is woken.
      Sleep(&'a Sleeper),
  }
-@@ -188,9 +198,13 @@ impl Rest<'_> {
+@@ -188,9 +203,21 @@ impl Rest<'_> {
      ) -> Result<bool, E> {
          match self {
              Self::Spin(ready) => {
 +                let mut left = gather();
++                for round in 0..hint() {
++                    if ready() > 0 {
++                        return Ok(true);
++                    }
++                    for _ in 0..1 << round {
++                        std::hint::spin_loop();
++                    }
++                }
                  for _ in 0..SPINS {
 -                    if ready() {
 -                        break;

@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         python: [3.14t]
-        copy: [1, 2, 3, 4, 5, 6]
+        copy: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       CARGO_PROFILE_RELEASE_DEBUG: 1
       CARGO_PROFILE_RELEASE_STRIP: "false"
@@ -36,26 +36,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: |
           lscpu | grep -E "Model name"; python -VV
-          for build in plain patched; do
-            uv venv -q --python "$(which python)" ../$build
-            if [ $build = patched ]; then
-              git apply .github/trial/trial.patch
-              sed -i 's/, "abi3t-py315"//' Cargo.toml
-            fi
-            VIRTUAL_ENV=$PWD/../$build uv pip install -q ./packages/concurrency pytest
-            ls ../$build/lib/*/site-packages/aloy/concurrency/*.so
+          git apply .github/trial/trial.patch
+          uv venv -q --python "$(which python)" ../patched
+          VIRTUAL_ENV=$PWD/../patched uv pip install -q ./packages/concurrency pytest
+          for i in 1 2 3; do
+            for s in LABEL=now "LABEL=h4 HINT=4" "LABEL=h6 HINT=6" "LABEL=h7 HINT=7" "LABEL=h8 HINT=8" "LABEL=h9 HINT=9" "LABEL=shared SHARED=1" "LABEL=shared+h6 SHARED=1 HINT=6"; do
+              env $s ../patched/bin/python .github/trial/trial.py aloy
+            done
           done
-      - run: |
-          sudo apt-get install -y -q linux-tools-$(uname -r) > /dev/null 2>&1 || sudo apt-get install -y -q linux-tools-azure > /dev/null 2>&1
-          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          cat > ../one.py <<'END'
-          import sys
-          sys.path.insert(0, "packages/concurrency/benches")
-          import test_channel as b
-          for _ in range(150): b.stream(lambda: b.aloy(100), range(20000), 1)
-          END
-          for s in 0 1; do
-            echo "PROFILE SHARED=$s"
-            SHARED=$s perf record -q -F 2000 -e cpu-clock --call-graph dwarf,16384 -o ../perf.data timeout -s INT 5 ../patched/bin/python ../one.py > /dev/null 2>&1
-            perf script -i ../perf.data -F comm,ip,sym,dso 2>/dev/null | python3 .github/trial/fold.py
-          done
+          LABEL=queue ../patched/bin/python .github/trial/trial.py queue.Queue
