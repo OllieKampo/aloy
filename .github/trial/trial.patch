@@ -1,0 +1,146 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index d50c755..3b5c676 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -33,6 +33,7 @@ version = "0.1.0"
+ dependencies = [
+  "aloy-concurrency-core",
+  "pyo3",
++ "pyo3-build-config",
+ ]
+ 
+ [[package]]
+diff --git a/packages/concurrency/Cargo.toml b/packages/concurrency/Cargo.toml
+index fd3a90f..d37f9a1 100644
+--- a/packages/concurrency/Cargo.toml
++++ b/packages/concurrency/Cargo.toml
+@@ -21,3 +21,6 @@ pyo3 = { workspace = true }
+ 
+ [lints]
+ workspace = true
++
++[build-dependencies]
++pyo3-build-config = "0.30"
+diff --git a/packages/concurrency/build.rs b/packages/concurrency/build.rs
+new file mode 100644
+index 0000000..77ed9a8
+--- /dev/null
++++ b/packages/concurrency/build.rs
+@@ -0,0 +1 @@
++fn main() { pyo3_build_config::use_pyo3_cfgs(); }
+diff --git a/packages/concurrency/core/src/channel.rs b/packages/concurrency/core/src/channel.rs
+index d0b22e8..d0e535d 100644
+--- a/packages/concurrency/core/src/channel.rs
++++ b/packages/concurrency/core/src/channel.rs
+@@ -142,8 +142,10 @@ impl<T: Send> Channel<T> {
+     }
+ 
+     /// Whether a receiver is likely to find a value, or the end.
+-    fn may_receive(&self) -> bool {
+-        self.shared.glance.load(Ordering::Relaxed) > 0
++    fn may_receive(&self) -> u8 {
++        let count = self.shared.glance.load(Ordering::Relaxed);
++        let enough = self.capacity.map_or(32, |c| c.get().div_ceil(4));
++        if count == 0 { 0 } else if count >= enough { 2 } else { 1 }
+     }
+ 
+     /// Whether it is time for a sender to look for room, or the end.
+@@ -151,10 +153,10 @@ impl<T: Send> Channel<T> {
+     /// The receivers have work enough for now, so it lets a quarter of the
+     /// room come free. It then sends that many without stopping, where it
+     /// would otherwise wait again for each value.
+-    fn may_send(&self) -> bool {
++    fn may_send(&self) -> u8 {
+         let count = self.shared.glance.load(Ordering::Relaxed);
+         let enough = |capacity: NonZeroUsize| count <= capacity.get() - capacity.get().div_ceil(4);
+-        count == CLOSED || self.capacity.is_none_or(enough)
++        if count == CLOSED || self.capacity.is_none_or(enough) { 2 } else { 0 }
+     }
+ 
+     /// The most values it holds, or `None` if there is no limit.
+@@ -472,7 +474,7 @@ impl<R> From<Result<R, ReceiveError>> for Attempt<R> {
+ /// Tries until an attempt is done, sleeping in between.
+ fn wait<R, E>(
+     mut attempt: impl FnMut(Option<&mut Place>) -> Attempt<R>,
+-    ready: &(dyn Fn() -> bool + Sync),
++    ready: &(dyn Fn() -> u8 + Sync),
+     mut sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
+     leave: impl FnOnce(&mut Place),
+ ) -> Result<R, WaitError<E>> {
+diff --git a/packages/concurrency/core/src/wait.rs b/packages/concurrency/core/src/wait.rs
+index cced221..f73097f 100644
+--- a/packages/concurrency/core/src/wait.rs
++++ b/packages/concurrency/core/src/wait.rs
+@@ -165,10 +165,20 @@ impl Sleeper {
+     }
+ }
+ 
++/// Trial.
++pub fn setting(name: &str) -> u32 {
++    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0)
++}
++/// Trial.
++pub fn gather() -> u32 {
++    static G: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *G.get_or_init(|| setting("GATHER"))
++}
++
+ /// A thread that has found nothing, and rests before it looks again.
+ pub enum Rest<'a> {
+     /// It has joined no line yet. It is told whether to look again.
+-    Spin(&'a (dyn Fn() -> bool + Sync)),
++    Spin(&'a (dyn Fn() -> u8 + Sync)),
+     /// It stands in line, and sleeps until it is woken.
+     Sleep(&'a Sleeper),
+ }
+@@ -188,9 +198,13 @@ impl Rest<'_> {
+     ) -> Result<bool, E> {
+         match self {
+             Self::Spin(ready) => {
++                let mut left = gather();
+                 for _ in 0..SPINS {
+-                    if ready() {
+-                        break;
++                    match ready() {
++                        2 => break,
++                        1 if left == 0 => break,
++                        1 => left -= 1,
++                        _ => {}
+                     }
+                     thread::yield_now();
+                 }
+diff --git a/packages/concurrency/src/channel.rs b/packages/concurrency/src/channel.rs
+index de43956..2851b47 100644
+--- a/packages/concurrency/src/channel.rs
++++ b/packages/concurrency/src/channel.rs
+@@ -129,6 +129,12 @@ fn timeout_from(object: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Duration>>
+     Ok(Some(Duration::from_secs_f64(seconds)))
+ }
+ 
++#[cfg(Py_GIL_DISABLED)]
++fn shared() -> bool {
++    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *G.get_or_init(|| aloy_concurrency_core::wait::setting("SHARED") > 0)
++}
++
+ /// Why a wait ended with nothing.
+ enum Stop {
+     TimedOut,
+@@ -247,6 +253,17 @@ impl Channel {
+         timeout: Option<&Bound<'_, PyAny>>,
+     ) -> PyResult<()> {
+         let timeout = timeout_from(timeout)?;
++        #[cfg(Py_GIL_DISABLED)]
++        if shared() {
++            #[allow(unsafe_code)]
++            unsafe {
++                let op = value.as_ptr();
++                if (*op).ob_ref_local.load(std::sync::atomic::Ordering::Relaxed) != u32::MAX {
++                    (*op).ob_ref_shared.fetch_add(4, std::sync::atomic::Ordering::Relaxed);
++                    pyo3::ffi::Py_DECREF(op);
++                }
++            }
++        }
+         match self.core.send_with(value, sleep(py, timeout)) {
+             Ok(_dropped) => Ok(()),
+             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),

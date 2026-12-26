@@ -1,0 +1,56 @@
+# Temporary: looks for what makes the channel slow on GitHub's AMD machines.
+# It goes before this branch's pull request opens, and so does .github/trial.
+name: Trial
+
+on:
+  push:
+    branches: [claude/project-thread-h94rea]
+    paths: [.github/workflows/trial.yml, .github/trial/**]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    name: Trial (${{ matrix.copy }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: 3.14t
+      - uses: astral-sh/setup-uv@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          lscpu | grep -E "Model name"; uname -r
+          git apply .github/trial/trial.patch
+          uv venv -q --python "$(which python)" ../env
+          VIRTUAL_ENV=$PWD/../env CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=false uv pip install -q ./packages/concurrency pytest
+          for i in 1 2; do for s in LABEL=now "LABEL=g2 GATHER=2" "LABEL=g4 GATHER=4" "LABEL=g8 GATHER=8" "LABEL=shared SHARED=1" "LABEL=shared+g4 SHARED=1 GATHER=4"; do
+            env $s ../env/bin/python .github/trial/trial.py aloy
+          done; done
+          LABEL=queue ../env/bin/python .github/trial/trial.py queue.Queue
+      - run: |
+          sudo apt-get install -y -q linux-tools-$(uname -r) > /dev/null 2>&1 || sudo apt-get install -y -q linux-tools-azure > /dev/null 2>&1
+          cat > ../one.py <<'END'
+          import sys
+          sys.path.insert(0, "packages/concurrency/benches")
+          import test_channel as b
+          for _ in range(150): b.stream(lambda: b.aloy(100), range(20000), 1)
+          END
+          for s in LABEL=now "LABEL=shared SHARED=1"; do
+            echo "PROFILE $s"
+            sudo env $s perf record -q -F 4000 -e cpu-clock -g -o ../perf.data ../env/bin/python ../one.py 2>&1 | tail -3
+            sudo perf report -i ../perf.data --no-children -g none --percent-limit 0.7 --stdio 2>/dev/null | grep -v "^#" | grep -v "^$" | cut -c1-130 | head -45
+            echo "CALLERS $s"
+            sudo perf report -i ../perf.data --children -g none --percent-limit 4 --stdio 2>/dev/null | grep -v "^#" | grep -v "^$" | cut -c1-130 | head -50
+          done
