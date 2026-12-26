@@ -280,12 +280,11 @@ impl Channel {
             .map_err(|error| self.nothing(error, timeout))
     }
 
-    /// Wait for one value, then take whatever else is there, up to limit
-    /// values, as a list.
+    /// Take up to limit values as a list, waiting only for the first.
     ///
-    /// It never waits for a full batch, and the list is never empty. timeout
-    /// is in seconds. Raises TimeoutError once it has passed, and
-    /// ChannelClosed if the channel is closed and empty.
+    /// It takes whatever is there, so the list is never empty. timeout is in
+    /// seconds. Raises TimeoutError once it has passed, and ChannelClosed if
+    /// the channel is closed and empty.
     ///
     /// Cost: O(k) for k values.
     #[pyo3(signature = (limit, *, timeout = None))]

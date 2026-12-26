@@ -16,6 +16,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Iterator
 from datetime import timedelta
+from functools import partial
 from typing import Any
 
 import pytest
@@ -242,6 +243,36 @@ def test_a_timeout_of_zero_keeps_the_interpreter() -> None:
     finish(threads)
 
 
+@contextlib.contextmanager
+def interrupted(channel: Channel[Any], *others: Callable[[], object]) -> Iterator[None]:
+    """Expect Ctrl-C to end the block, while a thread for each of others repeats it."""
+    began, done = threading.Event(), threading.Event()
+
+    def interrupt() -> None:
+        began.wait()
+        time.sleep(0.05)
+        _thread.interrupt_main()
+        # A fault would wait for ever, so the channel is closed, which fails too.
+        if not done.wait(10):
+            channel.close()
+
+    def repeat(other: Callable[[], object]) -> None:
+        while not done.is_set():
+            with contextlib.suppress(TimeoutError, ChannelClosed):
+                other()
+
+    threads = start(interrupt, *[partial(repeat, other) for other in others])
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            # Not before, since busy threads can keep this one from getting here.
+            began.set()
+            yield
+        assert not channel.closed
+    finally:
+        done.set()
+    finish(threads)
+
+
 @pytest.mark.parametrize(
     "receive",
     [
@@ -255,11 +286,8 @@ def test_ctrl_c_ends_a_receive_that_has_taken_nothing(
     receive: Callable[[Channel[str]], object],
 ) -> None:
     channel: Channel[str] = Channel()
-    timer = threading.Timer(0.02, _thread.interrupt_main)
-    timer.start()
-    with pytest.raises(KeyboardInterrupt):
+    with interrupted(channel):
         receive(channel)
-    timer.join()
     channel.send("kept")
     assert channel.receive() == "kept"
 
@@ -267,42 +295,9 @@ def test_ctrl_c_ends_a_receive_that_has_taken_nothing(
 def test_ctrl_c_ends_a_send_that_has_sent_nothing() -> None:
     channel = Channel(capacity=1)
     channel.send("first")
-    timer = threading.Timer(0.02, _thread.interrupt_main)
-    timer.start()
-    with pytest.raises(KeyboardInterrupt):
+    with interrupted(channel):
         channel.send("second")
-    timer.join()
     assert channel.receive_many(5) == ["first"]
-
-
-@contextlib.contextmanager
-def interrupted(
-    channel: Channel[None], other: Callable[[], object], threads: int = 1
-) -> Iterator[None]:
-    """Expect Ctrl-C to end the block, while other threads keep calling other."""
-    done = threading.Event()
-
-    def busy() -> None:
-        while not done.is_set():
-            with contextlib.suppress(TimeoutError, ChannelClosed):
-                other()
-
-    # A fault would wait for ever, so the channel is closed, which fails too.
-    timers = [
-        threading.Timer(0.1, _thread.interrupt_main),
-        threading.Timer(5, channel.close),
-    ]
-    others = start(*[busy] * threads)
-    for timer in timers:
-        timer.start()
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            yield
-        assert not channel.closed
-    finally:
-        done.set()
-        timers[1].cancel()
-    finish([*others, *timers])
 
 
 def test_ctrl_c_ends_a_receive_that_keeps_being_woken_for_nothing() -> None:
@@ -350,7 +345,7 @@ def test_ctrl_c_ends_a_loop_that_never_has_to_wait() -> None:
         for _ in range(1000):
             channel.send(None)
 
-    with interrupted(channel, send_without_a_pause, threads=3):
+    with interrupted(channel, *[send_without_a_pause] * 3):
         list(channel)
 
 
