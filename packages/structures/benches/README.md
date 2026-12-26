@@ -178,7 +178,10 @@ lacks a file its Cython build needs. Medians on Python 3.12.3, Linux and a
 The figures are from the last of three runs. In the two before it rolling's
 multiples were 4.3x to 6.7x on the monitor and 14x to 31x on batches,
 runstats' 4.8x to 8.1x and 25x to 28x, and the hand-written window's 1.2x to
-2.0x.
+2.0x. Three more runs, on a busier machine and after a fix to how a window
+recomputes its variance, put rolling at 4.2x to 7.2x and 15x to 29x,
+runstats at 4.5x to 7.0x and 20x to 39x, and the hand-written window at 1.2x
+to 2.8x.
 
 The time window is raced on times given with each reading, as a replayed log
 has, because a race by the clock would give a different answer each time. A
