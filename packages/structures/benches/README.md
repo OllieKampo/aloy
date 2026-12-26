@@ -145,36 +145,48 @@ where a loop makes, uses and frees each in turn.
 ## RunningStats
 
 Readings near 100 with a spread of 10, one in a hundred with a spike of 60
-added ([`test_running_stats.py`](test_running_stats.py)). The monitor
-pushes each reading and flags it when it lies more than three standard
-deviations above the mean, once 200 readings are in. Batches push 100
-readings at a time and read the mean and standard deviation after each.
-Both run over the last 200 readings, against rolling and NumCircBuf, and
-over every reading so far, against runstats. Smoothing reads the mean
-weighted by a half-life of 10 readings after each reading. rolling and
-runstats are pure Python: runstats has no wheels after Python 3.9, and its
-source release lacks a file its Cython build needs. Medians on Python
-3.12.3, Linux and a 4-core Intel Xeon at 2.3 GHz, 20 rounds at 1,000
-readings and 3 at 100,000.
+added, on average 5 ms apart at random intervals
+([`test_running_stats.py`](test_running_stats.py)). The monitor pushes each
+reading and flags it when it lies more than three standard deviations above
+the mean, once 200 readings are in. Batches push 100 readings at a time and
+read the mean and standard deviation after each. Both run over the last 200
+readings, against rolling and NumCircBuf; over the last second, against
+rolling and a deque with running sums written by hand; and over every
+reading so far, against runstats. Smoothing reads the mean weighted by a
+half-life of 10 readings after each reading. rolling and runstats are pure
+Python: runstats has no wheels after Python 3.9, and its source release
+lacks a file its Cython build needs. Medians on Python 3.12.3, Linux and a
+4-core Intel Xeon at 2.3 GHz, 20 rounds at 1,000 readings and 3 at 100,000.
 
-| Workload | aloy | rolling | runstats | NumCircBuf | aloy's arrays |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Monitor, window, 1,000 readings | 0.14 ms | 4.3x | none | 0.95x | none |
-| Monitor, window, 100,000 readings | 16 ms | 4.6x | none | 0.92x | none |
-| Batches, window, 1,000 readings | 0.032 ms | 17x | none | 2.4x | 0.52x |
-| Batches, window, 100,000 readings | 4.2 ms | 15x | none | 1.9x | 0.61x |
-| Monitor, whole, 1,000 readings | 0.11 ms | none | 5.5x | none | none |
-| Monitor, whole, 100,000 readings | 13 ms | none | 4.9x | none | none |
-| Batches, whole, 1,000 readings | 0.019 ms | none | 26x | none | 0.24x |
-| Batches, whole, 100,000 readings | 2.0 ms | none | 25x | none | 0.26x |
-| Smoothing, half-life, 1,000 readings | 0.070 ms | none | 2.0x | none | none |
-| Smoothing, half-life, 100,000 readings | 8.5 ms | none | 1.8x | none | none |
+| Workload | aloy | rolling | runstats | NumCircBuf | by hand | aloy's arrays |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Monitor, window, 1,000 readings | 0.14 ms | 4.4x | none | 1.4x | none | none |
+| Monitor, window, 100,000 readings | 17 ms | 4.5x | none | 0.92x | none | none |
+| Monitor, time, 1,000 readings | 0.19 ms | 6.5x | none | none | 1.2x | none |
+| Monitor, time, 100,000 readings | 23 ms | 5.7x | none | none | 1.2x | none |
+| Monitor, whole, 1,000 readings | 0.11 ms | none | 5.5x | none | none | none |
+| Monitor, whole, 100,000 readings | 14 ms | none | 4.7x | none | none | none |
+| Batches, window, 1,000 readings | 0.030 ms | 17x | none | 2.9x | none | 0.55x |
+| Batches, window, 100,000 readings | 4.3 ms | 15x | none | 1.9x | none | 0.64x |
+| Batches, time, 1,000 readings | 0.051 ms | 22x | none | none | 1.9x | 0.41x |
+| Batches, time, 100,000 readings | 6.5 ms | 19x | none | none | 1.8x | 0.52x |
+| Batches, whole, 1,000 readings | 0.018 ms | none | 28x | none | none | 0.26x |
+| Batches, whole, 100,000 readings | 1.9 ms | none | 27x | none | none | 0.23x |
+| Smoothing, half-life, 1,000 readings | 0.070 ms | none | 2.0x | none | none | none |
+| Smoothing, half-life, 100,000 readings | 8.8 ms | none | 1.7x | none | none | none |
 
-The figures are from the last of three runs. The two before it, on code
-since changed to keep each mean relative to a value near it, gave
-multiples within a fifth of these, except NumCircBuf's: 0.97x to 1.4x on
-the monitor and 1.4x to 2.5x on batches. aloy's own times varied by up to
-a third between runs.
+The figures are from the last of three runs. In the two before it rolling's
+multiples were 4.3x to 6.7x on the monitor and 14x to 31x on batches,
+runstats' 4.8x to 8.1x and 25x to 28x, and the hand-written window's 1.2x to
+2.0x.
+
+The time window is raced on times given with each reading, as a replayed log
+has, because a race by the clock would give a different answer each time. A
+window timed by the clock reads it once in every call, pushes and reads
+alike, which adds about 75 ns to a call of 25 ns to 65 ns. A hand-written
+window is close behind on the monitor, where most of aloy's time is the
+calls themselves. It keeps only two sums, which lose digits when the mean is
+large beside the spread.
 
 NumCircBuf keeps pace on the monitor, and is reported rather than raced: it
 keeps only a mean and a mean square. A call into it takes about 13 ns,

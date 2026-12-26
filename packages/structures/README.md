@@ -54,7 +54,7 @@ On Python 3.12 ([figures](https://github.com/OllieKampo/aloy/blob/main/packages/
 19x faster than the `heapq` idiom, rheaps, pqdict and heapdict; `DisjointSet`
 1.6x to 6.9x faster than SciPy's and hand-written code; `IntervalTree` 10x
 to 91x faster than intervaltree; `Trie` 3.9x to 17x faster than pygtrie;
-`RunningStats` 1.8x to 26x faster than rolling and runstats.
+`RunningStats` 1.7x to 28x faster than rolling and runstats.
 
 [Why it is designed this way](https://github.com/OllieKampo/aloy/blob/main/docs/structures.md), with examples.
 [Every public name](https://github.com/OllieKampo/aloy/blob/main/packages/structures/API.txt), and [every change](https://github.com/OllieKampo/aloy/blob/main/packages/structures/CHANGELOG.md).
