@@ -2,7 +2,7 @@
 
 Data structures the Python standard library lacks, with Rust cores.
 
-> **Status: 0.1, the first release.** A time window for `RunningStats` follows in a later 0.1 release.
+> **Status: 0.1, the first release.**
 
 ## Use it when
 
@@ -10,8 +10,8 @@ Data structures the Python standard library lacks, with Rust cores.
 - You need what overlaps a range, or covers a point: `IntervalTree`.
 - You need keys by prefix, or the longest key that starts a string: `Trie`.
 - Groups merge and you need to know which items share one: `DisjointSet`.
-- You want the mean, spread, percentiles or trend of a stream, over
-  everything, the last n values or weighted by half-life: `RunningStats`.
+- You want the mean, spread, percentiles or trend of a stream, over all of
+  it, its last n values or s seconds, or by half-life: `RunningStats`.
 
 ## Not when
 

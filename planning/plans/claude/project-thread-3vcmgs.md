@@ -41,10 +41,10 @@ designs, and ships as aloy-structures 0.1.2.
 
 - [x] `docs(structures): settle the time window of RunningStats`
 - [x] `feat(structures): add a time window to the RunningStats core`
-- [ ] `feat(structures): add RunningStats(duration=s)`
+- [x] `feat(structures): add RunningStats(duration=s)`
 - [ ] `test(structures): race the time window against rolling`
 - [ ] `test(structures): add a first-use task for the time window`
 
 ## Next step
 
-Give the binding `duration`, `time` and `times`, and the clock.
+Add the time window to `benches/test_running_stats.py`, against rolling.

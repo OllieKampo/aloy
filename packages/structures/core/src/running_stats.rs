@@ -68,6 +68,7 @@ fn at_least_zero(sum: f64) -> f64 {
 
 /// A mean put back inside the extremes of the values it averages, which
 /// rounding can leave it just outside. NaN extremes leave it as it is.
+#[inline]
 fn within(mean: f64, extremes: Extremes) -> f64 {
     if mean < extremes.min {
         extremes.min
@@ -344,6 +345,7 @@ impl Candidates {
         }
     }
 
+    #[inline]
     fn extremes(&self) -> Extremes {
         match (self.mins.front(), self.maxs.front()) {
             (Some(&(_, min)), Some(&(_, max))) => Extremes { min, max },
@@ -514,6 +516,7 @@ impl Window {
         (self.shift, self.offset, self.m2) = (moments.mean(), 0.0, moments.m2);
     }
 
+    #[inline]
     fn extremes(&self) -> Extremes {
         self.candidates.extremes()
     }
@@ -776,6 +779,7 @@ impl Timed {
         (self.shift, self.offset, self.m2) = (moments.mean(), 0.0, moments.m2);
     }
 
+    #[inline]
     fn extremes(&self) -> Extremes {
         self.candidates.extremes()
     }
@@ -1033,6 +1037,8 @@ pub enum BadState {
     BadWeights(f64, f64),
     /// A duration is not positive and finite: the duration.
     BadDuration(f64),
+    /// The smallest value ever pushed is above the largest: the two.
+    AllTimeMinAboveMax(f64, f64),
     /// A time window's times and values differ in number: the number of
     /// times, then of values.
     TimesLength(usize, usize),
@@ -1094,10 +1100,14 @@ impl std::fmt::Display for BadState {
                     "duration must be positive and finite, but is {duration:?}"
                 )
             }
+            Self::AllTimeMinAboveMax(min, max) => write!(
+                f,
+                "all_time_min cannot be above all_time_max, but they are {min:?} and {max:?}"
+            ),
             Self::TimesLength(times, values) => write!(
                 f,
-                "times and values must be equally long, but there are {times} times and \
-                 {values} values"
+                "times and values must be equally long, but times holds {times} and values \
+                 holds {values}"
             ),
             Self::TimeNotFinite(index, time) => {
                 write!(f, "every time must be finite, but time {index} is {time:?}")
@@ -1166,7 +1176,7 @@ impl std::fmt::Display for TimeError {
             ),
             Self::Lengths(values, times) => write!(
                 f,
-                "each value needs one time, but there are {values} values and {times} times"
+                "each value needs one time, but values holds {values} and times holds {times}"
             ),
             Self::Value(refused) => refused.fmt(f),
             Self::NotFinite(index, time) => {
@@ -1391,6 +1401,10 @@ impl RunningStats {
     }
 
     /// The number of values summarised: in a window, those it holds.
+    // Hinted inline, as the small reads below are: with four modes to tell
+    // apart the compiler stopped inlining them, and a push with a read
+    // took 15% longer.
+    #[inline]
     pub fn count(&self) -> u64 {
         match &self.kind {
             Kind::Whole(moments) => moments.count,
@@ -1402,6 +1416,7 @@ impl RunningStats {
 
     /// The mean, and the weight it is an average of, before an empty
     /// summary's mean is made NaN.
+    #[inline]
     fn raw_mean(&self) -> (f64, f64) {
         match &self.kind {
             Kind::Whole(moments) => (within(moments.mean(), self.all_time), moments.count as f64),
@@ -1425,12 +1440,14 @@ impl RunningStats {
     }
 
     /// The mean.
+    #[inline]
     pub fn mean(&self) -> f64 {
         let (mean, count) = self.raw_mean();
         if count == 0.0 { f64::NAN } else { mean }
     }
 
     /// The extremes of the values summarised.
+    #[inline]
     fn extremes(&self) -> Extremes {
         match &self.kind {
             Kind::Whole(_) | Kind::HalfLife(_) => self.all_time,
@@ -1440,6 +1457,7 @@ impl RunningStats {
     }
 
     /// The variance, with n - 1 below the line. NaN below two values.
+    #[inline]
     pub fn variance(&self) -> f64 {
         if self.count() >= 2 && self.extremes().all_equal() {
             return 0.0;
@@ -1463,6 +1481,7 @@ impl RunningStats {
     }
 
     /// The standard deviation: the square root of the variance.
+    #[inline]
     pub fn stdev(&self) -> f64 {
         self.variance().sqrt()
     }
@@ -1868,7 +1887,7 @@ impl RunningStats {
                             }
                         }
                         if min > max {
-                            return Err(BadState::MinAboveMax(min, max));
+                            return Err(BadState::AllTimeMinAboveMax(min, max));
                         }
                         if held.min < min || held.max > max {
                             return Err(BadState::OutsideAllTime(held.min, held.max, min, max));
@@ -2681,7 +2700,7 @@ mod tests {
             ),
             (
                 TimeError::Lengths(2, 1),
-                "each value needs one time, but there are 2 values and 1 times",
+                "each value needs one time, but values holds 2 and times holds 1",
             ),
             (
                 TimeError::Value(NotFinite {
@@ -2939,7 +2958,7 @@ mod tests {
             ),
             (
                 state(10.0, vec![1.0], vec![1.0, 2.0], None),
-                "times and values must be equally long, but there are 1 times and 2 values",
+                "times and values must be equally long, but times holds 1 and values holds 2",
             ),
             (
                 state(10.0, vec![1.0, 2.0], vec![1.0, f64::NAN], None),
@@ -2964,7 +2983,7 @@ mod tests {
             ),
             (
                 state(10.0, vec![], vec![], Some((5.0, 1.0))),
-                "min cannot be above max, but min is 5.0 and max is 1.0",
+                "all_time_min cannot be above all_time_max, but they are 5.0 and 1.0",
             ),
             (
                 state(10.0, vec![1.0, 2.0], vec![1.0, 6.0], Some((0.0, 5.0))),

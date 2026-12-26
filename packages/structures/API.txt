@@ -81,7 +81,7 @@ class aloy.structures.PriorityQueue(items=None, *, reverse=None, ties=None)
     def push(self, /, item, priority)
     def push_many(self, /, items)
     def remove(self, /, item)
-class aloy.structures.RunningStats(values=None, *, window=None, halflife=None)
+class aloy.structures.RunningStats(values=None, *, window=None, duration=None, halflife=None)
     def __copy__(self, /)
     def __deepcopy__(self, memo, /)
     def __eq__(self, value, /)
@@ -100,6 +100,7 @@ class aloy.structures.RunningStats(values=None, *, window=None, halflife=None)
     def clear(self, /)
     coefficient_of_variation: getset_descriptor
     count: getset_descriptor
+    duration: getset_descriptor
     def from_state(cls, /, state)
     halflife: getset_descriptor
     kurtosis: getset_descriptor
@@ -107,8 +108,8 @@ class aloy.structures.RunningStats(values=None, *, window=None, halflife=None)
     mean: getset_descriptor
     def merge(self, /, other)
     min: getset_descriptor
-    def push(self, /, value)
-    def push_many(self, /, values)
+    def push(self, /, value, time=None)
+    def push_many(self, /, values, times=None)
     def quantile(self, /, q)
     def quantile_many(self, /, qs)
     skewness: getset_descriptor
