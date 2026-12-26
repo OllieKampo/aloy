@@ -45,8 +45,8 @@ Criterion 5 is the third.
 
 - [x] `feat(concurrency): add the channel core`
 - [x] `feat(concurrency): add Channel and ChannelClosed`
-- [ ] `test(concurrency): race Channel against its rivals`
+- [x] `test(concurrency): race Channel against its rivals`
 
 ## Next step
 
-Race it in `benches/test_channel.py`, then measure the spin beside busy threads.
+Review the branch.
