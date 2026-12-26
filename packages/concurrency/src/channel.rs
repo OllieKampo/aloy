@@ -155,6 +155,11 @@ fn sleep(
 ) -> impl FnMut(Rest<'_>) -> Result<(), Stop> + use<'_> {
     let mut until = None;
     move |rest| {
+        // Letting go of the interpreter, even to look again, can mean a wait
+        // of several ms to have it back.
+        if timeout.is_some_and(|timeout| timeout.is_zero()) {
+            return Err(Stop::TimedOut);
+        }
         if until.is_none() {
             until = timeout.map(|timeout| Instant::now() + timeout);
         }

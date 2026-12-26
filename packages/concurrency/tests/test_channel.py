@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection
@@ -210,6 +211,34 @@ def test_a_wait_that_times_out_has_moved_nothing(timeout: float) -> None:
         channel.send("refused", timeout=timeout)
     assert channel.receive(timeout=timeout) == "kept"
     assert len(channel) == 0
+
+
+def test_a_timeout_of_zero_keeps_the_interpreter() -> None:
+    # A thread that lets go of the GIL has it back only after this interval.
+    before = sys.getswitchinterval()
+    running, done = threading.Event(), threading.Event()
+
+    def busy() -> None:
+        running.set()
+        while not done.is_set():
+            pass
+
+    channel: Channel[None] = Channel(capacity=1)
+    sys.setswitchinterval(0.2)
+    try:
+        threads = start(busy)
+        running.wait()
+        began = time.perf_counter()
+        with pytest.raises(TimeoutError):
+            channel.receive(timeout=0)
+        channel.send(None)
+        with pytest.raises(TimeoutError):
+            channel.send(None, timeout=0)
+        assert time.perf_counter() - began < 0.1
+    finally:
+        done.set()
+        sys.setswitchinterval(before)
+    finish(threads)
 
 
 @pytest.mark.parametrize(
