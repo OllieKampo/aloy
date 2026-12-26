@@ -14,7 +14,7 @@ for version in ["3.12", "3.13", "3.14+gil", "3.14t", "3.15+gil", "3.15t"]:
         code, module = run(python, "-c", "from aloy.concurrency import _core; import pathlib; print(pathlib.Path(_core.__file__).name)")
         for n in range(3):
             code, text = run(python, "-m", "pytest", "-q", "-c", root / "pyproject.toml", "-p", "no:cacheprovider", root / "packages/concurrency/tests/test_channel.py")
-            print("EACH", version, module.strip(), text.strip().splitlines()[-1], flush=True)
+            print("EACH", version, module.strip(), ([l for l in text.splitlines() if " passed" in l or " failed" in l] or ["no result"])[-1], code, flush=True)
             if code: failed = True; print(text[-6000:], flush=True)
         code, text = run(python, root / ".github/trial/counts.py", 10)
         print("EACH", version, text.strip()[-300:], flush=True); failed |= code != 0
