@@ -26,16 +26,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
-        python: ["3.14+gil", "3.14t", "3.15t"]
-        copy: [1]
         include:
-          - {os: ubuntu-latest, python: 3.14t, copy: 2}
-          - {os: ubuntu-latest, python: 3.14t, copy: 3}
-          - {os: ubuntu-latest, python: 3.14t, copy: 4}
-          - {os: ubuntu-latest, python: 3.14t, copy: 5}
-          - {os: ubuntu-latest, python: 3.14t, copy: 6}
-          - {os: ubuntu-latest, python: 3.14t, copy: 7}
+          - {os: ubuntu-latest, python: 3.15t, copy: 1}
+          - {os: ubuntu-latest, python: 3.15t, copy: 2}
+          - {os: windows-latest, python: 3.15t, copy: 1}
+          - {os: macos-latest, python: 3.15t, copy: 1}
+          - {os: macos-latest, python: 3.14+gil, copy: 1}
+          - {os: macos-15-intel, python: 3.15t, copy: 1}
+          - {os: macos-15-intel, python: 3.14+gil, copy: 1}
+          - {os: ubuntu-latest, python: 3.14t, copy: 8}
+          - {os: ubuntu-latest, python: 3.14t, copy: 9}
+          - {os: ubuntu-latest, python: 3.14t, copy: 10}
+          - {os: ubuntu-latest, python: 3.14+gil, copy: 2}
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:

@@ -1,16 +1,17 @@
 """Every reference is accounted for: values come out with the count they went in
 with, and each is finalised once, as soon as its last user drops it."""
+from collections import deque
 import gc, random, sys, threading, time, weakref
 from aloy.concurrency import Channel, ChannelClosed
 end = time.time() + float(sys.argv[1])
 
 class Value:
-    made = finalised = 0; lock = threading.Lock()
+    made, finalised = deque(), deque()  # not a lock: a finaliser can run inside a thread that holds it
     def __init__(self):
         self.me = self if random.random() < .1 else None  # some only the collector can free
-        with Value.lock: Value.made += 1
+        Value.made.append(None)
     def __del__(self):
-        with Value.lock: Value.finalised += 1
+        Value.finalised.append(None)
 
 # On one thread, the count is the same before, during (+1) and after.
 c = Channel()
@@ -52,4 +53,4 @@ while time.time() < end:
 stop = True; g.join(); del one, two, send, relay, receive, ss, rs, ts, t, g
 for _ in range(5): gc.collect(); time.sleep(.02)
 assert [sys.getrefcount(v) for v in shared] == counts, "a shared value's count is off"
-print(sys.version.split()[0], rounds, "rounds;", Value.made, "made,", Value.finalised, "finalised,", Value.made - Value.finalised - 50, "left over (want 0)")
+print(sys.version.split()[0], rounds, "rounds;", len(Value.made), "made,", len(Value.finalised), "finalised,", len(Value.made) - len(Value.finalised) - 50, "left over (want 0)")
