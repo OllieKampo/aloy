@@ -1,6 +1,7 @@
 """Channel through the binding: behaviour, waits, errors, protocols, threads."""
 
 import _thread
+import contextlib
 import copy
 import gc
 import math
@@ -13,7 +14,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from datetime import timedelta
 from typing import Any
 
@@ -274,6 +275,85 @@ def test_ctrl_c_ends_a_send_that_has_sent_nothing() -> None:
     assert channel.receive_many(5) == ["first"]
 
 
+@contextlib.contextmanager
+def interrupted(
+    channel: Channel[None], other: Callable[[], object], threads: int = 1
+) -> Iterator[None]:
+    """Expect Ctrl-C to end the block, while other threads keep calling other."""
+    done = threading.Event()
+
+    def busy() -> None:
+        while not done.is_set():
+            with contextlib.suppress(TimeoutError, ChannelClosed):
+                other()
+
+    # A fault would wait for ever, so the channel is closed, which fails too.
+    timers = [
+        threading.Timer(0.1, _thread.interrupt_main),
+        threading.Timer(5, channel.close),
+    ]
+    others = start(*[busy] * threads)
+    for timer in timers:
+        timer.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            yield
+        assert not channel.closed
+    finally:
+        done.set()
+        timers[1].cancel()
+    finish([*others, *timers])
+
+
+def test_ctrl_c_ends_a_receive_that_keeps_being_woken_for_nothing() -> None:
+    channel: Channel[None] = Channel()
+
+    def send_and_take_back() -> None:
+        time.sleep(0.002)
+        channel.send(None)
+        channel.receive(timeout=0)
+
+    with interrupted(channel, send_and_take_back):
+        while True:
+            channel.receive()
+
+
+def test_ctrl_c_ends_a_send_that_keeps_being_woken_for_nothing() -> None:
+    channel: Channel[None] = Channel(capacity=1)
+    channel.send(None)
+
+    def take_and_send_back() -> None:
+        time.sleep(0.002)
+        channel.receive(timeout=0)
+        channel.send(None, timeout=0)
+
+    with interrupted(channel, take_and_send_back):
+        while True:
+            channel.send(None)
+
+
+def test_ctrl_c_ends_a_loop_that_runs_no_python() -> None:
+    channel: Channel[None] = Channel()
+
+    def send_now_and_then() -> None:
+        time.sleep(0.001)
+        channel.send(None)
+
+    with interrupted(channel, send_now_and_then):
+        list(channel)
+
+
+def test_ctrl_c_ends_a_loop_that_never_has_to_wait() -> None:
+    channel: Channel[None] = Channel()
+
+    def send_without_a_pause() -> None:
+        for _ in range(1000):
+            channel.send(None)
+
+    with interrupted(channel, send_without_a_pause, threads=3):
+        list(channel)
+
+
 def test_a_signal_handler_can_close_the_channel_it_interrupts() -> None:
     channel = Channel()
     before = signal.signal(signal.SIGINT, lambda *_: channel.close())
@@ -328,6 +408,7 @@ def test_a_program_exits_cleanly_while_daemon_threads_wait() -> None:
     [
         ((0,), {}, ValueError, r"capacity must be at least 1, but got 0 \(int\)"),
         ((-(10**30),), {}, ValueError, "capacity must be at least 1, but got -1000"),
+        ((True,), {}, TypeError, r"must be an int of at least 1, but got True"),
         ((1.5,), {}, TypeError, r"must be an int of at least 1, but got 1.5 \(float\)"),
         (("9",), {}, TypeError, "leave it out for a channel with no limit"),
         ((1,), {"overflow": "drop"}, ValueError, "'wait' or 'drop_oldest', but got"),
@@ -349,6 +430,7 @@ def test_a_channel_refuses_settings_it_cannot_keep(
     ("timeout", "error", "message"),
     [
         (-0.1, ValueError, r"from 0 to 1e9 seconds, but got -0.1 .* max\(timeout, 0\)"),
+        (10**400, ValueError, "from 0 to 1e9 seconds, but got 1000"),
         (math.nan, ValueError, "from 0 to 1e9 seconds, but got nan"),
         (math.inf, ValueError, "but got inf .* leave it out to wait without a limit"),
         ("1", TypeError, "must be a number of seconds, such as 2.5, but got '1'"),

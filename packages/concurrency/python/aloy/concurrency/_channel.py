@@ -51,11 +51,11 @@ class Channel(_core.Channel[_T]):
 
     Calls and their cost:
 
-    - ``send(value, timeout=None)``: add a value, waiting while the channel
+    - ``send(value, *, timeout=None)``: add a value, waiting while the channel
       is full. O(1).
-    - ``receive(timeout=None)``: take the oldest value, waiting while the
+    - ``receive(*, timeout=None)``: take the oldest value, waiting while the
       channel is empty. O(1).
-    - ``receive_many(limit, timeout=None)``: wait for one value, then take
+    - ``receive_many(limit, *, timeout=None)``: wait for one value, then take
       whatever else is there, up to ``limit`` values, as a list. It never
       waits for a full batch. O(1) per value.
     - ``for value in channel``: receive until the channel is closed and

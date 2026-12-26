@@ -16,7 +16,7 @@ use pyo3::exceptions::{
 };
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyGenericAlias, PyInt, PyString, PyType};
+use pyo3::types::{PyBool, PyGenericAlias, PyInt, PyString, PyType};
 
 pyo3::create_exception!(
     aloy.concurrency,
@@ -58,7 +58,7 @@ fn describe(object: &Bound<'_, PyAny>) -> String {
 
 /// Reads a count of at least 1. One larger than any channel is no limit.
 fn count_from(name: &str, object: &Bound<'_, PyAny>, fix: &str) -> PyResult<NonZeroUsize> {
-    if !object.is_instance_of::<PyInt>() {
+    if object.is_instance_of::<PyBool>() || !object.is_instance_of::<PyInt>() {
         return Err(PyTypeError::new_err(format!(
             "{name} must be an int of at least 1, but got {}; {fix}",
             describe(object)
@@ -103,16 +103,21 @@ fn timeout_from(object: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Duration>>
     let Some(object) = object else {
         return Ok(None);
     };
-    let Ok(seconds) = object.extract::<f64>() else {
-        let fix = if object.hasattr("total_seconds")? {
-            "pass its total_seconds()"
-        } else {
-            "leave it out to wait without a limit"
-        };
-        return Err(PyTypeError::new_err(format!(
-            "timeout must be a number of seconds, such as 2.5, but got {}; {fix}",
-            describe(object)
-        )));
+    let seconds = match object.extract::<f64>() {
+        Ok(seconds) => seconds,
+        // An int too large for a float is out of range whatever its sign.
+        Err(error) if error.is_instance_of::<PyOverflowError>(object.py()) => f64::INFINITY,
+        Err(_) => {
+            let fix = if object.hasattr("total_seconds")? {
+                "pass its total_seconds()"
+            } else {
+                "leave it out to wait without a limit"
+            };
+            return Err(PyTypeError::new_err(format!(
+                "timeout must be a number of seconds, such as 2.5, but got {}; {fix}",
+                describe(object)
+            )));
+        }
     };
     if !(0.0..=LONGEST).contains(&seconds) {
         return Err(PyValueError::new_err(format!(
@@ -160,6 +165,9 @@ fn sleep(
         if timeout.is_some_and(|timeout| timeout.is_zero()) {
             return Err(Stop::TimedOut);
         }
+        // A thread that is woken often, and each time finds the value taken,
+        // never sleeps for long enough to be called on to look for these.
+        py.check_signals().map_err(Stop::Raised)?;
         if until.is_none() {
             until = timeout.map(|timeout| Instant::now() + timeout);
         }
@@ -225,6 +233,12 @@ impl Channel {
         })
     }
 
+    /// Add a value, waiting while the channel is full.
+    ///
+    /// timeout is in seconds. Raises TimeoutError once it has passed, and
+    /// ChannelClosed if the channel is closed. The value is then not sent.
+    ///
+    /// Cost: O(1).
     #[pyo3(signature = (value, *, timeout = None))]
     fn send(
         &self,
@@ -252,6 +266,12 @@ impl Channel {
         }
     }
 
+    /// Take the oldest value, waiting while the channel is empty.
+    ///
+    /// timeout is in seconds. Raises TimeoutError once it has passed, and
+    /// ChannelClosed if the channel is closed and empty.
+    ///
+    /// Cost: O(1).
     #[pyo3(signature = (*, timeout = None))]
     fn receive(&self, py: Python<'_>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
         let timeout = timeout_from(timeout)?;
@@ -260,6 +280,14 @@ impl Channel {
             .map_err(|error| self.nothing(error, timeout))
     }
 
+    /// Wait for one value, then take whatever else is there, up to limit
+    /// values, as a list.
+    ///
+    /// It never waits for a full batch, and the list is never empty. timeout
+    /// is in seconds. Raises TimeoutError once it has passed, and
+    /// ChannelClosed if the channel is closed and empty.
+    ///
+    /// Cost: O(k) for k values.
     #[pyo3(signature = (limit, *, timeout = None))]
     fn receive_many(
         &self,
@@ -275,10 +303,19 @@ impl Channel {
             .map_err(|error| self.nothing(error, timeout))
     }
 
+    /// End the channel. Closing twice does no harm.
+    ///
+    /// What was sent before can still be received. A sender that waits for
+    /// room raises ChannelClosed.
+    ///
+    /// Cost: O(k) for k threads that wait.
     fn close(&self) {
         self.core.close();
     }
 
+    /// Whether the channel has been closed. Values may be left in it.
+    ///
+    /// Cost: O(1).
     #[getter]
     fn closed(&self) -> bool {
         self.core.is_closed()
@@ -298,6 +335,8 @@ impl Channel {
     }
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        // A loop in C, such as that of `list(channel)`, never looks itself.
+        py.check_signals()?;
         match self.core.receive_with(sleep(py, None)) {
             Ok(value) => Ok(Some(value)),
             Err(WaitError::Closed) => Ok(None),
