@@ -9,6 +9,11 @@ before the race, and the values are checked as they arrive.
 - stream: threads send as fast as they can to threads that receive as fast as
   they can, with no limit on what is waiting, and with a limit of 100 and of 1.
   At a limit of 1 almost every value makes one thread wait for the other.
+  Each value is an ``int`` that the sender has just made, and that the receiver
+  is the last to hold.
+- kept: the stream with a limit of 100, one thread to one, of values that a
+  list keeps. Without the GIL, Python makes a thread pay to drop the last
+  reference to another's object, whatever the queue. This leaves that out.
 - answers: one thread sends a value and waits for the answer of the other, over
   two queues.
 
@@ -23,7 +28,7 @@ from __future__ import annotations
 
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -75,13 +80,13 @@ def run(*targets: Callable[[], object]) -> None:
         thread.join()
 
 
-def stream(make: Callable[[], Calls], count: int, pairs: int) -> None:
+def stream(make: Callable[[], Calls], values: Sequence[int], pairs: int) -> None:
     send, receive = make()
     senders = threading.Barrier(pairs)
     received = []
 
     def sender() -> None:
-        for value in range(count // pairs):
+        for value in values:
             send(value)
         if senders.wait() == 0:  # the last to finish ends every receiver
             for _ in range(pairs):
@@ -94,7 +99,7 @@ def stream(make: Callable[[], Calls], count: int, pairs: int) -> None:
         received.append(total)
 
     run(*[sender] * pairs, *[receiver] * pairs)
-    assert sum(received) == pairs * sum(range(count // pairs))
+    assert sum(received) == pairs * sum(values)
 
 
 def answers(make: Callable[[], Calls], count: int) -> None:
@@ -134,8 +139,17 @@ def test_stream(
     held = "no limit" if limit is None else f"a limit of {limit}"
     benchmark.group = f"stream, {held}, {pairs} to {pairs}, {count:,} values"
     benchmark.pedantic(
-        stream, args=(lambda: RIVALS[rival](limit), count, pairs), **ROUNDS
+        stream,
+        args=(lambda: RIVALS[rival](limit), range(count // pairs), pairs),
+        **ROUNDS,
     )
+
+
+@pytest.mark.parametrize("rival", ["aloy", "queue.Queue", "aiologic"])
+def test_kept(benchmark: Any, rival: str) -> None:
+    kept = list(range(20_000))
+    benchmark.group = f"kept, a limit of 100, 1 to 1, {len(kept):,} values"
+    benchmark.pedantic(stream, args=(lambda: RIVALS[rival](100), kept, 1), **ROUNDS)
 
 
 @pytest.mark.parametrize("rival", RIVALS)
