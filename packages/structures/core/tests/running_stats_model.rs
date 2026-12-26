@@ -5,7 +5,7 @@
 
 use std::num::NonZeroUsize;
 
-use aloy_structures_core::running_stats::{Mode, QuantileError, RunningStats};
+use aloy_structures_core::running_stats::{Mode, QuantileError, RunningStats, TimeError};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 
@@ -40,17 +40,92 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// What a time window is asked to do. Each time is given as a step past
+/// the one before, in eighths of a second, so that many values share a
+/// time or fall exactly on the edge of the window.
+#[derive(Clone, Debug)]
+enum TimedOp {
+    Push(f64, u8),
+    PushSlice(Vec<(f64, u8)>),
+    /// Looks at the window this long after its newest time.
+    Expire(u8),
+    /// Fails at a value or a time put after these, so must change nothing.
+    Refused(Vec<(f64, u8)>, Fault),
+    Clear,
+    /// Carries on with a summary rebuilt from the state.
+    Rebuild,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    Value,
+    Time,
+    /// A time before the newest; nothing is wrong while none is held.
+    Backwards,
+}
+
+fn step() -> impl Strategy<Value = u8> {
+    prop_oneof![3 => 0_u8..3, 2 => 3_u8..13]
+}
+
+fn timed_op() -> impl Strategy<Value = TimedOp> {
+    let pairs = |most| prop::collection::vec((value(), step()), 0..most);
+    let fault = prop_oneof![
+        Just(Fault::Value),
+        Just(Fault::Time),
+        Just(Fault::Backwards)
+    ];
+    prop_oneof![
+        30 => (value(), step()).prop_map(|(value, step)| TimedOp::Push(value, step)),
+        10 => pairs(40).prop_map(TimedOp::PushSlice),
+        6 => (0_u8..40).prop_map(TimedOp::Expire),
+        3 => (pairs(5), fault).prop_map(|(pairs, fault)| TimedOp::Refused(pairs, fault)),
+        1 => Just(TimedOp::Clear),
+        3 => Just(TimedOp::Rebuild),
+    ]
+}
+
 /// The reference: every value, and the textbook formulas over the last
-/// `window` of them, or all of them.
+/// `window` of them, those of the last `duration` seconds, or all of them.
 #[derive(Default)]
 struct Model {
     all: Vec<f64>,
     values: Vec<f64>,
     window: Option<usize>,
     halflife: Option<f64>,
+    duration: Option<f64>,
+    /// In a time window, the time of each of `values`.
+    times: Vec<f64>,
 }
 
 impl Model {
+    /// Whether the summary modelled keeps the values it summarises.
+    fn keeps_values(&self) -> bool {
+        self.window.is_some() || self.duration.is_some()
+    }
+
+    fn push_at(&mut self, value: f64, time: f64) {
+        self.all.push(value);
+        self.values.push(value);
+        self.times.push(time);
+        self.expire(time);
+    }
+
+    /// Lets go the values that are the duration old or more at a time.
+    fn expire(&mut self, as_of: f64) {
+        let duration = self
+            .duration
+            .expect("only a time window lets values go by time");
+        while self
+            .times
+            .first()
+            .is_some_and(|time| as_of - time >= duration)
+        {
+            self.times.remove(0);
+            self.values.remove(0);
+        }
+    }
+
     fn extend(&mut self, values: impl IntoIterator<Item = f64>) {
         for value in values {
             self.all.push(value);
@@ -94,17 +169,23 @@ impl Model {
     fn clear(&mut self) {
         self.all.clear();
         self.values.clear();
+        self.times.clear();
     }
 
-    /// The least-squares slope of the values against their positions.
+    /// The least-squares slope of the values against their positions, or
+    /// in a time window against their times, counted from the first.
     fn slope(&self) -> f64 {
-        let n = self.values.len() as f64;
-        let x_mean = (n - 1.0) / 2.0;
+        let xs: Vec<f64> = if self.duration.is_some() {
+            self.times.iter().map(|time| time - self.times[0]).collect()
+        } else {
+            (0..self.values.len()).map(|i| i as f64).collect()
+        };
+        let x_mean = xs.iter().sum::<f64>() / xs.len() as f64;
         let y_mean = self.mean();
         let (mut sxy, mut sxx) = (0.0, 0.0);
-        for (i, y) in self.values.iter().enumerate() {
-            sxy += (i as f64 - x_mean) * (y - y_mean);
-            sxx += (i as f64 - x_mean).powi(2);
+        for (x, y) in xs.iter().zip(&self.values) {
+            sxy += (x - x_mean) * (y - y_mean);
+            sxx += (x - x_mean).powi(2);
         }
         sxy / sxx
     }
@@ -149,8 +230,12 @@ fn agree(actual: f64, expected: f64, scale: f64, tolerance: f64) -> bool {
 fn check(stats: &mut RunningStats, model: &Model) -> Result<(), TestCaseError> {
     let n = model.values.len();
     prop_assert_eq!(stats.count(), n as u64);
-    if model.window.is_some() {
+    if model.keeps_values() {
         prop_assert_eq!(stats.values(), Some(model.values.clone()));
+    }
+    if model.duration.is_some() {
+        prop_assert_eq!(stats.times(), Some(model.times.clone()));
+        prop_assert_eq!(stats.newest_time(), model.times.last().copied());
     }
     let size = model.all.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
     if let (Some(&first), Some(&last)) = (model.all.first(), model.all.last()) {
@@ -192,7 +277,7 @@ fn check(stats: &mut RunningStats, model: &Model) -> Result<(), TestCaseError> {
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
     prop_assert_eq!((stats.min(), stats.max()), (min, max));
-    if model.window.is_some() {
+    if model.keeps_values() {
         for q in [0.0, 0.1, 0.5, 0.95, 1.0] {
             let expected = model.quantile(q);
             let actual = stats.quantile(q).unwrap();
@@ -223,7 +308,7 @@ fn check(stats: &mut RunningStats, model: &Model) -> Result<(), TestCaseError> {
         stats.variance(),
         variance
     );
-    if model.window.is_some() {
+    if model.keeps_values() {
         let slope = model.slope();
         prop_assert!(
             agree(
@@ -331,6 +416,16 @@ proptest! {
     ) {
         run(Mode::HalfLife(halflife), None, ops)?;
     }
+
+    #[test]
+    fn a_time_window_matches_a_model_that_keeps_every_value(
+        duration in prop_oneof![Just(0.5), Just(1.0), Just(3.0), Just(20.0)],
+        // Times near zero, and counted from 1970.
+        start in prop_oneof![Just(0.0), Just(1.7e9)],
+        ops in prop::collection::vec(timed_op(), 0..60),
+    ) {
+        run_timed(duration, start, ops)?;
+    }
 }
 
 /// Values that are not binary fractions, most of them repeated, where
@@ -348,6 +443,7 @@ fn any_mode() -> impl Strategy<Value = Mode> {
         Just(Mode::Whole),
         (1_usize..12).prop_map(|size| Mode::Window(NonZeroUsize::new(size).unwrap())),
         prop_oneof![Just(0.01), Just(0.1), Just(0.5), Just(3.0)].prop_map(Mode::HalfLife),
+        prop_oneof![Just(0.5), Just(2.0), Just(100.0)].prop_map(Mode::Duration),
     ]
 }
 
@@ -365,10 +461,29 @@ proptest! {
         batches in prop::collection::vec(prop::collection::vec(rough_value(), 1..20), 1..20),
     ) {
         let mut stats = RunningStats::new(mode);
+        // A time window's values come a quarter of a second apart.
+        let mut now = 0.0;
+        let mut tick = || {
+            now += 0.25;
+            now
+        };
         for (index, batch) in batches.iter().enumerate() {
-            match index % 3 {
-                0 => batch.iter().for_each(|&value| stats.push(value).unwrap()),
-                1 if mode == Mode::Whole => {
+            match (mode, index % 3) {
+                (Mode::Duration(_), 0) => {
+                    for &value in batch {
+                        stats.push_at(value, tick()).unwrap();
+                    }
+                }
+                (Mode::Duration(_), turn) => {
+                    let times: Vec<f64> = batch.iter().map(|_| tick()).collect();
+                    stats.push_slice_at(batch, &times).unwrap();
+                    if turn == 2 {
+                        // Sometimes long enough to empty it.
+                        stats.expire(times[0] + 2.0);
+                    }
+                }
+                (_, 0) => batch.iter().for_each(|&value| stats.push(value).unwrap()),
+                (Mode::Whole, 1) => {
                     let mut other = RunningStats::whole();
                     other.push_slice(batch).unwrap();
                     stats.merge(&other).unwrap();
@@ -378,7 +493,9 @@ proptest! {
             let rebuilt = RunningStats::from_state(stats.state());
             prop_assert!(rebuilt.is_ok(), "{:?} from {:?}", rebuilt, stats.state());
             prop_assert_eq!(rebuilt.unwrap(), stats.clone());
-            prop_assert!(stats.min() <= stats.mean() && stats.mean() <= stats.max());
+            if stats.count() > 0 {
+                prop_assert!(stats.min() <= stats.mean() && stats.mean() <= stats.max());
+            }
         }
     }
 }
@@ -426,6 +543,93 @@ fn run(mode: Mode, window: Option<usize>, ops: Vec<Op>) -> Result<(), TestCaseEr
                 model.clear();
             }
             Op::Rebuild => {
+                let rebuilt = RunningStats::from_state(stats.state()).unwrap();
+                prop_assert_eq!(&rebuilt, &stats);
+                stats = rebuilt;
+            }
+        }
+        check(&mut stats, &model)?;
+    }
+    Ok(())
+}
+
+fn run_timed(duration: f64, start: f64, ops: Vec<TimedOp>) -> Result<(), TestCaseError> {
+    let mut stats = RunningStats::new(Mode::Duration(duration));
+    let mut model = Model {
+        duration: Some(duration),
+        ..Model::default()
+    };
+    // The time of the newest push, which the next steps on from.
+    let mut now = start;
+    let mut after = |step: u8| {
+        now += f64::from(step) / 8.0;
+        now
+    };
+    for op in ops {
+        match op {
+            TimedOp::Push(value, step) => {
+                let time = after(step);
+                stats.push_at(value, time).unwrap();
+                model.push_at(value, time);
+            }
+            TimedOp::PushSlice(pairs) => {
+                let (values, times): (Vec<f64>, Vec<f64>) = pairs
+                    .into_iter()
+                    .map(|(value, step)| (value, after(step)))
+                    .unzip();
+                stats.push_slice_at(&values, &times).unwrap();
+                for (&value, &time) in values.iter().zip(&times) {
+                    model.push_at(value, time);
+                }
+            }
+            TimedOp::Expire(step) => {
+                // The newest push stays where it was, so that a push can
+                // follow at a time before this look.
+                let as_of = after(0) + f64::from(step) / 8.0;
+                stats.expire(as_of);
+                model.expire(as_of);
+            }
+            TimedOp::Refused(pairs, fault) => {
+                let newest = stats.newest_time();
+                let (mut values, mut times): (Vec<f64>, Vec<f64>) = pairs
+                    .iter()
+                    .scan(after(0), |time, &(value, step)| {
+                        *time += f64::from(step) / 8.0;
+                        Some((value, *time))
+                    })
+                    .unzip();
+                let last = times.last().copied().unwrap_or(after(0));
+                let expected = match (fault, newest) {
+                    (Fault::Value, _) => {
+                        values.push(f64::NAN);
+                        times.push(last);
+                        None
+                    }
+                    (Fault::Time, _) => {
+                        values.push(1.0);
+                        times.push(f64::INFINITY);
+                        Some(TimeError::NotFinite(times.len() - 1, f64::INFINITY))
+                    }
+                    (Fault::Backwards, Some(newest)) => {
+                        values.insert(0, 1.0);
+                        times.insert(0, newest - 0.125);
+                        Some(TimeError::WentBack(0, newest - 0.125, newest))
+                    }
+                    (Fault::Backwards, None) => continue,
+                };
+                let before = stats.state();
+                let refused = stats.push_slice_at(&values, &times);
+                match expected {
+                    Some(error) => prop_assert_eq!(refused, Err(error)),
+                    None => prop_assert!(matches!(refused, Err(TimeError::Value(_)))),
+                }
+                prop_assert_eq!(stats.state(), before);
+            }
+            TimedOp::Clear => {
+                stats.clear();
+                model.clear();
+            }
+            TimedOp::Rebuild => {
                 let rebuilt = RunningStats::from_state(stats.state()).unwrap();
                 prop_assert_eq!(&rebuilt, &stats);
                 stats = rebuilt;

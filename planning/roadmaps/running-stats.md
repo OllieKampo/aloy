@@ -9,7 +9,10 @@ time, as [`docs/structures.md`](../../docs/structures.md#runningstats)
 designs it. It takes two branches so that the time window, the first mode
 the milestone cuts, can be dropped without holding up the other three.
 0.1.0 shipped without it on 2026-12-22, so phase 2 is released as a patch
-of 0.1.
+of 0.1. In Rust it adds variants to the public enums `Mode`, `State` and
+`BadState`, which breaks callers that match them exhaustively, so the same
+release takes `aloy-structures-core`, and the `aloy` crate that re-exports
+it, to 0.2.0.
 
 ## Scope
 
@@ -24,4 +27,4 @@ of 0.1.
 | Phase | Done when | Branch | PR | Status |
 | --- | --- | --- | --- | --- |
 | 1. Whole stream, count window and half-life | Merged, with G5 met for these three modes | `claude/project-thread-3vcmgs` | #11 | Done |
-| 2. Time window | `RunningStats(duration=s)` is merged, meets G5 and is released as a patch of 0.1, or is cut with the reason in the milestone | | | Planned |
+| 2. Time window | `RunningStats(duration=s)` is merged, meets G5 and is released as a patch of 0.1, or is cut with the reason in the milestone | `claude/project-thread-3vcmgs` | #27 | In progress |
