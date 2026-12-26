@@ -1,8 +1,10 @@
 """A wheel or an sdist without both licence texts must be named.
 
 Both licences ask that their text goes with every copy of the code, and
-aloy-structures 0.1.0 reached PyPI without it. These tests write small
-archives shaped as maturin and hatchling write theirs.
+aloy-structures 0.1.0 reached PyPI without it. So must a glibc wheel that
+does not load the system's unwinder, which crashed programs on Python 3.12.
+These tests write small archives shaped as maturin and hatchling write
+theirs.
 """
 
 import io
@@ -71,3 +73,19 @@ def test_changed_text_does_not_count(tmp_path: Path) -> None:
     files["aloy-0.3.1/LICENSE-MIT"] = b"MIT"
     sdist = write_sdist(tmp_path / "aloy-0.3.1.tar.gz", files)
     assert wheels.unlicensed(sdist) == ["LICENSE-MIT"]
+
+
+@pytest.mark.parametrize(
+    ("module", "platform", "lacks"),
+    [
+        (b"\x7fELF libgcc_s.so.1 libc.so.6", "manylinux_2_28_x86_64", False),
+        (b"\x7fELF libc.so.6", "manylinux_2_28_x86_64", True),
+        (b"\x7fELF libc.so", "musllinux_1_2_x86_64", False),
+    ],
+)
+def test_glibc_wheel_without_the_systems_unwinder_is_named(
+    tmp_path: Path, module: bytes, platform: str, lacks: bool
+) -> None:
+    name = f"aloy_structures-0.1.1-cp312-abi3-{platform}.whl"
+    wheel = write_wheel(tmp_path / name, {"aloy/structures/_core.abi3.so": module})
+    assert wheels.lacks_unwinder(wheel) is lacks
