@@ -140,6 +140,7 @@ def test_stream(
 ) -> None:
     if limit is not None and rival == "queue.SimpleQueue":
         pytest.skip("it takes no limit")
+    RIVALS[rival](limit)  # a rival that is missing skips here, not while timed
     held = "no limit" if limit is None else f"a limit of {limit}"
     benchmark.group = f"stream, {held}, {pairs} to {pairs}, {count:,} values"
     benchmark.pedantic(
@@ -151,6 +152,7 @@ def test_stream(
 
 @pytest.mark.parametrize("rival", ["aloy", "queue.Queue", "aiologic"])
 def test_kept(benchmark: Any, rival: str) -> None:
+    RIVALS[rival](100)
     kept = list(range(20_000))
     benchmark.group = f"kept, a limit of 100, 1 to 1, {len(kept):,} values"
     benchmark.pedantic(stream, args=(lambda: RIVALS[rival](100), kept, 1), **ROUNDS)
@@ -158,6 +160,7 @@ def test_kept(benchmark: Any, rival: str) -> None:
 
 @pytest.mark.parametrize("rival", RIVALS)
 def test_answers(benchmark: Any, rival: str) -> None:
+    RIVALS[rival](None)
     count = 4_000
     benchmark.group = f"answers, {count:,} values"
     benchmark.pedantic(answers, args=(lambda: RIVALS[rival](None), count), **ROUNDS)
