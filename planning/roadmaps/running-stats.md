@@ -27,4 +27,4 @@ it, to 0.2.0.
 | Phase | Done when | Branch | PR | Status |
 | --- | --- | --- | --- | --- |
 | 1. Whole stream, count window and half-life | Merged, with G5 met for these three modes | `claude/project-thread-3vcmgs` | #11 | Done |
-| 2. Time window | `RunningStats(duration=s)` is merged, meets G5 and is released as a patch of 0.1, or is cut with the reason in the milestone | `claude/project-thread-3vcmgs` | | In progress |
+| 2. Time window | `RunningStats(duration=s)` is merged, meets G5 and is released as a patch of 0.1, or is cut with the reason in the milestone | `claude/project-thread-3vcmgs` | #27 | In progress |
