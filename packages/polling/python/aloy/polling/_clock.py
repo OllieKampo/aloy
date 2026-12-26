@@ -9,7 +9,7 @@ import itertools
 import math
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -26,11 +26,18 @@ NEVER = 1e9
 # How many passes of an event loop time is held for, once a fetch there is
 # woken or falls asleep. In a fetch made of tasks, one can wake the next.
 PASSES = 10
+# What happens first, of the things due at one moment. A fetch that ends as its
+# time runs out, or as its next poll falls due, is in time for both. A value is
+# in time for a call that would wait no longer.
+SLEEP, INSIDE, POLL, OUTSIDE = range(4)
+# How long to wait before looking for an event loop that has closed.
+PATIENCE = 0.01
 
 
 def check_seconds(name: str, value: object) -> None:
     """Refuse what is not a number of seconds, such as a timedelta."""
-    if not isinstance(value, Real):
+    # An abstract class is slow to ask, and most are floats.
+    if type(value) is not float and not isinstance(value, Real):
         fix = ". Pass its total_seconds()" if isinstance(value, timedelta) else ""
         raise TypeError(
             f"{name} must be a number of seconds, such as 10.0, but was {value!r}{fix}"
@@ -79,11 +86,14 @@ class Stepped(Protocol):
 
 
 class Nap:
-    """One wait on a manual clock, by a fetch."""
+    """One wait on a manual clock, by a fetch or by a call that reads a source."""
 
-    def __init__(self, until: int, sleeper: Sleeper, wake: Callable[[], None]) -> None:
-        # Of the naps that end at one moment, the one begun first ends first.
-        self.order = (until, next(_naps))
+    def __init__(
+        self, until: float, sleeper: Sleeper, wake: Callable[[], object], rank: int
+    ) -> None:
+        # Of the naps that end at one moment, the lowest rank ends first, and
+        # then the one begun first.
+        self.order = (until, rank, next(_naps))
         self.until = until
         self.sleeper = sleeper
         self.wake = wake
@@ -99,9 +109,12 @@ _naps = itertools.count()
 
 
 class Sleeper:
-    """A fetch, as the manual clock that it may sleep on sees it."""
+    """A fetch, as the manual clock that it may sleep on sees it.
 
-    def __init__(self, clock: HandClock, sources: Stepped) -> None:
+    With no ``sources``, it is a call that reads one, from outside a fetch.
+    """
+
+    def __init__(self, clock: HandClock, sources: Stepped | None) -> None:
         self.clock = clock
         self.sources = sources
         # It is asleep while it has any. An async one can have several.
@@ -109,8 +122,20 @@ class Sleeper:
         self.ended = False
 
 
-# The fetch that runs here, if a poller on a manual clock started it.
-sleeper_here: ContextVar[Sleeper | None] = ContextVar("sleeper_here", default=None)
+class Running(Protocol):
+    """A fetch, as the code that it runs sees it."""
+
+    sleeper: Sleeper | None
+    # It has not returned, though its time may be up.
+    running: bool
+
+    @property
+    def source(self) -> object:
+        """What it fetches."""
+
+
+# The fetch that runs here, if a poller started it.
+fetch_here: ContextVar[Running | None] = ContextVar("fetch_here", default=None)
 
 
 class HandClock:
@@ -129,6 +154,8 @@ class HandClock:
         self._naps: list[Nap] = []
         self._advancing = False
         self._awake = 0
+        # How often time is held for an event loop, which counts as awake.
+        self._holds: Counter[asyncio.AbstractEventLoop] = Counter()
         self._changed = threading.Condition()
         # Told once when no fetch is awake.
         self._listener: Callable[[], object] | None = None
@@ -167,39 +194,69 @@ class HandClock:
                     self._listener()
                     self._listener = None
 
-    def on_loop(self, loop: asyncio.AbstractEventLoop, do: Callable[[], None]) -> None:
-        """Run ``do`` on the event loop, with time held until it takes effect."""
+    def on_loop(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        do: Callable[[], None],
+        passes: int = PASSES,
+    ) -> None:
+        """Run ``do`` on the event loop, with time held until it takes effect.
+
+        That is after some more passes of the loop, or once it has closed.
+        """
 
         def run() -> None:
             try:
                 do()
             finally:
-                self.leave_soon(loop)
+                self._pass(loop, passes)
 
-        self.enter()
+        with self._changed:
+            self._awake += 1
+            self._holds[loop] += 1
         try:
             loop.call_soon_threadsafe(run)
         except RuntimeError:
             # The loop has closed, so nothing will run there to wait for.
-            self.leave()
+            self._release(loop)
             raise
 
-    def leave_soon(self, loop: asyncio.AbstractEventLoop, passes: int = PASSES) -> None:
-        """Call ``leave`` once the event loop has made some passes."""
-        if passes == 0:
-            self.leave()
+    def leave_by(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Call ``leave``, with time held until the event loop's next pass."""
+        self.on_loop(loop, lambda: None, passes=0)
+        self.leave()
+
+    def _pass(self, loop: asyncio.AbstractEventLoop, left: int) -> None:
+        if left == 0:
+            self._release(loop)
         else:
-            loop.call_soon(self.leave_soon, loop, passes - 1)
+            loop.call_soon(self._pass, loop, left - 1)
+
+    def _release(self, loop: asyncio.AbstractEventLoop) -> None:
+        with self._changed:
+            if self._holds[loop] == 1:
+                del self._holds[loop]
+            else:
+                self._holds[loop] -= 1
+            self.leave()
+
+    def _release_closed(self) -> None:
+        """Hold time no longer for a loop that closed before its passes."""
+        with self._changed:
+            for loop in [loop for loop in self._holds if loop.is_closed()]:
+                for _ in range(self._holds[loop]):
+                    self._release(loop)
 
     async def settle(self) -> None:
-        """Let the running event loop finish each ``on_loop`` and ``leave_soon``."""
+        """Let the running event loop finish each ``on_loop``."""
         for _ in range(PASSES + 2):
             await asyncio.sleep(0)
 
     def wait_for_quiet(self) -> None:
         """Block until no fetch is awake."""
         with self._changed:
-            self._changed.wait_for(lambda: self._awake == 0)
+            while not self._changed.wait_for(lambda: self._awake == 0, PATIENCE):
+                self._release_closed()
 
     async def wait_for_quiet_async(self) -> None:
         """Wait on the event loop until no fetch is awake."""
@@ -207,30 +264,43 @@ class HandClock:
         while True:
             told = loop.create_future()
             with self._changed:
+                self._release_closed()
                 if self._awake == 0:
                     return
                 self._listener = functools.partial(
                     loop.call_soon_threadsafe, resolve, told
                 )
+            patience = loop.call_later(PATIENCE, resolve, told)
             try:
                 await told
             finally:
+                patience.cancel()
                 self._listener = None
 
     @contextmanager
     def moving(self, seconds: float) -> Iterator[Iterator[None]]:
         """Give an iterator that moves time on, one thing due after another.
 
-        The caller waits for quiet after each.
+        The caller waits for quiet at each step, the first of which moves
+        nothing: a fetch that was asked for may be awake.
         """
         check_seconds("the time to move on by", seconds)
         if not 0 <= seconds < math.inf:
             raise ValueError(f"time moves on by 0 or more seconds, not by {seconds!r}")
+        here = fetch_here.get()
+        sleeper = None if here is None else here.sleeper
+        in_fetch = sleeper is not None and sleeper.clock is self and not sleeper.ended
         with self._changed:
+            if in_fetch:
+                raise RuntimeError(
+                    "time stands still while a fetch or a predicate runs, so neither "
+                    "can advance its clock. A fetch that takes time calls clock.sleep"
+                )
             if self._advancing:
                 raise RuntimeError(
                     "this clock is being advanced already, and one call at a time "
-                    "can do so. A fetch that should take time calls clock.sleep"
+                    "can do so. Let that call return first, or give each test a "
+                    "clock of its own"
                 )
             self._advancing = True
         try:
@@ -239,6 +309,7 @@ class HandClock:
             self._advancing = False
 
     def _moves(self, end: int) -> Iterator[None]:
+        yield
         while (move := self._next_move(end)) is not None:
             move()
             yield
@@ -255,10 +326,8 @@ class HandClock:
             dues = [due for each in driven if (due := each.next_due()) is not None]
             due = min(dues, default=NEVER)
             falls = round(due * SECOND)
-            # A fetch that ends as its time runs out, or as its next poll falls
-            # due, is in time for both. So naps end first.
-            if nap is not None and nap.until <= min(falls, end):
-                self._time = max(self._time, nap.until)
+            if nap is not None and nap.until <= end and nap.order < (falls, POLL):
+                self._time = max(self._time, int(nap.until))
                 return functools.partial(self.wake, nap)
             if falls > end or not dues:
                 return None
@@ -271,7 +340,8 @@ class HandClock:
 
     def sleeper(self, method: str) -> Sleeper:
         """Return the fetch that is calling ``method``."""
-        sleeper = sleeper_here.get()
+        here = fetch_here.get()
+        sleeper = None if here is None else here.sleeper
         if sleeper is None or sleeper.clock is not self:
             raise RuntimeError(
                 f"{method} is for a fetch that a poller on this clock has started. "
@@ -282,25 +352,27 @@ class HandClock:
     def nap(
         self,
         sleeper: Sleeper,
-        seconds: float,
-        wake: Callable[[], None],
+        until: int | None,
+        wake: Callable[[], object],
         leave: Callable[[], object],
+        rank: int = SLEEP,
     ) -> Nap | None:
-        """Put a fetch to sleep, and call ``leave`` if it is now all asleep."""
-        check_seconds("the time to sleep", seconds)
-        if not 0 <= seconds < math.inf:
-            raise ValueError(f"a fetch sleeps for 0 or more seconds, not {seconds!r}")
-        if seconds == 0:
-            return None
+        """Put a fetch to sleep, and call ``leave`` if it is now all asleep.
+
+        It sleeps until that time, or until it is woken if there is none.
+        """
         with self._changed:
-            if sleeper.sources.stopped:
+            if sleeper.sources is not None and sleeper.sources.stopped:
                 # Let a fetch that is being cancelled clean up, with no wait. A
                 # task that it left behind could go on like that for ever.
                 if sleeper.ended:
                     raise RuntimeError("the poller of the fetch has stopped")
                 return None
-            nap = Nap(self._time + round(seconds * SECOND), sleeper, wake)
-            heapq.heappush(self._naps, nap)
+            if until is not None and until <= self._time:
+                return None
+            nap = Nap(math.inf if until is None else until, sleeper, wake, rank)
+            if until is not None:
+                heapq.heappush(self._naps, nap)
             if not sleeper.ended:
                 sleeper.naps.add(nap)
                 if len(sleeper.naps) == 1:

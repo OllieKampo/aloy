@@ -13,6 +13,8 @@ A fresh local copy of remote state, with its age and status.
   keeps each `Source` fetched.
 - Every value must say how old it is and whether the last fetch worked: a
   `Reading` does.
+- Some callers cannot use an old value: `get(max_age=...)` and `refresh()`
+  fetch now, once for all who ask, and `wait_for(...)` waits for a value.
 - You want to test such code without waiting: move a `ManualClock` by hand.
 - A service has to answer its own clients quickly from data it polls
   elsewhere.
@@ -44,7 +46,8 @@ def read_battery() -> float:
 
 
 battery = Source(read_battery, interval=10.0, timeout=2.0)
-with Poller(battery):  # or `async with`, on asyncio
+with Poller(battery) as poller:  # or `async with`, on asyncio
+    poller.wait_until_ready(timeout=5.0)
     ...  # serve requests, each of which reads the battery without waiting:
     reading = battery.latest()
     if reading.status != "empty":

@@ -18,6 +18,8 @@ class aloy.polling.Poller(*sources, clock=None)
     def __init__(self, *sources, clock=None)
     def __reduce__(self)
     def __repr__(self)
+    def wait_until_ready(self, timeout)
+    def wait_until_ready_async(self, timeout)
 class aloy.polling.Reading(value=..., *, at=None, age=0.0, status='fresh', error=None)
     extends typing.Generic
     def __eq__(self, other)
@@ -38,6 +40,12 @@ class aloy.polling.Source(fetch, *, interval, timeout=None, fresh_for=None, name
     def __init__(self, fetch, *, interval, timeout=None, fresh_for=None, name=None)
     def __reduce__(self)
     def __repr__(self)
+    def get(self, *, max_age=None, timeout=None)
+    def get_async(self, *, max_age=None, timeout=None)
     def latest(self)
     name: property
+    def refresh(self, *, timeout=None)
+    def refresh_async(self, *, timeout=None)
+    def wait_for(self, predicate, *, timeout)
+    def wait_for_async(self, predicate, *, timeout)
 aloy.polling.__version__: str
