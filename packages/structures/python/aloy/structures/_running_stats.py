@@ -24,8 +24,8 @@ class RunningStats(_core.RunningStats):
       the moment it is made, so a stream that stops empties itself.
       ``push(value, time=t)`` is for values with times of their own, such
       as log records, in seconds on any scale: no clock is read, and the
-      window is the s seconds up to the newest time pushed. The first push
-      decides which way a summary is timed.
+      window is the s seconds up to the newest time pushed. The first
+      value decides which way a summary is timed.
     - ``RunningStats(halflife=n)``: every value, weighted so that one pushed
       n values ago counts half as much as the newest. The weights are
       normalised as ``pandas.Series.ewm(halflife=n)`` does at its defaults,
@@ -80,7 +80,11 @@ class RunningStats(_core.RunningStats):
     True
 
     Reads, every one O(1) unless it says otherwise. In a window, by count
-    or by time, they describe the values it holds.
+    or by time, they describe the values it holds. A read of a window timed
+    by the clock first lets go each value that has grown too old, once per
+    value pushed, and two such reads are of two moments: the window can
+    empty between ``count`` and ``mean``. Figures that must agree with one
+    another are worked out from one ``values()``.
 
     - ``count``, ``sum``, ``mean``: the basic summary. ``sum`` is 0.0 for
       no values. With a half-life, ``count`` is every value pushed and
@@ -94,7 +98,7 @@ class RunningStats(_core.RunningStats):
     - ``skewness``, ``kurtosis``: as ``scipy.stats.skew`` and
       ``scipy.stats.kurtosis`` give them by default, so a normal
       distribution has a kurtosis of 0. Not with a half-life. In a window,
-      O(n) when first read after a push.
+      O(n) when first read after its values change.
     - ``zscore(value)``: how many standard deviations ``value`` lies from
       the mean, ``(value - mean) / stdev``. When the values summarised are
       all equal, ``stdev`` is 0 and that division has no answer, so it
@@ -104,10 +108,11 @@ class RunningStats(_core.RunningStats):
       nan.
     - ``slope``: in a window, the least-squares trend, as the change per
       value, or per second in a time window, where it is nan while every
-      value has the same time. O(n) when first read after a push.
+      value has the same time. O(n) when first read after its values
+      change.
     - ``quantile(q)``: in a window, the value below which a fraction q of
       its values lie, interpolated as ``numpy.quantile`` does by default.
-      O(n log n) when first read after a push.
+      O(n log n) when first read after its values change.
     - ``values()``: in a window, a copy of its values, oldest first, as an
       ``array.array`` that NumPy wraps without converting each element.
       O(n).
@@ -127,8 +132,8 @@ class RunningStats(_core.RunningStats):
     - ``clear()``: empty the summary, keeping its settings. O(1).
 
     ``zscore_many`` and ``quantile_many`` answer for many values in one
-    call. Results computed from a window's values are kept until the next
-    push, so reading several quantiles sorts the window once.
+    call. Results computed from a window's values are kept until those
+    change, so reading several quantiles sorts the window once.
 
     An empty summary reads as nan, and so does a statistic that needs more
     values than it has, such as the variance of one value: monitoring code
@@ -149,25 +154,27 @@ class RunningStats(_core.RunningStats):
     clock and the caller's times share no zero, so giving ``time`` to a
     summary timed by the clock, or leaving it out of one timed by the
     caller, raises ``ValueError``; ``clear()`` lets the next push decide
-    again. The clock is looked up as ``time.monotonic`` at each call, so a
+    again. A ``time`` that is a date or a timedelta, NumPy's included, raises
+    ``TypeError``. The clock is looked up as ``time.monotonic`` at each call, so a
     test can put its own in its place.
 
     A summary can be shared between threads, on free-threaded builds too:
     every call is atomic, reads included.
 
-    ``RunningStats(values, window=n)`` starts with values pushed, and
+    ``RunningStats(values, window=n)`` starts with values pushed, which in a
+    time window is by the clock: make one empty to give them ``times``.
     ``RunningStats(other)`` copies another summary, settings included, as
     ``copy.copy`` does. Given settings too, it pushes another window's
-    values. ``state()`` gives the summary as a dict that JSON can store, and
-    ``RunningStats.from_state(state)`` rebuilds it. The rebuilt summary
-    reads the same, but for the last digit of a window's mean and variance,
-    which are recomputed from its values, and later pushes can round
-    differently in the last digit. A summary pickles, compares equal to
-    another with the same state, and cannot be hashed because it changes.
-    A time window's state holds its times. Those of the clock are readings
-    of ``time.monotonic()``, which mean nothing on another machine or once
-    this one restarts, so a window that must outlive that is timed by the
-    caller, with ``time.time()`` for instance.
+    values, though not their times. ``state()`` gives the summary as a dict
+    that JSON can store, and ``RunningStats.from_state(state)`` rebuilds it.
+    The rebuilt summary reads the same, but for the last digit of a window's
+    mean and variance, which are recomputed from its values, and later
+    pushes can round differently in the last digit. A summary pickles,
+    compares equal to another with the same state, and cannot be hashed
+    because it changes. A time window's state holds its times. Those of the
+    clock are readings of ``time.monotonic()``, which mean nothing on
+    another machine or once this one restarts, so a window that must outlive
+    that is timed by the caller, with ``time.time()`` for instance.
     Values beyond about 1e154 overflow the sums of their squares: the
     variance reads inf, and the summary cannot be rebuilt from its state.
     """

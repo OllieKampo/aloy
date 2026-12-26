@@ -13,7 +13,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from unittest import mock
@@ -1038,6 +1038,19 @@ class Clock:
         return self.now
 
 
+class TickingClock:
+    """A clock that runs on a millisecond each time any thread reads it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._ticks = 0
+
+    def __call__(self) -> float:
+        with self._lock:
+            self._ticks += 1
+            return self._ticks / 1_000
+
+
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     clock = Clock()
@@ -1191,13 +1204,13 @@ def test_the_first_push_decides_how_a_time_window_is_timed(clock: Clock) -> None
     with pytest.raises(
         ValueError,
         match=r"^push got time=5\.0, but this summary's values are timed by the "
-        r"clock, since its first push gave no time" + fix,
+        r"clock, since the first came without a time" + fix,
     ):
         by_clock.push(2.0, time=5.0)
     with pytest.raises(
         ValueError,
         match=r"^push_many got times, but this summary's values are timed by the "
-        r"clock, since its first push gave no time" + fix,
+        r"clock, since the first came without a time" + fix,
     ):
         by_clock.push_many([2.0], times=[5.0])
     assert by_clock.values() == array.array("d", [1.0])
@@ -1330,6 +1343,13 @@ def test_a_large_block_with_times_is_summarised_in_one_call() -> None:
     assert stats.all_time_max == 96.0
 
 
+TIME_FIX = (
+    r"; for a datetime pass its timestamp\(\), for a timedelta its "
+    r"total_seconds\(\), and for NumPy's dates subtract a start and divide by "
+    r"np\.timedelta64\(1, 's'\)$"
+)
+
+
 @pytest.mark.parametrize(
     ("values", "times", "error", "pattern"),
     [
@@ -1388,7 +1408,14 @@ def test_a_large_block_with_times_is_summarised_in_one_call() -> None:
             [8, "9"],
             TypeError,
             r"^push_many takes times as numbers of seconds, but time 1 is '9' \(str\); "
-            r"nothing was pushed$",
+            r"nothing was pushed" + TIME_FIX,
+        ),
+        (
+            [1, 2],
+            [8, datetime(2026, 12, 26, tzinfo=UTC)],
+            TypeError,
+            r"^push_many takes times as numbers of seconds, but time 1 is "
+            r"datetime\.datetime\(.*\) \(datetime\); nothing was pushed" + TIME_FIX,
         ),
         (
             [1, 2],
@@ -1417,8 +1444,7 @@ def test_push_many_refuses_times_it_cannot_use_and_pushes_nothing(
             "now",
             TypeError,
             r"^push takes time as a number of seconds, as time\.monotonic\(\) gives, "
-            r"but got 'now' \(str\); for a datetime pass its timestamp\(\), and for a "
-            r"timedelta its total_seconds\(\)$",
+            r"but got 'now' \(str\)" + TIME_FIX,
         ),
         (
             timedelta(seconds=3),
@@ -1449,6 +1475,41 @@ def test_push_refuses_a_time_it_cannot_use(
     with pytest.raises(error, match=pattern):
         stats.push(1.0, time=at)  # type: ignore[arg-type]
     assert stats.state() == before
+
+
+def test_a_numpy_date_is_refused_by_its_type() -> None:
+    # As the next test, where NumPy is not installed.
+    date = type("datetime64", (), {"__module__": "numpy", "__float__": lambda _: 1e18})
+    stats = RunningStats(duration=60)
+    with pytest.raises(TypeError, match=r"^push takes time as a number of seconds"):
+        stats.push(1.0, time=date())
+    with pytest.raises(TypeError, match=r"^push_many takes times as numbers of sec"):
+        stats.push_many([1.0], times=[date()])
+    assert stats.state() == {"duration": 60.0}
+
+
+def test_numpy_times_in_nanoseconds_are_refused() -> None:
+    # float() takes these, as so many nanoseconds, and refuses other units.
+    np = pytest.importorskip("numpy")
+    start = np.datetime64("2026-12-26T00:00:00", "ns")
+    dates = start + np.arange(3) * np.timedelta64(1, "s")
+    stats = RunningStats(duration=60)
+    for at in (dates[1], dates[1] - start, dates[1].astype("datetime64[s]")):
+        with pytest.raises(TypeError, match=r"^push takes time as a number of sec"):
+            stats.push(1.0, time=at)
+    for times in (dates, dates - start, list(dates), dates.astype("datetime64[ms]")):
+        with pytest.raises(
+            TypeError,
+            match=r"^push_many takes times as numbers of seconds, but time 0 is "
+            r".*; nothing was pushed" + TIME_FIX,
+        ):
+            stats.push_many([1.0, 2.0, 3.0], times=times)
+    assert stats.state() == {"duration": 60.0}
+    # As the message says to.
+    stats.push_many([1.0, 2.0, 3.0], (dates - start) / np.timedelta64(1, "s"))
+    stats.push(4.0, np.float64(3.0))
+    stats.push(5.0, np.int64(4))
+    assert stats.state()["times"] == [0.0, 1.0, 2.0, 3.0, 4.0]
 
 
 @pytest.mark.parametrize(
@@ -1646,6 +1707,23 @@ def test_a_rebuilt_clock_window_goes_on_by_the_clock(clock: Clock) -> None:
     assert rebuilt.values() == array.array("d", [2.0])
     with pytest.raises(ValueError, match="timed by the clock"):
         rebuilt.push(3.0, time=1_011.0)
+
+
+def test_a_clock_window_equals_its_copy_while_the_clock_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A value that leaves between two readings of the clock would be in one
+    # side of a comparison and not in the other.
+    monkeypatch.setattr(time, "monotonic", TickingClock())
+    stats = RunningStats(duration=0.05)
+    for _ in range(200):
+        stats.push(1.0)
+        twin = copy.copy(stats)
+        assert twin == stats
+        assert stats == twin
+        assert stats == RunningStats.from_state(stats.state())
+    assert stats != RunningStats(window=3)
+    assert RunningStats(window=3) != stats
 
 
 def test_time_windows_are_equal_when_timed_alike(clock: Clock) -> None:
@@ -2324,19 +2402,6 @@ def test_threads_sharing_a_window_keep_it_whole() -> None:
     run_threads(threads, work)
     assert stats.count == 100
     assert stats.all_time_max == threads - 1
-
-
-class TickingClock:
-    """A clock that runs on a millisecond each time any thread reads it."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._ticks = 0
-
-    def __call__(self) -> float:
-        with self._lock:
-            self._ticks += 1
-            return self._ticks / 1_000
 
 
 def test_threads_sharing_a_time_window_keep_it_whole(

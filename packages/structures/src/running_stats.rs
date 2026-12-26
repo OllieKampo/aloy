@@ -130,7 +130,7 @@ fn mixed(call: &str, given: Option<&str>) -> PyErr {
     let why = match given {
         Some(given) => format!(
             "{call} got {given}, but this summary's values are timed by the clock, since \
-             its first push gave no time"
+             the first came without a time"
         ),
         None => format!(
             "{call} needs a time for each value here, because this summary's values were \
@@ -159,25 +159,52 @@ fn clock_now(py: Python<'_>) -> PyResult<f64> {
     }
 }
 
+/// What to pass for a date or a length of time, for every message that
+/// refuses one as a time.
+const TIME_FIX: &str = "for a datetime pass its timestamp(), for a timedelta its \
+     total_seconds(), and for NumPy's dates subtract a start and divide by \
+     np.timedelta64(1, 's')";
+
+/// Whether this is a NumPy date or length of time. One counted in
+/// nanoseconds, as pandas counts them, converts to a float of that many
+/// nanoseconds without complaint, where every other unit is refused.
+fn is_numpy_time(object: &Bound<'_, PyAny>) -> bool {
+    if object.is_instance_of::<PyFloat>() || object.is_instance_of::<PyInt>() {
+        return false;
+    }
+    let class = object.get_type();
+    class
+        .name()
+        .is_ok_and(|name| name == "datetime64" || name == "timedelta64")
+        && class.module().is_ok_and(|module| module == "numpy")
+}
+
+/// Converts a time to a float, if it is a number of seconds.
+fn seconds_from(object: &Bound<'_, PyAny>) -> PyResult<f64> {
+    if is_numpy_time(object) {
+        return Err(PyTypeError::new_err("not a number of seconds"));
+    }
+    object.extract::<f64>()
+}
+
 /// Converts the `time` of one value for `call`, or explains why it cannot
 /// be one.
 fn time_from(object: &Bound<'_, PyAny>, call: &str) -> PyResult<f64> {
-    match object.extract::<f64>() {
-        Ok(time) => Ok(time),
-        Err(error) if error.is_instance_of::<PyOverflowError>(object.py()) => {
-            Err(PyOverflowError::new_err(format!(
+    seconds_from(object).map_err(|error| {
+        if error.is_instance_of::<PyOverflowError>(object.py()) {
+            PyOverflowError::new_err(format!(
                 "{call} takes a time that fits in a float, at most about 1.8e308, but got \
                  {}; count the seconds from a later start",
                 describe(object)
-            )))
+            ))
+        } else {
+            PyTypeError::new_err(format!(
+                "{call} takes time as a number of seconds, as time.monotonic() gives, but \
+                 got {}; {TIME_FIX}",
+                describe(object)
+            ))
         }
-        Err(_) => Err(PyTypeError::new_err(format!(
-            "{call} takes time as a number of seconds, as time.monotonic() gives, but \
-             got {}; for a datetime pass its timestamp(), and for a timedelta its \
-             total_seconds()",
-            describe(object)
-        ))),
-    }
+    })
 }
 
 /// The error for values pushed with times that the core refused. `mode` is
@@ -306,8 +333,12 @@ fn element_error(
         Bulk::Ask(_) => "",
     };
     if error.is_instance_of::<PyTypeError>(py) {
+        let fix = match bulk {
+            Bulk::Push | Bulk::Ask(_) => String::new(),
+            Bulk::Times => format!("; {TIME_FIX}"),
+        };
         PyTypeError::new_err(format!(
-            "{call} takes {each}, but {one} {index} is {}{outcome}",
+            "{call} takes {each}, but {one} {index} is {}{outcome}{fix}",
             describe(element)
         ))
     } else if error.is_instance_of::<PyOverflowError>(py) {
@@ -382,8 +413,11 @@ fn values_from(object: &Bound<'_, PyAny>, call: &str, bulk: Bulk) -> PyResult<Ve
     let mut values = Vec::with_capacity(object.len().unwrap_or(0));
     for (index, element) in iterator.enumerate() {
         let element = element?;
-        let value = value_from(&element, call)
-            .map_err(|error| element_error(&element, call, bulk, index, error))?;
+        let value = match bulk {
+            Bulk::Push | Bulk::Ask(_) => value_from(&element, call),
+            Bulk::Times => seconds_from(&element),
+        }
+        .map_err(|error| element_error(&element, call, bulk, index, error))?;
         values.push(value);
     }
     Ok(values)
@@ -983,7 +1017,7 @@ impl RunningStats {
     /// Runs `work` under the lock, on the summary as it stands now: a time
     /// window timed by the clock first lets go the values that are too
     /// old. Reads take the summary mutably too: a window keeps what it
-    /// computes on reading until the next push.
+    /// computes on reading until its values change.
     #[inline]
     fn with_held<R>(&self, py: Python<'_>, work: impl FnOnce(&mut Held) -> R) -> PyResult<R> {
         let mut held = self.lock(py);
@@ -991,23 +1025,18 @@ impl RunningStats {
             return Ok(work(&mut held));
         }
         drop(held);
-        self.with_held_as_of(py, clock_now(py)?, work)
+        Ok(self.with_held_as_of(py, clock_now(py)?, work))
     }
 
     /// `with_held` for a time window timed by the clock, which read `now`.
     #[inline(never)]
-    fn with_held_as_of<R>(
-        &self,
-        py: Python<'_>,
-        now: f64,
-        work: impl FnOnce(&mut Held) -> R,
-    ) -> PyResult<R> {
+    fn with_held_as_of<R>(&self, py: Python<'_>, now: f64, work: impl FnOnce(&mut Held) -> R) -> R {
         let mut held = self.lock(py);
         // Another thread can have changed how it is timed since.
         if held.timing == Timing::Clock {
             held.stats.expire(now);
         }
-        Ok(work(&mut held))
+        work(&mut held)
     }
 
     /// As `with_held`, for work that needs only the summary.
@@ -1365,7 +1394,7 @@ impl RunningStats {
     /// values and when every value is the same.
     ///
     /// Cost: O(1) for a whole stream; O(n) for a window of n values, then
-    /// O(1) until the next push.
+    /// O(1) until its values change.
     #[getter]
     fn skewness(&self, py: Python<'_>) -> PyResult<f64> {
         let (skewness, mode) = self.with(py, |stats| (stats.skewness(), stats.mode()))?;
@@ -1388,7 +1417,7 @@ impl RunningStats {
     /// nan below two values, and in a time window while every value has
     /// the same time.
     ///
-    /// Cost: O(n) for a window of n values, then O(1) until the next push.
+    /// Cost: O(n) for a window of n values, then O(1) until its values change.
     #[getter]
     fn slope(&self, py: Python<'_>) -> PyResult<f64> {
         let (slope, mode) = self.with(py, |stats| (stats.slope(), stats.mode()))?;
@@ -1546,8 +1575,17 @@ impl RunningStats {
         if std::ptr::eq(self, other) {
             return Ok(true);
         }
-        let mine = self.with_held(py, |held| (held.stats.state(), held.timing))?;
-        other.with_held(py, |theirs| (theirs.stats.state(), theirs.timing) == mine)
+        // Both are taken as of one reading of the clock: a value that went
+        // between two would be in one and not in the other. Any reading
+        // does for summaries that it does not time.
+        let by_clock = |stats: &Self| stats.lock(py).timing == Timing::Clock;
+        let now = if by_clock(self) || by_clock(other) {
+            clock_now(py)?
+        } else {
+            f64::NEG_INFINITY
+        };
+        let mine = self.with_held_as_of(py, now, |held| (held.stats.state(), held.timing));
+        Ok(other.with_held_as_of(py, now, |held| (held.stats.state(), held.timing) == mine))
     }
 
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
