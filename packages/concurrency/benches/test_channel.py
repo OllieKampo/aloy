@@ -27,6 +27,8 @@ asyncio tasks as well. Both are reported whatever they show.
 from __future__ import annotations
 
 import queue
+import sys
+import sysconfig
 import threading
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -56,6 +58,8 @@ def simple(limit: int | None) -> Calls:
 
 
 def aiologic(limit: int | None) -> Calls:
+    if sys.version_info >= (3, 15) and sysconfig.get_config_var("Py_GIL_DISABLED"):
+        pytest.skip("aiologic 0.17.1 loses values here, and the race never ends")
     library = pytest.importorskip("aiologic", reason="install the bench group")
     if limit is None:
         waiting = library.SimpleQueue()

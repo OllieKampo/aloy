@@ -4,6 +4,12 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-26 · `Channel`'s binding has the one `unsafe` block in the repository. On free-threaded Python it counts the channel's reference to a value among those of other threads, not among the sender's. `unsafe` stays denied everywhere else.
+  Why: a receiver that drops a sender's reference has to hand it back under a lock inside Python, and the two threads fight over that lock. On AMD processors a value took 0.8 µs that way and takes 0.2 µs without it. Five ways round it without `unsafe` gained nothing.
+
+2026-12-26 · `aloy-concurrency` ships a fourth wheel kind, `cp315t`, for free-threaded 3.15 alone. Its `abi3t` wheel stays, for 3.15 with the GIL and for later Pythons. A release without the fourth is refused like any other that is not whole. This adds to the entry of 2026-12-10 on PyO3's features and to those of 2026-12-22 on whole releases.
+  Why: the `abi3t` wheel sees nothing of how Python counts references, so it cannot have the `unsafe` block, and a channel on 3.15t would stay slow.
+
 2026-12-25 · In concurrency, a value enters or leaves a channel only while the thread holds the interpreter. A waiting thread lets go of it only to sleep, and takes its value once it has the interpreter again.
   Why: Python's garbage collector counts the references a channel holds. A thread that took a value during the count, without the interpreter, had the value finalised while it was still in use, in 5% of tries on a free-threaded build.
 

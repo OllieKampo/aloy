@@ -10,6 +10,7 @@ import random
 import signal
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import weakref
@@ -17,13 +18,14 @@ from collections import deque
 from collections.abc import Callable, Collection, Iterator
 from datetime import timedelta
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aloy.concurrency import Channel, ChannelClosed
+from aloy.concurrency import Channel, ChannelClosed, _core
 
 # Far longer than any wait here should last, so that a lost wake-up fails a
 # test and does not hang it.
@@ -676,3 +678,68 @@ def test_a_value_on_its_way_is_never_taken_for_garbage() -> None:
         timeout=LONG,
     )
     assert (result.stdout.split(), result.stderr) == (["1200", "0"], "")
+
+
+def test_every_reference_to_a_value_is_given_back() -> None:
+    channel: Channel[object] = Channel()
+    for value in [object(), ["a list"], "text" * 9, 10**9, None, int]:
+        before = sys.getrefcount(value)
+        channel.send(value)
+        assert channel.receive() is value
+        assert sys.getrefcount(value) == before
+
+
+def test_a_value_is_finalised_once_its_last_thread_drops_it() -> None:
+    class Value:
+        pass
+
+    channel: Channel[Value] = Channel()
+    alive: list[weakref.ref[Value]] = []
+
+    def send() -> None:
+        for _ in range(1000):
+            value = Value()
+            alive.append(weakref.ref(value))
+            channel.send(value)
+        channel.close()
+
+    threads = start(send)
+    for value in channel:
+        assert value is not None
+    finish(threads)
+    del value
+    gc.collect()
+    assert [ref for ref in alive if ref() is not None] == []
+
+
+@pytest.mark.skipif(
+    bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+    and "abi3t" in Path(_core.__file__).name,
+    reason="a wheel for many Pythons cannot see how this one counts references",
+)
+def test_a_receiver_frees_a_value_without_its_sender() -> None:
+    # Held as the sender's, the value would wait for the sender to free it.
+    # On AMD processors that made a channel four times as slow.
+    class Value:
+        pass
+
+    channel: Channel[Value] = Channel()
+    freed_by: list[int] = []
+    dropped, received = threading.Event(), threading.Event()
+
+    def send() -> None:
+        value = Value()
+        weakref.finalize(value, lambda: freed_by.append(threading.get_ident()))
+        channel.send(value)
+        del value
+        dropped.set()
+        received.wait(LONG)
+
+    threads = start(send)
+    value = channel.receive(timeout=LONG)
+    assert dropped.wait(LONG)
+    del value
+    freed_early = list(freed_by)
+    received.set()
+    finish(threads)
+    assert freed_early == [threading.get_ident()]

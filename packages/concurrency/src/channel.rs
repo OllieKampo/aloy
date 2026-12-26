@@ -129,6 +129,45 @@ fn timeout_from(object: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Duration>>
     Ok(Some(Duration::from_secs_f64(seconds)))
 }
 
+/// Makes the channel's reference to a value.
+#[cfg(not(all(Py_GIL_DISABLED, not(Py_LIMITED_API))))]
+fn hold(value: &Bound<'_, PyAny>) -> Py<PyAny> {
+    value.clone().unbind()
+}
+
+/// Makes the channel's reference to a value.
+///
+/// Without the GIL, Python counts the references of the thread that made an
+/// object apart from those of all others. The receiver drops this one, so it
+/// is counted among the others from the start. Counted as the sender's, it
+/// would have to go back: the receiver would queue the value for the sender
+/// under a lock that both then fight over, which on some processors takes
+/// longer than all else that a channel does.
+///
+/// Only a build for one version of Python sees the counts, so tools/wheels.py
+/// builds one for each free-threaded version. A later one needs its own, and
+/// a look at whether `Py_INCREF` there still does what this does.
+#[cfg(all(Py_GIL_DISABLED, not(Py_LIMITED_API)))]
+#[allow(unsafe_code)]
+fn hold(value: &Bound<'_, PyAny>) -> Py<PyAny> {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    /// One reference in `ob_ref_shared`, whose low two bits are flags.
+    const ONE: isize = 1 << 2;
+
+    let object = value.as_ptr();
+    // SAFETY: `value` keeps the object alive. This is what `Py_INCREF` does
+    // on a thread that did not make the object, and Python allows that on any
+    // thread. An immortal object, whose local count is the largest, is left
+    // alone, as there. The new reference is then owned by what is returned.
+    unsafe {
+        if (*object).ob_ref_local.load(Relaxed) != u32::MAX {
+            (*object).ob_ref_shared.fetch_add(ONE, Relaxed);
+        }
+        Bound::from_owned_ptr(value.py(), object).unbind()
+    }
+}
+
 /// Why a wait ended with nothing.
 enum Stop {
     TimedOut,
@@ -243,11 +282,11 @@ impl Channel {
     fn send(
         &self,
         py: Python<'_>,
-        value: Py<PyAny>,
+        value: &Bound<'_, PyAny>,
         timeout: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let timeout = timeout_from(timeout)?;
-        match self.core.send_with(value, sleep(py, timeout)) {
+        match self.core.send_with(hold(value), sleep(py, timeout)) {
             Ok(_dropped) => Ok(()),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
             Err(WaitError::GaveUp(Stop::TimedOut)) => {

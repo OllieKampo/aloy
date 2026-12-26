@@ -33,6 +33,7 @@ version = "0.1.0"
 dependencies = [
  "aloy-concurrency-core",
  "pyo3",
+ "pyo3-build-config",
 ]
 
 [[package]]
