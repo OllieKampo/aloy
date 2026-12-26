@@ -1,5 +1,5 @@
-# Temporary: looks for what makes the channel slow on GitHub's AMD machines.
-# It goes before this branch's pull request opens, and so does .github/trial.
+# Temporary: tests and races the channel on every platform. It goes before
+# this branch's pull request opens.
 name: Trial
 
 on:
@@ -14,34 +14,61 @@ concurrency:
   group: trial-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  trial:
-    name: Trial (${{ matrix.python }}, ${{ matrix.copy }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  race:
+    name: Race (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.copy }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        python: [3.14t]
-        copy: [1, 2, 3, 4, 5, 6, 7, 8]
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+        python: ["3.14+gil", "3.14t", "3.15t"]
+        copy: [1]
+        include:
+          - {os: ubuntu-latest, python: 3.14t, copy: 2}
+          - {os: ubuntu-latest, python: 3.14t, copy: 3}
+          - {os: ubuntu-latest, python: 3.14t, copy: 4}
+          - {os: ubuntu-latest, python: 3.14t, copy: 5}
+          - {os: ubuntu-latest, python: 3.14t, copy: 6}
+          - {os: ubuntu-latest, python: 3.14t, copy: 7}
     env:
-      CARGO_PROFILE_RELEASE_DEBUG: 1
-      CARGO_PROFILE_RELEASE_STRIP: "false"
+      UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@v7
       - uses: Swatinem/rust-cache@v2
-      - run: |
-          lscpu | grep -E "Model name"; python -VV
-          git apply .github/trial/trial.patch
-          uv venv -q --python "$(which python)" ../patched
-          VIRTUAL_ENV=$PWD/../patched uv pip install -q ./packages/concurrency pytest
-          for i in 1 2 3; do
-            for s in LABEL=now "LABEL=h4 HINT=4" "LABEL=h6 HINT=6" "LABEL=h7 HINT=7" "LABEL=h8 HINT=8" "LABEL=h9 HINT=9" "LABEL=shared SHARED=1" "LABEL=shared+h6 SHARED=1 HINT=6"; do
-              env $s ../patched/bin/python .github/trial/trial.py aloy
-            done
+      - run: git apply --ignore-whitespace .github/trial/trial.patch
+      - run: lscpu | grep 'Model name'
+        if: runner.os == 'Linux'
+      - name: Build the package for release
+        run: uv venv ../race && VIRTUAL_ENV=../race uv pip install ./packages/concurrency pytest hypothesis
+      - name: Test the package
+        run: |
+          cargo test -p aloy-concurrency-core
+          for i in 1 2 3 4 5; do
+            VIRTUAL_ENV=../race uv run --active --no-project \
+              pytest -q -c pyproject.toml packages/concurrency/tests/test_channel.py
           done
-          LABEL=queue ../patched/bin/python .github/trial/trial.py queue.Queue
+      - name: Count the references
+        run: |
+          VIRTUAL_ENV=../race uv run --active --no-project python .github/trial/counts.py 20
+      - name: Race the queues
+        run: |
+          VIRTUAL_ENV=../race uv pip install pytest-benchmark aiologic
+          VIRTUAL_ENV=../race uv run --active --no-project \
+            pytest -q -c pyproject.toml packages/concurrency/benches --benchmark-only \
+            --benchmark-columns=min,median,max --benchmark-sort=name --benchmark-json=../race.json
+          VIRTUAL_ENV=../race uv run --active --no-project python - <<'END'
+          import json
+          runs = {}
+          for run in json.load(open("../race.json"))["benchmarks"]:
+              runs.setdefault(run["group"], {})[run["params"]["rival"]] = run["stats"]["median"]
+          for group, medians in runs.items():
+              rivals = "  ".join(f"{name} {time / medians['aloy']:.2f}x" for name, time in medians.items())
+              print(f"RESULT {group}: {medians['aloy'] * 1e3:.1f} ms  {rivals}")
+          END

@@ -10,8 +10,21 @@ index d50c755..3b5c676 100644
  ]
  
  [[package]]
+diff --git a/Cargo.toml b/Cargo.toml
+index 111cd81..dbce831 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -21,6 +21,8 @@ authors = ["Ollie Kampo"]
+ # abi3t-py315: one wheel for GIL and free-threaded builds from Python 3.15.
+ # Free-threaded 3.14 gets a version-specific wheel (see tools/wheels.py).
+ pyo3 = { version = "0.30", features = ["abi3-py312", "abi3t-py315"] }
++# Tells a binding which Python it is built for.
++pyo3-build-config = "0.30"
+ # Property tests in the core crates, run from a fixed seed so every run is the same.
+ proptest = { version = "1", default-features = false, features = ["std"] }
+ # Benchmarks in the core crates. Without plots or rayon it builds in seconds.
 diff --git a/packages/concurrency/Cargo.toml b/packages/concurrency/Cargo.toml
-index fd3a90f..d37f9a1 100644
+index fd3a90f..3bb3fad 100644
 --- a/packages/concurrency/Cargo.toml
 +++ b/packages/concurrency/Cargo.toml
 @@ -21,3 +21,6 @@ pyo3 = { workspace = true }
@@ -20,140 +33,115 @@ index fd3a90f..d37f9a1 100644
  workspace = true
 +
 +[build-dependencies]
-+pyo3-build-config = "0.30"
++pyo3-build-config = { workspace = true }
 diff --git a/packages/concurrency/build.rs b/packages/concurrency/build.rs
 new file mode 100644
-index 0000000..77ed9a8
+index 0000000..0000cc2
 --- /dev/null
 +++ b/packages/concurrency/build.rs
-@@ -0,0 +1 @@
-+fn main() { pyo3_build_config::use_pyo3_cfgs(); }
-diff --git a/packages/concurrency/core/src/channel.rs b/packages/concurrency/core/src/channel.rs
-index d0b22e8..d0e535d 100644
---- a/packages/concurrency/core/src/channel.rs
-+++ b/packages/concurrency/core/src/channel.rs
-@@ -142,8 +142,10 @@ impl<T: Send> Channel<T> {
-     }
- 
-     /// Whether a receiver is likely to find a value, or the end.
--    fn may_receive(&self) -> bool {
--        self.shared.glance.load(Ordering::Relaxed) > 0
-+    fn may_receive(&self) -> u8 {
-+        let count = self.shared.glance.load(Ordering::Relaxed);
-+        let enough = self.capacity.map_or(32, |c| c.get().div_ceil(4));
-+        if count == 0 { 0 } else if count >= enough { 2 } else { 1 }
-     }
- 
-     /// Whether it is time for a sender to look for room, or the end.
-@@ -151,10 +153,10 @@ impl<T: Send> Channel<T> {
-     /// The receivers have work enough for now, so it lets a quarter of the
-     /// room come free. It then sends that many without stopping, where it
-     /// would otherwise wait again for each value.
--    fn may_send(&self) -> bool {
-+    fn may_send(&self) -> u8 {
-         let count = self.shared.glance.load(Ordering::Relaxed);
-         let enough = |capacity: NonZeroUsize| count <= capacity.get() - capacity.get().div_ceil(4);
--        count == CLOSED || self.capacity.is_none_or(enough)
-+        if count == CLOSED || self.capacity.is_none_or(enough) { 2 } else { 0 }
-     }
- 
-     /// The most values it holds, or `None` if there is no limit.
-@@ -472,7 +474,7 @@ impl<R> From<Result<R, ReceiveError>> for Attempt<R> {
- /// Tries until an attempt is done, sleeping in between.
- fn wait<R, E>(
-     mut attempt: impl FnMut(Option<&mut Place>) -> Attempt<R>,
--    ready: &(dyn Fn() -> bool + Sync),
-+    ready: &(dyn Fn() -> u8 + Sync),
-     mut sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
-     leave: impl FnOnce(&mut Place),
- ) -> Result<R, WaitError<E>> {
-diff --git a/packages/concurrency/core/src/wait.rs b/packages/concurrency/core/src/wait.rs
-index cced221..d048af5 100644
---- a/packages/concurrency/core/src/wait.rs
-+++ b/packages/concurrency/core/src/wait.rs
-@@ -165,10 +165,25 @@ impl Sleeper {
-     }
- }
- 
-+/// Trial.
-+pub fn setting(name: &str) -> u32 {
-+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0)
-+}
-+/// Trial.
-+pub fn hint() -> u32 {
-+    static G: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-+    *G.get_or_init(|| setting("HINT"))
-+}
-+/// Trial.
-+pub fn gather() -> u32 {
-+    static G: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-+    *G.get_or_init(|| setting("GATHER"))
-+}
+@@ -0,0 +1,5 @@
++//! Tells the binding which Python it is built for.
 +
- /// A thread that has found nothing, and rests before it looks again.
- pub enum Rest<'a> {
-     /// It has joined no line yet. It is told whether to look again.
--    Spin(&'a (dyn Fn() -> bool + Sync)),
-+    Spin(&'a (dyn Fn() -> u8 + Sync)),
-     /// It stands in line, and sleeps until it is woken.
-     Sleep(&'a Sleeper),
- }
-@@ -188,9 +203,21 @@ impl Rest<'_> {
-     ) -> Result<bool, E> {
-         match self {
-             Self::Spin(ready) => {
-+                let mut left = gather();
-+                for round in 0..hint() {
-+                    if ready() > 0 {
-+                        return Ok(true);
-+                    }
-+                    for _ in 0..1 << round {
-+                        std::hint::spin_loop();
-+                    }
-+                }
-                 for _ in 0..SPINS {
--                    if ready() {
--                        break;
-+                    match ready() {
-+                        2 => break,
-+                        1 if left == 0 => break,
-+                        1 => left -= 1,
-+                        _ => {}
-                     }
-                     thread::yield_now();
-                 }
++fn main() {
++    pyo3_build_config::use_pyo3_cfgs();
++}
 diff --git a/packages/concurrency/src/channel.rs b/packages/concurrency/src/channel.rs
-index de43956..2851b47 100644
+index de43956..59aba33 100644
 --- a/packages/concurrency/src/channel.rs
 +++ b/packages/concurrency/src/channel.rs
-@@ -129,6 +129,12 @@ fn timeout_from(object: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Duration>>
+@@ -129,6 +129,41 @@ fn timeout_from(object: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Duration>>
      Ok(Some(Duration::from_secs_f64(seconds)))
  }
  
-+#[cfg(Py_GIL_DISABLED)]
-+fn shared() -> bool {
-+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *G.get_or_init(|| aloy_concurrency_core::wait::setting("SHARED") > 0)
++/// Makes the channel's reference to a value.
++#[cfg(not(all(Py_GIL_DISABLED, not(Py_LIMITED_API))))]
++fn hold(value: &Bound<'_, PyAny>) -> Py<PyAny> {
++    value.clone().unbind()
++}
++
++/// Makes the channel's reference to a value.
++///
++/// Without the GIL, Python counts the references of the thread that made an
++/// object apart from those of all others. The receiver drops this one, so it
++/// is counted among the others from the start. Counted as the sender's, it
++/// would have to go back: the receiver would queue the value for the sender
++/// under a lock that both then fight over, which on some processors takes
++/// longer than all else that a channel does.
++#[cfg(all(Py_GIL_DISABLED, not(Py_LIMITED_API)))]
++#[allow(unsafe_code)]
++fn hold(value: &Bound<'_, PyAny>) -> Py<PyAny> {
++    use std::sync::atomic::Ordering::Relaxed;
++
++    /// One reference in `ob_ref_shared`, whose low two bits are flags.
++    const ONE: isize = 1 << 2;
++
++    let object = value.as_ptr();
++    // SAFETY: `value` keeps the object alive. This is what `Py_INCREF` does
++    // on a thread that did not make the object, and Python allows that on any
++    // thread. An immortal object, whose local count is the largest, is left
++    // alone, as there. The new reference is then owned by what is returned.
++    unsafe {
++        if (*object).ob_ref_local.load(Relaxed) != u32::MAX {
++            (*object).ob_ref_shared.fetch_add(ONE, Relaxed);
++        }
++        Bound::from_owned_ptr(value.py(), object).unbind()
++    }
 +}
 +
  /// Why a wait ended with nothing.
  enum Stop {
      TimedOut,
-@@ -247,6 +253,17 @@ impl Channel {
+@@ -243,11 +278,11 @@ impl Channel {
+     fn send(
+         &self,
+         py: Python<'_>,
+-        value: Py<PyAny>,
++        value: &Bound<'_, PyAny>,
          timeout: Option<&Bound<'_, PyAny>>,
      ) -> PyResult<()> {
          let timeout = timeout_from(timeout)?;
-+        #[cfg(Py_GIL_DISABLED)]
-+        if shared() {
-+            #[allow(unsafe_code)]
-+            unsafe {
-+                let op = value.as_ptr();
-+                if (*op).ob_ref_local.load(std::sync::atomic::Ordering::Relaxed) != u32::MAX {
-+                    (*op).ob_ref_shared.fetch_add(4, std::sync::atomic::Ordering::Relaxed);
-+                    pyo3::ffi::Py_DECREF(op);
-+                }
-+            }
-+        }
-         match self.core.send_with(value, sleep(py, timeout)) {
+-        match self.core.send_with(value, sleep(py, timeout)) {
++        match self.core.send_with(hold(value), sleep(py, timeout)) {
              Ok(_dropped) => Ok(()),
              Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
+             Err(WaitError::GaveUp(Stop::TimedOut)) => {
+diff --git a/packages/concurrency/tests/test_channel.py b/packages/concurrency/tests/test_channel.py
+index d78e397..d2edf45 100644
+--- a/packages/concurrency/tests/test_channel.py
++++ b/packages/concurrency/tests/test_channel.py
+@@ -676,3 +676,35 @@ def test_a_value_on_its_way_is_never_taken_for_garbage() -> None:
+         timeout=LONG,
+     )
+     assert (result.stdout.split(), result.stderr) == (["1200", "0"], "")
++
++
++def test_every_reference_to_a_value_is_given_back() -> None:
++    channel: Channel[object] = Channel()
++    for value in [object(), ["a list"], "text" * 9, 10**9, None, int]:
++        before = sys.getrefcount(value)
++        channel.send(value)
++        assert channel.receive() is value
++        assert sys.getrefcount(value) == before
++
++
++def test_a_value_is_finalised_once_its_last_thread_drops_it() -> None:
++    class Value:
++        pass
++
++    channel: Channel[Value] = Channel()
++    alive: list[weakref.ref[Value]] = []
++
++    def send() -> None:
++        for _ in range(1000):
++            value = Value()
++            alive.append(weakref.ref(value))
++            channel.send(value)
++        channel.close()
++
++    threads = start(send)
++    for value in channel:
++        assert value is not None
++    finish(threads)
++    del value
++    gc.collect()
++    assert [ref for ref in alive if ref() is not None] == []
