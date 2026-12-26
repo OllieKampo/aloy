@@ -43,8 +43,8 @@ designs, and ships as aloy-structures 0.1.2.
 - [x] `feat(structures): add a time window to the RunningStats core`
 - [x] `feat(structures): add RunningStats(duration=s)`
 - [x] `test(structures): race the time window against rolling`
-- [ ] `test(structures): add a first-use task for the time window`
+- [x] `test(structures): add a first-use task for the time window`
 
 ## Next step
 
-Write the first-use task in `tests/agent_tasks.md`.
+Finish the branch with the finish-branch skill.

@@ -517,3 +517,115 @@ for n in range(5_000):
         agrees(monitor.overall(), times, OVERALL)
 print("pass")
 ```
+
+## 8. A pump's pressure
+
+A pump reports its pressure in bar, sometimes many times a second and
+sometimes not for a minute. Write a class `Pressure` that watches it as it
+runs, and a function `steepest_fall` that searches its log.
+
+- `Pressure(seconds)` makes an empty monitor of the last `seconds` seconds,
+  a number above 0.
+- `record(bar)` adds a reading that arrives now.
+- `recent()` returns a dict of figures over the readings of the last
+  `seconds` seconds, as of this call: `"count"`, `"mean"`, `"max"` and
+  `"trend"`, the least-squares slope of the pressure against time, in bar
+  per second. It returns `None` when there are no such readings, and
+  `"trend"` is `None` while all of them arrived at the same moment.
+- `steepest_fall(log, seconds)` takes a list of `(time, bar)` tuples in time
+  order, whose times are seconds since 1970. For each entry it finds the
+  trend, as above, over the `seconds` seconds up to that entry, and it
+  returns the time of the entry where the trend was lowest, or `None` if no
+  entry has a trend.
+
+A reading exactly `seconds` old no longer counts. Now is what
+`time.monotonic()` returns. The check puts its own clock in its place, so
+do not import the function by name. Pumps run for years, so memory may grow
+only with the readings of the last `seconds` seconds.
+
+```python
+import math
+import random
+import time
+from fractions import Fraction
+from pathlib import Path
+
+now = 5_000.0
+time.monotonic = lambda: now
+
+from solution import Pressure, steepest_fall
+
+source = Path("solution.py").read_text()
+assert "aloy.structures" in source
+assert "statistics" not in source and "numpy" not in source and "deque" not in source
+
+
+def trend(kept):
+    xs, ys = [Fraction(t) for t, _ in kept], [Fraction(bar) for _, bar in kept]
+    x, y = sum(xs) / len(xs), sum(ys) / len(ys)
+    spread = sum((a - x) ** 2 for a in xs)
+    if spread == 0:
+        return None
+    return float(sum((a - x) * (b - y) for a, b in zip(xs, ys)) / spread)
+
+
+def agrees(got, readings, seconds):
+    kept = [(t, bar) for t, bar in readings if now - t < seconds]
+    if not kept:
+        assert got is None, got
+        return
+    bars = [bar for _, bar in kept]
+    want = {
+        "count": len(kept),
+        "mean": math.fsum(bars) / len(kept),
+        "max": max(bars),
+        "trend": trend(kept),
+    }
+    assert sorted(got) == sorted(want), got
+    for key, value in want.items():
+        if value is None:
+            assert got[key] is None, (key, got)
+        else:
+            assert math.isclose(got[key], value, rel_tol=1e-9, abs_tol=1e-9), (key, got)
+
+
+pump, readings = Pressure(10), []
+assert pump.recent() is None
+for step, bar in [(0, 8), (0, 6.5), (4, 7), (3, 5), (2.5, 4), (1, 3)]:
+    now += step
+    pump.record(bar)
+    readings.append((now, bar))
+    agrees(pump.recent(), readings, 10)
+for step in [2, 1.5, 2.5, 3, 0.5, 1]:  # the pump has gone quiet
+    now += step
+    agrees(pump.recent(), readings, 10)
+assert pump.recent() is None
+pump.record(9)
+assert pump.recent() == {"count": 1, "mean": 9, "max": 9, "trend": None}
+
+rng = random.Random(8)
+pump, readings = Pressure(2.5), []
+for _ in range(3_000):
+    now += rng.choice([0, 0.125, 0.25, 0.25, 0.5, 3])
+    if rng.random() < 0.8:
+        readings.append((now, rng.uniform(2, 9)))
+        pump.record(readings[-1][1])
+    else:
+        agrees(pump.recent(), readings[-200:], 2.5)
+
+assert steepest_fall([], 60) is None
+assert steepest_fall([(1.7e9, 5), (1.7e9, 4), (1.7e9 + 60, 1)], 60) is None
+assert steepest_fall([(0, 9), (1, 5), (2, 4), (3, 3)], 2) == 1
+log, start = [], 1_766_000_000.0
+for _ in range(2_000):
+    start += rng.choice([0, 0.5, 1, 1, 2, 40])
+    log.append((start, rng.uniform(2, 9)))
+found = []
+for index, (at, _) in enumerate(log):
+    recent = log[max(0, index - 200) : index + 1]
+    slope = trend([(t, bar) for t, bar in recent if at - t < 15])
+    if slope is not None:
+        found.append((slope, at))
+assert steepest_fall(log, 15) == min(found)[1]
+print("pass")
+```
