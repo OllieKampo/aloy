@@ -18,12 +18,37 @@ _T = TypeVar("_T")
 
 @final
 class Updates(Generic[_T]):  # noqa: UP046
-    """An async iterator over a source's readings, and its own context manager.
+    """What ``source.updates()`` returns: an async iterator over its readings.
 
-    It keeps only the reading that it gave last. The source knows of it only
-    while a call of ``__anext__`` waits, so one that is dropped leaves nothing
-    behind.
+    >>> import asyncio
+    >>> from aloy.polling import Source
+    >>> door: Source[str] = Source(name="door")
+    >>> door.push("open")
+    >>> async def next_state() -> str:
+    ...     async with door.updates() as readings:
+    ...         async for reading in readings:
+    ...             if reading.value != "open":
+    ...                 return reading.value
+    ...     return "unknown"  # the poller has stopped
+    >>> async def main() -> str:
+    ...     state = asyncio.create_task(next_state())
+    ...     await asyncio.sleep(0.01)
+    ...     door.push("shut")
+    ...     return await state
+    >>> asyncio.run(main())
+    'shut'
+
+    - ``anext(readings)``: the newest reading, once there is one that it has
+      not given. One that is cancelled loses nothing. O(1).
+    - ``aclose()``: end it, also for a task that waits for the next. Leaving
+      its ``async with`` block does so. One that is dropped needs no closing.
+
+    One task at a time can wait for the next, so give each its own. It belongs
+    to its source, so it does not pickle or copy.
     """
+
+    # It keeps only the reading that it gave last, and the source knows of it
+    # only while a task waits for the next.
 
     def __init__(self, source: Source[_T], changed: bool) -> None:
         self._source = source
@@ -32,7 +57,7 @@ class Updates(Generic[_T]):  # noqa: UP046
         # How many readings had come to the source by then.
         self._news = 0
         # How often the source's poller had stopped as this began.
-        self._stops: int | None = None
+        self._stops = source._stops
         self._closed = False
         # A task is waiting for the next, with this once it may be woken.
         self._busy = False
@@ -66,8 +91,6 @@ class Updates(Generic[_T]):  # noqa: UP046
                 f"{self._source.name!r} stream. Give each task its own, from "
                 "source.updates()"
             )
-        if self._stops is None:
-            self._stops = self._source._stops
         self._busy = True
         try:
             # A source that always has news must not keep the loop from the rest.
@@ -107,6 +130,16 @@ class Updates(Generic[_T]):  # noqa: UP046
             finally:
                 self._wait = None
                 source._ignore(hear)
+
+    def __repr__(self) -> str:
+        state = "closed" if self._closed else "open"
+        return f"<Updates of {self._source.name!r}, {state}>"
+
+    def __reduce__(self) -> str:
+        raise TypeError(
+            "a stream of readings cannot be pickled or copied. Call "
+            "source.updates() for another"
+        )
 
     def _is_over(self) -> bool:
         source = self._source

@@ -181,6 +181,27 @@ async def test_get_does_not_share_a_fetch_that_a_push_made_old(world: World) -> 
 
 
 @four_ways
+async def test_get_goes_on_to_the_next_fetch_if_a_push_makes_its_own_old(
+    world: World,
+) -> None:
+    upstream = world.upstream(takes=8.0)
+    source = Source(upstream, interval=100.0)
+    async with world.polling(source):
+        await world.advance(5.0)
+        get = world.begin(source, "get", max_age=1.0)
+        await world.heard(source, 1)
+        # Newer than what the fetch saw, and too old for the call.
+        source.push(-1, at=wall(world.clock) - timedelta(seconds=4))
+        await world.advance(3.0)
+        assert source.latest().value == -1
+        assert not get.done()
+        assert upstream.calls == [0.0, 8.0]
+        await world.advance(8.0)
+        reading = await world.result(get)
+        assert (reading.value, reading.age) == (2, 0.0)
+
+
+@four_ways
 async def test_polls_keep_their_rate_whatever_is_pushed(world: World) -> None:
     upstream = world.upstream()
     source = Source(upstream, interval=10.0)

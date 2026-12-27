@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-27 · In polling, what `subscribe` and `updates()` return has no public name in 0.1. `help()` on either describes it, and neither pickles nor copies.
+  Why: code gets one from a call and closes it, and rarely has to write its type. A name can be added later with nothing broken, and cannot be taken back.
+
 2026-12-27 · In polling, a `subscribe` callback hears every reading, and `updates()` skips to the newest. A callback that falls 1,000 readings behind loses the oldest, and the log says so. Leaving the poller's block first runs the callbacks for readings that had arrived. A source with no fetch needs no poller, except to run callbacks. A fetch that began before a push is out of date, so its value or its error is dropped, and so is a push whose `at` is older than the reading held.
   Why: a history or a saved copy must not miss a value because two came at once, while a client that is streamed to wants the latest. A bounded queue keeps a slow callback from filling the memory. Values that are pushed arrive whether or not anything polls. An error from before a good value says nothing about it.
 

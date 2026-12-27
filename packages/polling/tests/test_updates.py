@@ -2,7 +2,9 @@
 
 import asyncio
 import contextlib
+import copy
 import gc
+import pickle
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -262,6 +264,33 @@ def test_a_stream_goes_by_the_clock_of_the_poller_that_starts() -> None:
             assert (await waits).status == "stale"
 
     asyncio.run(asyncio.wait_for(main(), LIMIT))
+
+
+def test_a_stream_opened_in_the_block_ends_with_it(clock: ManualClock) -> None:
+    source: Source[int] = Source()
+
+    async def main() -> list[int]:
+        async with Poller(source, clock=clock):
+            source.push(1)
+            stream = source.updates()
+        # It is asked for the first time now.
+        return [reading.value async for reading in stream]
+
+    assert asyncio.run(asyncio.wait_for(main(), LIMIT)) == [1]
+
+
+def test_a_stream_says_what_it_is_and_is_not_copied() -> None:
+    source: Source[int] = Source(name="count")
+
+    async def main() -> None:
+        async with source.updates() as stream:
+            assert repr(stream) == "<Updates of 'count', open>"
+            for copied in (copy.copy, copy.deepcopy, pickle.dumps):
+                with pytest.raises(TypeError, match=r"Call source\.updates\(\) for"):
+                    copied(stream)
+        assert repr(stream) == "<Updates of 'count', closed>"
+
+    asyncio.run(main())
 
 
 def test_closing_a_stream_ends_it_for_who_waits(clock: ManualClock) -> None:

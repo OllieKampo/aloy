@@ -48,6 +48,8 @@ class Fetch:
         # Its time is up and yet it runs on, holding its source up.
         self.hangs = False
         self.expired = False
+        # A call that waited for it needs the next.
+        self.again = False
         self.deadline = -1
         self.cancels = lane.cancels
         by_hand = lane.by_hand
@@ -159,15 +161,17 @@ class Lane:
             if self.stopped or (fetch is not None and fetch.hangs):
                 return None
 
-            # The fetch that is running may have begun too soon for this call.
-            early = fetch is not None and (enough is None or fetch.outdated)
+            def is_early(fetch: Fetch) -> bool:
+                """Return whether it began too soon for this call."""
+                return enough is None or fetch.outdated
 
             def hear(ended: object) -> bool:
                 if isinstance(ended, Pushed):
                     heard = enough is not None and enough()
-                elif early and fetch is not None and ended is fetch:
-                    # If it hangs, no other will begin.
+                elif fetch is not None and ended is fetch and is_early(fetch):
+                    # The next will do. If this one hangs, there is none.
                     heard = fetch.hangs
+                    fetch.again = not heard
                 else:
                     heard = True
                 if heard:
@@ -178,7 +182,7 @@ class Lane:
             if enough is not None and enough():
                 # A value has come since the caller looked.
                 wait.wake()
-            elif fetch is None or fetch.over or early:
+            elif fetch is None or fetch.over or is_early(fetch):
                 self._want(source)
             return hear
 
@@ -213,7 +217,8 @@ class Lane:
             fetch.running = False
             del self.fetches[fetch.source]
             self._drop(fetch.deadline)
-            if fetch.source in self.wanted and not self.stopped:
+            wanted = fetch.again or fetch.source in self.wanted
+            if wanted and not self.stopped:
                 self._hasten(fetch.source)
 
     def abandon(self) -> list[Fetch]:

@@ -37,11 +37,32 @@ _arrivals = itertools.count()
 
 @final
 class Subscription(Generic[_T]):  # noqa: UP046
-    """A callback that is called with each reading of a source, until closed.
+    """What ``source.subscribe(callback)`` returns, to end the calls with.
 
-    The source's lock guards all but what the callback was last given, which
-    only the caller knows.
+    Keep it for as long as it may have to be closed. The calls go on whether
+    or not it is kept.
+
+    >>> from aloy.polling import ManualClock, Poller, Source
+    >>> clock = ManualClock()  # leave this out to poll in real time
+    >>> door: Source[str] = Source(name="door")
+    >>> with Poller(door, clock=clock):
+    ...     with door.subscribe(lambda reading: print(reading.value)):
+    ...         door.push("open")
+    ...         clock.advance(0)
+    ...     door.push("shut")  # nobody hears of it
+    open
+
+    - ``close()``: make no more calls, not even for readings that have come
+      already. It does not wait for a call that is running on another thread,
+      which may still be so when it returns. O(n) for n readings that wait. It
+      can be called again, from any thread and from the callback.
+    - Leaving its ``with`` block closes it.
+
+    It belongs to its source, so it does not pickle or copy.
     """
+
+    # The source's lock guards all but what the callback was last given, which
+    # only the caller knows.
 
     def __init__(
         self,
@@ -58,12 +79,10 @@ class Subscription(Generic[_T]):  # noqa: UP046
         self._status = "empty"
         # It has lost a reading, and that is logged, since none last waited.
         self._behind = self._warned = False
-        self._closed = False
 
     def close(self) -> None:
-        """Stop calling back. A call that has begun is not waited for."""
+        """Make no more calls. One that has begun is not waited for."""
         with self._source._lock:
-            self._closed = True
             self._waiting.clear()
             self._source._subscribers.pop(self, None)
 
@@ -77,6 +96,16 @@ class Subscription(Generic[_T]):  # noqa: UP046
         trace: TracebackType | None,
     ) -> None:
         self.close()
+
+    def __repr__(self) -> str:
+        state = "open" if self in self._source._subscribers else "closed"
+        return f"<Subscription to {self._source.name!r}, {state}>"
+
+    def __reduce__(self) -> str:
+        raise TypeError(
+            "a subscription cannot be pickled or copied. Call source.subscribe(...) "
+            "for another"
+        )
 
     def _put(self, reading: Reading[_T], caller: Caller | None) -> None:
         """Have the callback called with a reading. The source's lock is held."""
@@ -219,11 +248,12 @@ class Caller:
             call.sleeper.clock.end(call.sleeper)
 
     def left(self) -> float | None:
-        """Return the seconds until the next is due, or None if there is none."""
+        """Return the seconds to wait for the next that is due, if any is."""
         with self.changed:
             if not self.dues:
                 return None
-            return max(0, self.dues[0][0] - self.clock.now()) / SECOND
+            left = max(0, self.dues[0][0] - self.clock.now()) / SECOND
+            return min(left, threading.TIMEOUT_MAX)
 
     # What a manual clock calls.
 

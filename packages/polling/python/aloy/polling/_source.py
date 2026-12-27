@@ -216,7 +216,8 @@ class Source(Generic[_T]):  # noqa: UP046
       before it is asked for the next, it gives only the newest. With
       ``changed=True`` it leaves out a reading whose value, by ``==``, error
       and status are those of the one before. It ends when the poller stops,
-      and at once if the source has a ``fetch`` that no poller runs. It is
+      and at once if the source has a ``fetch`` that no poller runs. With no
+      ``fetch``, one that is made after that waits for the next push. It is
       also an async context manager, which closes it. O(1) for each reading.
     - ``subscribe(callback, *, changed=False)``: call ``callback(reading)`` for
       the stored reading and then for each that comes, as with ``updates`` but
@@ -225,8 +226,8 @@ class Source(Generic[_T]):  # noqa: UP046
       at a time, for all its sources, in the order the readings came. So a
       callback must be quick: one that is 1,000 readings behind loses the
       oldest. That is logged, and so is what a callback raises. Returns a
-      handle, whose ``close()`` or ``with`` block ends the calls. O(log n) for
-      n readings that wait.
+      handle, whose ``close()`` or ``with`` block ends the calls, but for one
+      that is running. O(log n) for n readings that wait.
 
     Newer never loses to older. A push whose ``at`` is before that of the
     stored reading is ignored, and so is what comes of a fetch that began
@@ -268,9 +269,9 @@ class Source(Generic[_T]):  # noqa: UP046
     ...     charge()
     81.5
 
-    A source can be read, and pushed to, from any thread or task, and one
-    poller at a time can run it. It belongs to its program, so it does not
-    pickle or copy.
+    Any thread or task can make any of these calls, and one poller at a time
+    can run a source. It belongs to its program, so it does not pickle or
+    copy.
     """
 
     @overload

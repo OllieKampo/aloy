@@ -3,9 +3,11 @@
 import asyncio
 import contextlib
 import contextvars
+import copy
 import functools
 import gc
 import logging
+import pickle
 import threading
 import time
 import weakref
@@ -20,7 +22,7 @@ from hypothesis import strategies as st
 from aloy.polling import ManualClock, Poller, Reading, Source
 
 from .test_updates import Listener, Seen, brief
-from .worlds import HOUR, LIMIT, World, four_ways, time_of
+from .worlds import HOUR, LIMIT, World, four_ways, time_of, wait_until
 
 
 @pytest.fixture
@@ -405,6 +407,33 @@ def test_a_value_turns_stale_in_real_time(program: str) -> None:
     assert 0.05 <= ended - began[0] < LIMIT
 
 
+@pytest.mark.parametrize("program", ["threads", "asyncio"])
+@pytest.mark.parametrize("longest", [threading.TIMEOUT_MAX, 0.001])
+def test_a_value_that_stays_fresh_for_ages_stops_no_callback(
+    program: str, longest: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The longest that a thread can wait, which on Windows is 49 days.
+    monkeypatch.setattr(threading, "TIMEOUT_MAX", longest)
+    source: Source[int] = Source(fresh_for=1e300)
+    heard: list[int] = []
+    source.subscribe(lambda reading: heard.append(reading.value))
+
+    async def main() -> None:
+        async with Poller(source):
+            for value in range(3):
+                source.push(value)
+                await asyncio.sleep(0.01)
+                assert len(heard) == value + 1
+
+    if program == "asyncio":
+        asyncio.run(main())
+        return
+    with Poller(source):
+        for value in range(3):
+            source.push(value)
+            wait_until(lambda value=value: len(heard) == value + 1)
+
+
 @four_ways
 async def test_a_callback_can_push_to_another_source(world: World) -> None:
     celsius = Source(world.upstream(), interval=5.0)
@@ -567,6 +596,17 @@ def test_an_async_callback_is_refused() -> None:
         with pytest.raises(TypeError, match=r"async for reading in source\.updates"):
             source.subscribe(callback)
     assert not source._subscribers
+
+
+def test_a_subscription_says_what_it_is_and_is_not_copied() -> None:
+    source: Source[int] = Source(name="count")
+    subscription = source.subscribe(lambda _: None)
+    assert repr(subscription) == "<Subscription to 'count', open>"
+    for copied in (copy.copy, copy.deepcopy, pickle.dumps):
+        with pytest.raises(TypeError, match=r"Call source\.subscribe\(\.\.\.\) for"):
+            copied(subscription)
+    subscription.close()
+    assert repr(subscription) == "<Subscription to 'count', closed>"
 
 
 def test_a_poller_needs_no_thread_for_callbacks_until_one_is_called() -> None:

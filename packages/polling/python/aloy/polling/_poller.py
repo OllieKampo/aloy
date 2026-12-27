@@ -84,7 +84,8 @@ class Poller:
 
     What code asked for with ``source.subscribe`` is called back on one more
     thread, or on the loop of ``async with``. Leaving the block waits for the
-    calls that are left, so a callback that hangs holds it up.
+    calls that are left, so a callback that hangs holds it up, and so it does
+    the end of a program that never leaves the block.
 
     One poller at a time runs a source: a second raises ``RuntimeError``.
     Share the sources between threads, and enter and leave the poller in one.
