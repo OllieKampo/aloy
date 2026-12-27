@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-3vcmgs`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-27
 
 **Goal:** [RunningStats roadmap](../../roadmaps/running-stats.md), phase 3
 
@@ -41,4 +41,4 @@ its one real difficulty. 0.1.2 waits for it.
 
 ## Next step
 
-Agree the plan with Oliver, then write the method in the binding.
+Write the method in the binding, with its tests and docs.
