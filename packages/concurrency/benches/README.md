@@ -103,3 +103,39 @@ others are one machine each:
 - **Each further source adds 18 to 38 ns to a call.** With one channel, a
   `send` and a `select` took 0.13 to 0.35 µs together, and with 30 channels
   0.6 to 1.3 µs.
+
+## tick
+
+[`tick_lateness.py`](tick_lateness.py) times how long after a tick is due its
+receiver runs, for a tick every 20 ms. The gate is at most 5 ms in 99% of
+cases. These are the medians and, after them, the 99th percentiles in ms, on
+GitHub's runners on 27 December 2026. Each is the range over Pythons 3.12 to
+3.15 and both free-threaded builds, with 600 ticks for each:
+
+| Waits with | Linux | Windows |
+| --- | ---: | ---: |
+| `tick` | 0.07 to 0.12 / 0.08 to 0.19 | 0.34 to 0.40 / 0.72 to 0.79 |
+| `time.sleep` | 0.06 to 0.10 / 0.07 to 0.19 | 0.31 to 0.36 / 0.70 to 1.63 |
+| `Event.wait` | 0.07 to 0.15 / 0.09 to 0.27 | 2.27 to 2.76 / 15.9 to 16.5 |
+| A loop that never sleeps | 0.00 / 0.00 to 0.02 | 0.00 / 0.00 to 0.04 |
+
+- **On a Mac, a plain wait is 70 ms late or more.** macOS puts timers
+  together to save power. `time.sleep` and `Event.wait` were 25 to 36 ms late
+  at the median there, and 115 to 140 ms at the 99th percentile. A tick uses
+  a kernel timer that is marked as critical, which macOS leaves alone.
+- **A virtual Mac is slow to wake even so.** Its processor has been idle, and
+  the longer the sleep, the later it ends. A tick therefore wakes once more,
+  5 ms before it is due. Several ways of sleeping took turns of 50 ticks each,
+  on three of GitHub's ARM Macs:
+
+  | Way to sleep for 20 ms | Over 5 ms late, of 2,400 |
+  | --- | ---: |
+  | One critical timer | 269 |
+  | The same, on a real-time thread | 280 |
+  | A timer that ends 2 ms early, then another | 133 |
+  | A timer that ends 5 ms early, then another | 16 |
+  | A timer that ends 10 ms early, then another | 35 |
+  | A timer that ends 10 ms early, then naps of 1 ms | 28 |
+  | A loop that never sleeps | 18 |
+
+  So what is left is the machine's own doing.
