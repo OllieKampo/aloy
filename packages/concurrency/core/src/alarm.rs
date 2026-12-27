@@ -37,7 +37,9 @@ impl Alarm {
 /// Ends the sleeps of one thread on time.
 ///
 /// macOS saves power by ending most timed sleeps late, by 70 ms at times.
-/// A kernel timer marked as critical is let off.
+/// A kernel timer marked as critical is let off. A virtual Mac can still be
+/// late to wake a processor that has been idle, and is so less often if the
+/// sleep was short. So a long sleep ends early, and a short one follows it.
 #[cfg(target_os = "macos")]
 pub(crate) struct Alarm(nix::sys::event::Kqueue);
 
@@ -49,6 +51,8 @@ impl Alarm {
     const CRITICAL: u32 = 0x20;
     /// The longest sleep, well within what the kernel can count.
     const LONGEST: Duration = Duration::from_secs(3600);
+    /// How much of a sleep is left for the short one at its end.
+    const LAST: Duration = Duration::from_millis(5);
 
     /// Makes an alarm, unless the program has too many files open. A sleep
     /// without one is late, which is better than none.
@@ -67,9 +71,14 @@ impl Alarm {
         Some(Self(queue))
     }
 
-    /// Sleeps for `left`, or until the alarm rings, or for less.
-    pub(crate) fn sleep(&self, left: Duration, _due: Duration) {
+    /// Sleeps for `left`, or until the alarm rings, or for less. `due` is
+    /// how long it is until the thread must be awake, and no less.
+    pub(crate) fn sleep(&self, left: Duration, due: Duration) {
         use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent};
+        let left = match due.checked_sub(Self::LAST) {
+            Some(early) if !early.is_zero() => left.min(early),
+            _ => left,
+        };
         let nanos = left.min(Self::LONGEST).as_nanos();
         let timer = KEvent::new(
             Self::TIMER,
