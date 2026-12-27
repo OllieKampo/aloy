@@ -19,9 +19,15 @@ nix = { version = "0.32", default-features = false, features = ["event"] }
 [dev-dependencies]
 proptest = { workspace = true }
 criterion = { workspace = true }
+# What `select` and ticks are measured against.
+crossbeam-channel = "0.5"
 
 [[bench]]
 name = "channel"
+harness = false
+
+[[bench]]
+name = "select"
 harness = false
 
 [lints]
