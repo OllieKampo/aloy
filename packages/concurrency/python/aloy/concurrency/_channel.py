@@ -64,7 +64,7 @@ class Channel(_core.Channel[_T]):
       received. Closing twice does no harm. O(1) per thread that waits.
     - ``channel.closed``: whether it has been closed. O(1).
     - ``len(channel)``: how many values are waiting. O(1). A channel is true
-      even when it is empty.
+      even when it is empty. It cannot be searched with ``in``.
 
     Each ``timeout`` is in seconds, and the call raises ``TimeoutError`` once
     it has passed. Without one it waits for as long as it takes, and with 0
@@ -88,3 +88,6 @@ class Channel(_core.Channel[_T]):
     # What a traceback, a repr or a help page names is the public path.
     __module__ = "aloy.concurrency"
     __slots__ = ()
+    # Refuses `value in channel`, which would loop over the channel, and so
+    # take its values and then wait for more.
+    __contains__ = None

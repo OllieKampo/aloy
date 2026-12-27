@@ -94,7 +94,7 @@ impl Line {
 
 /// How many times a thread looks again before it joins a line and sleeps.
 /// Waking a thread that sleeps takes far longer than most answers do to come.
-const SPINS: u32 = 40;
+const SPINS: usize = 40;
 
 /// How often a sleeping thread calls its check.
 const CHECK_EVERY: Duration = Duration::from_millis(50);
@@ -175,8 +175,9 @@ pub enum Rest<'a> {
 
 impl Rest<'_> {
     /// Rests until it is worth looking again, or until the deadline if there
-    /// is one. Returns false once that has passed. `check` is as for
-    /// [`Sleeper::sleep`].
+    /// is one. Returns whether to look again. One that spins looks once more
+    /// after the deadline, since there may be room for less than `ready` asks
+    /// for. `check` is as for [`Sleeper::sleep`].
     ///
     /// # Errors
     ///
@@ -189,7 +190,8 @@ impl Rest<'_> {
         match self {
             Self::Spin(ready) => {
                 for _ in 0..SPINS {
-                    if ready() {
+                    // On a busy machine, each yield can last for a few ms.
+                    if ready() || until.is_some_and(|until| until <= Instant::now()) {
                         break;
                     }
                     thread::yield_now();
@@ -219,6 +221,8 @@ impl Wake for Sleeper {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
     use super::*;
 
     fn place() -> Place {
@@ -261,6 +265,23 @@ mod tests {
         let soon = Some(Instant::now() + Duration::from_millis(1));
         assert_eq!(sleeper.sleep(soon, || Ok::<_, ()>(true)), Ok(false));
         assert!(sleeper.wake());
+    }
+
+    #[test]
+    fn a_spin_ends_when_it_may_look_again_or_at_the_deadline() {
+        let looks = AtomicUsize::new(0);
+        let count = |until, enough| {
+            looks.store(0, Ordering::Relaxed);
+            let ready = || looks.fetch_add(1, Ordering::Relaxed) + 1 == enough;
+            let again = Rest::Spin(&ready).rest(until, || Ok::<_, ()>(true));
+            assert_eq!(again, Ok(true));
+            looks.load(Ordering::Relaxed)
+        };
+        let now = Instant::now();
+        assert_eq!(count(None, 3), 3);
+        assert_eq!(count(None, usize::MAX), SPINS);
+        assert_eq!(count(Some(now + Duration::from_secs(60)), 3), 3);
+        assert_eq!(count(Some(now), usize::MAX), 1);
     }
 
     #[test]

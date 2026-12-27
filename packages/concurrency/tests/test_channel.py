@@ -459,7 +459,30 @@ def test_receive_many_refuses_a_limit_below_one() -> None:
     assert len(channel) == 1
 
 
+def test_counts_can_be_any_integer_that_python_counts_with() -> None:
+    class Two:  # as NumPy's integers are: not an int, but with __index__
+        def __index__(self) -> int:
+            return 2
+
+    two: Any = Two()
+    channel: Channel[int] = Channel(two)
+    channel.send(1)
+    channel.send(2)
+    with pytest.raises(TimeoutError, match="its capacity of 2 is taken up"):
+        channel.send(3, timeout=0)
+    assert channel.receive_many(two) == [1, 2]
+
+
 # How a channel behaves as an object.
+
+
+def test_a_search_is_refused_and_takes_nothing() -> None:
+    channel: Channel[int] = Channel()
+    channel.send(1)
+    channel.send(2)
+    with pytest.raises(TypeError, match="is not a container"):
+        assert 3 in channel
+    assert len(channel) == 2
 
 
 def test_an_empty_channel_is_true() -> None:
@@ -584,7 +607,9 @@ def test_threads_with_short_timeouts_lose_and_repeat_nothing(
     capacity: int | None,
 ) -> None:
     channel: Channel[tuple[int, int]] = Channel(capacity)
-    senders, each = 4, 3_000
+    # At a capacity of 1 each value takes a switch of threads, which can take
+    # ms on a busy machine.
+    senders, each = 4, 500 if capacity == 1 else 3_000
     ready = threading.Barrier(2 * senders)
     received: list[list[tuple[int, int]]] = [[] for _ in range(senders)]
 

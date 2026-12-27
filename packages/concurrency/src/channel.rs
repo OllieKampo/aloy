@@ -16,7 +16,7 @@ use pyo3::exceptions::{
 };
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyGenericAlias, PyInt, PyString, PyType};
+use pyo3::types::{PyBool, PyGenericAlias, PyString, PyType};
 
 pyo3::create_exception!(
     aloy.concurrency,
@@ -58,15 +58,21 @@ fn describe(object: &Bound<'_, PyAny>) -> String {
 
 /// Reads a count of at least 1. One larger than any channel is no limit.
 fn count_from(name: &str, object: &Bound<'_, PyAny>, fix: &str) -> PyResult<NonZeroUsize> {
-    if object.is_instance_of::<PyBool>() || !object.is_instance_of::<PyInt>() {
-        return Err(PyTypeError::new_err(format!(
+    let py = object.py();
+    let not_an_int = || {
+        PyTypeError::new_err(format!(
             "{name} must be an int of at least 1, but got {}; {fix}",
             describe(object)
-        )));
+        ))
+    };
+    if object.is_instance_of::<PyBool>() {
+        return Err(not_an_int());
     }
+    // This takes all that Python counts with, such as NumPy's integers.
     let count = match object.extract::<i64>() {
         Ok(count) => usize::try_from(count).ok().and_then(NonZeroUsize::new),
-        Err(error) if error.is_instance_of::<PyOverflowError>(object.py()) && object.gt(0)? => {
+        Err(error) if error.is_instance_of::<PyTypeError>(py) => return Err(not_an_int()),
+        Err(error) if error.is_instance_of::<PyOverflowError>(py) && object.gt(0)? => {
             Some(NonZeroUsize::MAX)
         }
         Err(_) => None,
