@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-27 · Aloy introduces itself as "Building blocks for Python and Rust", with "Data structures, algorithms and tools" as the second line. This replaces the wording in the entry of 2026-12-22 on packages with no compiled code. Rust still has to earn its place by a benchmark, and that rule stays in `docs/design.md`.
+  Why: the old line, "Small Python packages, with Rust where a benchmark earns it", was long, did not say what the packages are for and left out the crates.
+
 2026-12-27 · In polling, what `subscribe` and `updates()` return has no public name in 0.1. `help()` on either describes it, and neither pickles nor copies.
   Why: code gets one from a call and closes it, and rarely has to write its type. A name can be added later with nothing broken, and cannot be taken back.
 
