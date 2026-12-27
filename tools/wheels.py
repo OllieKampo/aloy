@@ -9,10 +9,17 @@ Three wheels cover every supported interpreter on one platform:
     3.14t         cp314t       free-threaded 3.14
     3.15          abi3t        GIL and free-threaded builds, 3.15 and later
 
+A package that is faster when built for one Python alone has more, named in
+OWN_KINDS below. An installer picks the one closest to its interpreter:
+
+    3.15t         cp315t       free-threaded 3.15, for aloy-concurrency
+
 On Linux each is built twice, once for each C library a Linux system may
 have: manylinux_2_28 for glibc, and musllinux_1_2 for musl, which Alpine
 Linux uses. zig links them against those versions, whatever this machine
-has, so they are the wheels a release publishes.
+has, so they are the wheels a release publishes. A glibc wheel also has to
+load the system's libgcc_s, as `unwinder` below says, and one that does not
+is refused.
 
 The script also builds the `aloy` bundle in bundle/, and refuses a wheel
 or sdist that lacks either licence text. For each interpreter under test,
@@ -48,12 +55,15 @@ LINUX = sys.platform == "linux"
 MATURIN = ["uvx", "--from", f"maturin{'[zig]' if LINUX else ''}>=1.14,<2", "maturin"]
 # The Rust target of a musl build on this machine, x86_64 or aarch64.
 MUSL = f"{platform.machine()}-unknown-linux-musl"
+GLIBC = "manylinux_2_28"
+# The library that unwinds the stack of a thread glibc ends.
+UNWINDER = "libgcc_s.so.1"
 # What maturin is told for each platform this machine builds for. PyPI takes
 # a Linux wheel only with a tag that names its C library and the oldest
 # version it loads on, and a wheel linked on a newer one would not load there.
 BUILDS = (
     [
-        ["--zig", "--compatibility", "manylinux_2_28"],
+        ["--zig", "--compatibility", GLIBC],
         ["--zig", "--compatibility", "musllinux_1_2", "--target", MUSL],
     ]
     if LINUX
@@ -72,7 +82,10 @@ WHEEL_KINDS = {
     "3.14t": "cp314-cp314t",
     "3.15": "cp315-abi3.abi3t",
 }
-BUILD_WITH = list(WHEEL_KINDS)
+# The wheels one package has beyond those, for a Python that another of its
+# wheels also loads on. Its binding turns the shared one off with its cargo
+# feature `abi3t`, which is on by default.
+OWN_KINDS = {"concurrency": {"3.15t": "cp315-cp315t"}}
 TEST_ON = ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
 
 SMOKE = """
@@ -80,22 +93,24 @@ import importlib, sys, sysconfig
 from importlib.metadata import distribution
 import aloy
 version, *areas = sys.argv[1:]
+# An area's own wheel is asked for after its name, as in concurrency:cp315-cp315t.
+own = dict(area.split(":") for area in areas if ":" in area)
 free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 running = "{}.{}".format(*sys.version_info) + "t" * free_threaded
 assert running == version, f"asked for Python {version}, got {running}"
 assert getattr(aloy, "__file__", None) is None, "aloy must be a namespace"
 tags = set()
-for area in areas:
+for area in (area.split(":")[0] for area in areas):
     module = importlib.import_module(f"aloy.{area}")
     dist = distribution(f"aloy-{area}")
     assert module.__version__ == dist.version, area
-    wheel = dist.read_text("WHEEL") or ""
-    # cp312-abi3-musllinux_1_2_x86_64 is reported without its first part.
-    tags.update(
-        line.split(": ")[1].split("-", 1)[1]
-        for line in wheel.splitlines()
-        if line.startswith("Tag: ")
+    lines = (dist.read_text("WHEEL") or "").splitlines()
+    found = [line.split(": ")[1] for line in lines if line.startswith("Tag: ")]
+    assert area not in own or found[0].startswith(own[area] + "-"), (
+        f"aloy-{area} came from {found}, not from its {own[area]} wheel"
     )
+    # cp312-abi3-musllinux_1_2_x86_64 is reported without its first part.
+    tags.update(tag.split("-", 1)[1] for tag in found)
 if free_threaded:
     assert not sys._is_gil_enabled(), "an import re-enabled the GIL"
 print(",".join(sorted(tags)))
@@ -132,6 +147,27 @@ def bundle_areas() -> list[str]:
     return [name.removeprefix("aloy-") for name in names]
 
 
+def wheel_kinds(area: str) -> dict[str, str]:
+    """Map the interpreter each of a package's wheels is built with to its tags."""
+    return WHEEL_KINDS | OWN_KINDS.get(area, {})
+
+
+def unwinder() -> str:
+    """Find the system's libgcc_s, which every glibc wheel must load.
+
+    Python 3.12 ends a daemon thread at the program's exit by having glibc
+    unwind its stack, with libgcc_s. zig links an unwinder of its own into
+    the module, and a program crashed where glibc's met a frame of Rust that
+    used zig's. Named first, the system's is used for both. musl ends a
+    thread without unwinding it.
+    """
+    found = run(["cc", f"-print-file-name={UNWINDER}"]).strip()
+    # A compiler that cannot find the file gives its name back.
+    if not Path(found).is_absolute():
+        sys.exit(f"cc cannot find {UNWINDER}, which comes with gcc: install that")
+    return str(Path(found).resolve())
+
+
 def build(areas: list[str], dist: Path, release: bool) -> None:
     profile = ["--release"] if release else []
     if LINUX:
@@ -142,11 +178,16 @@ def build(areas: list[str], dist: Path, release: bool) -> None:
         run(["rustup", "target", "add", MUSL])
     for area in areas:
         package = ROOT / "packages" / area
-        for version in BUILD_WITH:
+        for version in wheel_kinds(area):
             print(f"building aloy-{area} with Python {version}", flush=True)
             target = ["--interpreter", interpreter(version), "--out", str(dist)]
+            if version not in WHEEL_KINDS:
+                target.append("--no-default-features")
             for system in BUILDS:
-                run([*MATURIN, "build", *profile, *system, *target], cwd=package)
+                command = [*MATURIN, "build", *profile, *system, *target]
+                if GLIBC in system:
+                    command += ["--", "-C", f"link-arg={unwinder()}"]
+                run(command, cwd=package)
         run([*MATURIN, "sdist", "--out", str(dist)], cwd=package)
     print("building the aloy bundle", flush=True)
     run(["uv", "build", str(BUNDLE), "--out-dir", str(dist)])
@@ -186,6 +227,15 @@ def unlicensed(path: Path) -> list[str]:
     ]
 
 
+def lacks_unwinder(path: Path) -> bool:
+    """Say whether a glibc wheel has a module that does not load libgcc_s."""
+    if "-manylinux" not in path.name:
+        return False
+    with zipfile.ZipFile(path) as wheel:
+        modules = [name for name in wheel.namelist() if name.endswith(".so")]
+        return any(UNWINDER.encode() not in wheel.read(name) for name in modules)
+
+
 def test(areas: list[str], dist: Path, versions: list[str]) -> list[tuple[str, str]]:
     names = [f"aloy-{area}" for area in areas]
     rows = []
@@ -201,7 +251,10 @@ def test(areas: list[str], dist: Path, versions: list[str]) -> list[tuple[str, s
             source = ["--no-index", "--only-binary", ":all:", "--find-links", str(dist)]
             run([*install, *source, *names, "aloy"])
             # From the scratch directory, so the repo is not on sys.path.
-            smoke = [str(python), "-c", SMOKE, version, *areas]
+            # A package with a wheel for this Python alone must have come from it.
+            own = {area: OWN_KINDS.get(area, {}).get(version) for area in areas}
+            asked = [f"{area}:{tag}" if tag else area for area, tag in own.items()]
+            smoke = [str(python), "-c", SMOKE, version, *asked]
             tags = run(smoke, cwd=Path(scratch)).strip()
         rows.append((version, tags))
         print(
@@ -230,7 +283,7 @@ def test_on_alpine(
     print(f"\nin {ALPINE}, with the musl wheels:", flush=True)
     # Read-only: the test writes to the container's own scratch space.
     mounts = ["--volume", f"{ROOT}:/aloy:ro", "--volume", f"{dist}:/wheels:ro"]
-    script = ["uv", "run", "--no-project", "--python", BUILD_WITH[0], "python"]
+    script = ["uv", "run", "--no-project", "--python", TEST_ON[0], "python"]
     script += ["/aloy/tools/wheels.py", "--no-build", "--dist", "/wheels"]
     script += ["--areas", *areas, "--test-on", *versions]
     print(run([docker, "run", "--rm", *mounts, ALPINE, *script]), end="", flush=True)
@@ -275,7 +328,7 @@ def main() -> None:
     build(areas, dist, release=not arguments.debug)
     # Each package's wheels start aloy_<area>; the bundle's starts aloy-.
     wheels = sorted(path.name for path in dist.glob("aloy_*.whl"))
-    expected = len(areas) * len(BUILD_WITH) * len(BUILDS)
+    expected = sum(len(wheel_kinds(area)) for area in areas) * len(BUILDS)
     print(f"\nbuilt {len(wheels)} wheels:")
     for wheel in wheels:
         print(f"  {wheel}")
@@ -293,7 +346,16 @@ def main() -> None:
             "every wheel and sdist must carry both licence texts, listed in "
             "license-files in its pyproject.toml:\n  " + "\n  ".join(lacking)
         )
-    print("every wheel and sdist carries both licence texts\n")
+    print("every wheel and sdist carries both licence texts")
+    crashing = [
+        path.name for path in sorted(dist.glob("*.whl")) if lacks_unwinder(path)
+    ]
+    if crashing:
+        sys.exit(
+            f"every glibc wheel must load {UNWINDER}, or a program on Python 3.12 "
+            "can crash as it exits:\n  " + "\n  ".join(crashing)
+        )
+    print()
     test(areas, dist, arguments.test_on)
     if docker:
         test_on_alpine(docker, areas, dist, arguments.test_on)
