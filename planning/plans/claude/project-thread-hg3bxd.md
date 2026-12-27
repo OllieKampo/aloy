@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-27
 
 **Goal:** [every read call](../../roadmaps/polling-reads.md), phase 3
 

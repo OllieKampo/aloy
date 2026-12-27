@@ -272,7 +272,7 @@ async with Poller(robot, clock=clock):
 
 - **Freshness travels with the value.** Ages come from the monotonic clock, so a wall-clock change cannot make data look newer. A derived reading is as old as its oldest input, stale when any input is, and carries an error when any input does.
 - **A failure is a reading, not a crash.** A timeout or exception is never raised in a background thread. The status describes the value, so the reading keeps the last good value with its true age, and carries the exception as `reading.error` until a fetch succeeds. The source retries, as [the schedule](#the-schedule) describes. The last good value is kept without limit unless the source sets an [expiry](#limits-on-fetching-and-on-old-values).
-- **One fetch in flight per source.** A scheduled poll and any number of `get` callers share one request, and a slow fetch never overlaps its next.
+- **One fetch in flight per source.** A scheduled poll and any number of `get` callers share one request, and a slow fetch never overlaps its next. That holds for a blocking fetch that is left running when its poller stops or its source is removed: the source is not fetched again until it has ended, whichever poller runs it by then.
 - **A caller that stops waiting cancels nothing.** The poller owns the shared fetch. A caller whose timeout passes, whose task is cancelled or whose client disconnects stops waiting, and the fetch runs on for everyone else and stores its result. Only the source's own `timeout`, or stopping the poller, ends a fetch early.
 - **A subscription closes with its handle.** `subscribe` and `updates` each return a handle. Closing it, or leaving its `with` or `async with` block, ends the subscription and its demand on the source at that point. A bare `async for` over `updates()` still works, and its subscription closes when the iterator is dropped.
 - **Stopping the poller releases everyone.** Each open `updates()` iterator ends, so its loop exits normally, as does one opened on a polled source that no poller runs, once it has given the stored reading, and each call waiting in `get` or `refresh` returns the stored reading as it stands. No value will come after that, so `wait_for` raises its `TimeoutError` and `wait_until_ready` returns `False` without waiting out their time, and both do the same when no poller is running.
@@ -292,8 +292,10 @@ async with Poller(robot, clock=clock):
 
 - **A source with no running poller still answers.** `latest()` returns what the source holds. `get` and `refresh` return the stored reading at once, since no fetch can come, and nothing raises. Asking an empty reading for its value then raises `EmptyReadingError` with a message that says no poller is running the source, which is the usual mistake.
 - **Stopping does not wait for a blocking fetch.** Async fetches are cancelled, and the block ends once they have. A thread cannot be killed, so a blocking fetch that is still running is left to end by itself, and its result is ignored. A hung upstream therefore never holds up Ctrl-C or the end of the program. The exception is a call that an async fetch makes with `asyncio.to_thread`: the block ends without it, but Python waits for it as the program ends, so a call that may hang belongs in a `def` fetch. A connection that a blocking fetch uses may still be in use for a moment after the block.
-- **A stopped poller starts again.** `with poller:` can be entered again after it has exited, on threads or on whichever event loop is running by then. Its sources keep their readings in between, and the readings go on ageing. A test that starts an application several times needs this.
-- **Sources come and go while it runs.** `poller.add(robot)` starts polling a source or a group at once, and `poller.remove(robot)` stops it. A group's `open` and `close` run as they do when the poller starts and stops. A fleet whose devices connect and disconnect needs one poller, not one for each change.
+- **A stopped poller starts again.** `with poller:` can be entered again after it has exited, on threads or on whichever event loop is running by then. Its sources keep their readings in between, and the readings go on ageing. Each is polled at once, unless a blocking fetch from before is still running. A test that starts an application several times needs this.
+- **Sources come and go while it runs.** `poller.add(robot)` starts polling a source or a group at once, and `poller.remove(robot)` stops it. Any thread or task can call either, a callback or a fetch too, and when the poller is not running they change what it will run. Adding a source that it has already does nothing, and removing one that it does not have raises `KeyError`.
+- **Removing a source does not wait.** It releases the calls that wait for the source and ends its `updates()`, as stopping the poller does. A fetch that is running is cancelled or left to end, and what comes of it is ignored. Subscriptions stay with the source: a callback still hears what had arrived, and then what comes once a poller runs the source again.
+- **A fleet needs one poller.** A group's `open` and `close` run as they do when the poller starts and stops. So devices that connect and disconnect are added and removed, with no new poller for each change.
 
 ## Behind a low-latency service
 
@@ -411,9 +413,12 @@ report = Source(fetch_report, interval=5.0, idle_timeout=10.0)
 | 60 s | A client reads it | It wakes and fetches at once |
 
 - **Any read counts as access.** `latest`, `get` and `snapshot` each reset the countdown, and reading a derived source counts for its inputs. `health()` does not count, so monitoring cannot keep a source awake.
-- **A subscription is standing demand.** A source with an open subscription stays awake until the subscription is closed.
+- **A subscription is standing demand.** A source with an open subscription stays awake until the subscription is closed. The countdown starts then.
+- **So is a call that waits.** A source is awake for as long as `get`, `refresh`, `wait_for` or `wait_until_ready` waits for it, or a wait longer than the idle timeout would never end.
+- **A push is not a read,** and neither is a fetch that looks at its own source's last value. Either would keep a source awake that nobody uses.
 - **A read wakes a sleeping source.** `latest()` returns the stored reading with its true age and starts a fetch without blocking. `get(max_age=..., timeout=...)` waits for that fetch, up to its timeout.
-- **A source starts awake.** Starting the poller counts as an access, so `wait_until_ready` works and the first client has data.
+- **Waking never polls faster than the interval.** A source sleeps from the first poll that it misses. One that is read after its countdown has ended and before that poll was due keeps its rate, as if it had been awake all along.
+- **A source starts awake.** Starting the poller, or adding the source to one that runs, counts as an access, so `wait_until_ready` works and the first client has data.
 - **The first read after a quiet period cannot be fresh.** The idle timeout should be longer than the usual gap between bursts of requests, and a source that must always be fresh takes no idle timeout.
 - **Freshness and the idle timeout are separate clocks.** Freshness says when a reading counts as stale. The idle timeout says when polling stops.
 

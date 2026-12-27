@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-27 · In polling, a source asleep under its idle timeout fetches at once when it is read only if it has missed a poll. A call that waits keeps its source awake, and a push, or a fetch that reads its own source, does not. A blocking fetch left running by a restart or by `remove` still counts as the source's one fetch in flight. `poller.remove` does not wait for a fetch.
+  Why: a source that a client reads now and then must not be polled more often than its interval. A wait longer than the idle timeout would otherwise hang. A bus or a device that takes one request at a time gets no second one because a program restarted its poller. A call that waited for a stuck fetch would hold up whoever removes a device that has gone.
+
 2026-12-27 · In polling, what `subscribe` and `updates()` return has no public name in 0.1. `help()` on either describes it, and neither pickles nor copies.
   Why: code gets one from a call and closes it, and rarely has to write its type. A name can be added later with nothing broken, and cannot be taken back.
 
