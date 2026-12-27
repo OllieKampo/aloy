@@ -255,6 +255,8 @@ async def test_leaving_the_block_first_calls_back_for_what_has_come(
                 source.push(value)
         assert heard == list(range(20))
         heard.clear()
+        # Nothing that has stopped holds its clock up.
+        await world.advance(1.0)
         # What comes now waits for the next to start.
         source.push(20)
         assert heard == []

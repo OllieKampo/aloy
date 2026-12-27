@@ -220,9 +220,10 @@ class Caller:
 
     def left(self) -> float | None:
         """Return the seconds until the next is due, or None if there is none."""
-        if not self.dues:
-            return None
-        return max(0, self.dues[0][0] - self.clock.now()) / SECOND
+        with self.changed:
+            if not self.dues:
+                return None
+            return max(0, self.dues[0][0] - self.clock.now()) / SECOND
 
     # What a manual clock calls.
 
@@ -348,10 +349,10 @@ class LoopCaller(Caller):
         if self.timer is not None:
             self.timer.cancel()
 
-    def call_next(self) -> None:
+    def _call(self, call: Call, subscription: Subscription[Any]) -> None:
         if self.by_hand is not None:
             self.by_hand.enter()
-        super().call_next()
+        super()._call(call, subscription)
 
     def _begin_call(self) -> None:
         # The loop may have closed, and its callbacks with it.
