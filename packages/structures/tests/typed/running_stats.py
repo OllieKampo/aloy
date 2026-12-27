@@ -21,8 +21,9 @@ def reads_are_numbers() -> None:
     assert_type(stats.skewness, float)
     assert_type(stats.zscore(4), float)
     assert_type(stats.zscore_many([4, 5.0]), list[float])
-    assert_type(stats.state(), dict[str, int | float | list[float]])
+    assert_type(stats.state(), dict[str, int | float | str | list[float]])
     assert_type(stats.window, int | None)
+    assert_type(stats.duration, float | None)
     assert_type(stats.halflife, float | None)
     RunningStats(halflife=10)
     RunningStats(halflife=2.5)
@@ -35,6 +36,21 @@ def a_window_reads_its_values() -> None:
     assert_type(recent.quantile_many([0.5, 0.95]), list[float])
     assert_type(recent.values(), array.array[float])
     RunningStats(window=2.5)  # type: ignore[arg-type]
+
+
+def a_time_window_takes_times() -> None:
+    recent = RunningStats(duration=60)
+    RunningStats([1, 2.5], duration=0.5)
+    recent.push(81.4)
+    recent.push(81.1, time=12.5)
+    recent.push(81.1, 13)
+    recent.push_many([1, 2], times=[14, 15.5])
+    recent.push_many(array.array("d", [1.0]), array.array("d", [16.0]))
+    assert_type(recent.slope, float)
+    assert_type(recent.values(), array.array[float])
+    RunningStats(duration="60")  # type: ignore[arg-type]
+    recent.push(81.1, time="now")  # type: ignore[arg-type]
+    recent.push_many([1, 2], times=14)  # type: ignore[arg-type]
 
 
 def any_real_number_can_be_pushed() -> None:

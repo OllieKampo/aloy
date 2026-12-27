@@ -9,9 +9,14 @@ import pickle
 import re
 import statistics
 import threading
+import time
 from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from unittest import mock
 
 import pytest
 from hypothesis import given, settings
@@ -605,7 +610,8 @@ def test_reads_a_whole_stream_cannot_give_name_a_window() -> None:
     stats = RunningStats([1, 2, 3])
     pattern = (
         r"needs stored values, which a summary made with RunningStats\(\) does not "
-        r"keep, .*; make it with RunningStats\(window=n\)"
+        r"keep, .*; make it with RunningStats\(window=n\) to keep the last n values, "
+        r"or RunningStats\(duration=s\) to keep those of the last s seconds$"
     )
     with pytest.raises(TypeError, match=r"^slope " + pattern):
         _ = stats.slope
@@ -895,11 +901,28 @@ def test_a_half_life_must_be_positive_and_finite(
         RunningStats(halflife=halflife)  # type: ignore[arg-type]
 
 
-def test_a_summary_has_one_mode() -> None:
+@pytest.mark.parametrize(
+    ("modes", "given"),
+    [
+        ({"window": 10, "halflife": 10}, "window and halflife"),
+        ({"window": 10, "duration": 10}, "window and duration"),
+        ({"duration": 10, "halflife": 10}, "duration and halflife"),
+        (
+            {"halflife": 10, "duration": 10, "window": 10},
+            "window and duration and halflife",
+        ),
+    ],
+)
+def test_a_summary_has_one_mode(modes: dict[str, int], given: str) -> None:
     with pytest.raises(
-        ValueError, match=r"^RunningStats takes one of window and halflife, not both"
+        ValueError,
+        match=r"^RunningStats takes one of window, duration and halflife, but got "
+        + given
+        + r", and a summary has one mode; keep the last n values with window=n, the "
+        r"last s seconds with duration=s, or weight recent values more with "
+        r"halflife=n$",
     ):
-        RunningStats(window=10, halflife=10)
+        RunningStats(**modes)  # type: ignore[arg-type]
 
 
 def test_a_half_life_state_round_trips_exactly() -> None:
@@ -998,6 +1021,1125 @@ def test_a_half_life_matches_its_weighted_definition(
     if len(model) >= 2 and min(model) != max(model):
         spread = (max(model) - min(model)) ** 2
         assert math.isclose(stats.variance, variance, abs_tol=1e-9 * max(spread, 1))
+
+
+# Time windows.
+
+
+class Clock:
+    """A clock that a test moves by hand, in place of ``time.monotonic``."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+        self.reads = 0
+
+    def __call__(self) -> float:
+        self.reads += 1
+        return self.now
+
+
+class TickingClock:
+    """A clock that runs on a millisecond each time any thread reads it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._ticks = 0
+
+    def __call__(self) -> float:
+        with self._lock:
+            self._ticks += 1
+            return self._ticks / 1_000
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr(time, "monotonic", clock)
+    return clock
+
+
+def same(a: object, b: object) -> bool:
+    """Whether two reads agree, counting nan as itself."""
+    if isinstance(a, float) and isinstance(b, float):
+        return (math.isnan(a) and math.isnan(b)) or close(a, b)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b, strict=True))
+    return a == b
+
+
+def test_the_battery_example_reads_the_last_minute(clock: Clock) -> None:
+    battery = RunningStats(duration=60.0)
+    for seconds, level in [(0, 81.4), (30, 81.1), (60, 80.8), (90, 80.5)]:
+        clock.now = 1_000.0 + seconds
+        battery.push(level)
+    assert battery.count == 2
+    assert battery.values() == array.array("d", [80.8, 80.5])
+    assert close(battery.mean, 80.65)
+    assert close(battery.slope, -0.01)
+    assert battery.all_time_max == 81.4
+    clock.now += 45.0
+    assert battery.values() == array.array("d", [80.5])
+    clock.now += 15.0
+    assert battery.count == 0
+    assert math.isnan(battery.mean)
+    assert battery.all_time_min == 80.5
+
+
+def test_the_replay_example_ends_at_the_newest_record(clock: Clock) -> None:
+    records = [(float(at), 20.0 + (at * 7) % 13) for at in range(0, 600, 5)]
+    replay = RunningStats(duration=60.0)
+    for at, latency in records:
+        replay.push(latency, time=at)
+    kept = [latency for at, latency in records if 595.0 - at < 60.0]
+    assert len(kept) == 12
+    assert replay.values().tolist() == kept
+    assert close(
+        replay.quantile(0.95), statistics.quantiles(kept, n=20, method="inclusive")[18]
+    )
+    assert clock.reads == 0
+
+
+def test_a_window_timed_by_the_clock_is_read_as_of_each_call(clock: Clock) -> None:
+    recent = RunningStats(duration=10)
+    recent.push(1.0)
+    clock.now = 1_004.0
+    recent.push(3.0)
+    assert (recent.count, recent.mean, recent.sum) == (2, 2.0, 4.0)
+    clock.now = 1_009.5
+    assert recent.count == 2
+    # The first value is now 10 seconds old, and a value that old has left.
+    clock.now = 1_010.0
+    assert recent.count == 1
+    assert (recent.min, recent.max, recent.all_time_min) == (3.0, 3.0, 1.0)
+    assert recent.values() == array.array("d", [3.0])
+    clock.now = 1_014.0
+    assert recent.count == 0
+    assert recent.sum == 0.0
+    assert math.isnan(recent.mean)
+    assert recent.state() == {
+        "duration": 10.0,
+        "times": [],
+        "values": [],
+        "all_time_min": 1.0,
+        "all_time_max": 3.0,
+        "timed_by": "clock",
+    }
+
+
+READS: dict[str, Callable[[RunningStats], object]] = {
+    "count": lambda s: s.count,
+    "sum": lambda s: s.sum,
+    "mean": lambda s: s.mean,
+    "variance": lambda s: s.variance,
+    "stdev": lambda s: s.stdev,
+    "min": lambda s: s.min,
+    "max": lambda s: s.max,
+    "coefficient_of_variation": lambda s: s.coefficient_of_variation,
+    "skewness": lambda s: s.skewness,
+    "kurtosis": lambda s: s.kurtosis,
+    "slope": lambda s: s.slope,
+    "quantile": lambda s: s.quantile(0.25),
+    "quantile_many": lambda s: s.quantile_many([0.25, 0.5]),
+    "values": lambda s: s.values().tolist(),
+    "zscore": lambda s: s.zscore(9.0),
+    "zscore_many": lambda s: s.zscore_many([9.0, 6.0]),
+    "state": lambda s: s.state()["values"],
+    "repr": lambda s: "'values': [6.0, 8.0]," in repr(s),
+    "copy": lambda s: copy.copy(s).count,
+    "pickle": lambda s: pickle.loads(pickle.dumps(s)).count,
+    "another": lambda s: RunningStats(s, window=5).values().tolist(),
+}
+
+
+@pytest.mark.parametrize("read", READS)
+def test_every_read_of_a_clock_window_lets_old_values_go_first(
+    clock: Clock, read: str
+) -> None:
+    recent = RunningStats([1.0, 2.0, 4.0], duration=10)
+    late = RunningStats(duration=10)
+    clock.now = 1_005.0
+    recent.push_many([6.0, 8.0])
+    late.push_many([6.0, 8.0])
+    clock.now = 1_012.0
+    assert same(READS[read](recent), READS[read](late))
+    assert READS["count"](recent) == 2
+
+
+def test_a_window_timed_by_the_caller_ends_at_the_newest_time(clock: Clock) -> None:
+    replay = RunningStats(duration=10)
+    replay.push(1.0, time=100.0)
+    replay.push(2.0, time=105)
+    replay.push(3.0, time=Fraction(219, 2))
+    assert replay.values() == array.array("d", [1.0, 2.0, 3.0])
+    # The first value is now 10 seconds old.
+    replay.push(4.0, 110.0)
+    assert replay.values() == array.array("d", [2.0, 3.0, 4.0])
+    clock.now += 1e6
+    assert replay.count == 3
+    replay.push(5.0, time=500.0)
+    assert replay.values() == array.array("d", [5.0])
+    assert (replay.all_time_min, replay.all_time_max) == (1.0, 5.0)
+    assert clock.reads == 0
+
+
+def test_times_may_be_equal_but_not_go_backwards() -> None:
+    stats = RunningStats(duration=10)
+    stats.push(1.0, time=5.0)
+    stats.push(2.0, time=5.0)
+    with pytest.raises(
+        ValueError,
+        match=r"^push takes a time no earlier than the newest value's, 5\.0, but got "
+        r"time=4\.5; push values in time order, sorting them first if they can "
+        r"arrive late$",
+    ):
+        stats.push(3.0, time=4.5)
+    assert stats.values() == array.array("d", [1.0, 2.0])
+    assert stats.state()["times"] == [5.0, 5.0]
+
+
+def test_the_first_push_decides_how_a_time_window_is_timed(clock: Clock) -> None:
+    fix = r"; give every push a time or none, or clear\(\) the summary to start again$"
+    by_clock = RunningStats(duration=10)
+    by_clock.push(1.0)
+    with pytest.raises(
+        ValueError,
+        match=r"^push got time=5\.0, but this summary's values are timed by the "
+        r"clock, since the first came without a time" + fix,
+    ):
+        by_clock.push(2.0, time=5.0)
+    with pytest.raises(
+        ValueError,
+        match=r"^push_many got times, but this summary's values are timed by the "
+        r"clock, since the first came without a time" + fix,
+    ):
+        by_clock.push_many([2.0], times=[5.0])
+    assert by_clock.values() == array.array("d", [1.0])
+
+    by_caller = RunningStats(duration=10)
+    by_caller.push(1.0, time=5.0)
+    for push, call in [
+        (lambda: by_caller.push(2.0), "push"),
+        (lambda: by_caller.push(2.0, time=None), "push"),
+        (lambda: by_caller.push_many([2.0]), "push_many"),
+    ]:
+        with pytest.raises(
+            ValueError,
+            match=f"^{call} needs a time for each value here, because this summary's "
+            r"values were pushed with times of their own" + fix,
+        ):
+            push()
+    assert by_caller.values() == array.array("d", [1.0])
+
+
+class Nosy:
+    """A time that reads the summary whenever it is converted or printed."""
+
+    def __init__(self, stats: RunningStats) -> None:
+        self.stats = stats
+
+    def __float__(self) -> float:
+        return float(self.stats.count)
+
+    def __repr__(self) -> str:
+        return f"Nosy({self.stats.count})"
+
+
+def test_a_time_or_a_clock_may_use_the_summary_it_times(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Any of these would never return if it ran while the summary was locked.
+    by_caller = RunningStats(duration=10)
+    by_caller.push(1.0, time=Nosy(by_caller))  # type: ignore[arg-type]
+    by_caller.push_many([2.0], times=[Nosy(by_caller)])  # type: ignore[list-item]
+    assert by_caller.state()["times"] == [0.0, 1.0]
+
+    by_clock = RunningStats(duration=10)
+    monkeypatch.setattr(time, "monotonic", lambda: len(repr(copy.copy(by_caller))))
+    by_clock.push(1.0)
+    with pytest.raises(ValueError, match=r"^push got time=Nosy\(1\), but this"):
+        by_clock.push(2.0, time=Nosy(by_clock))  # type: ignore[arg-type]
+
+    def clock() -> float:
+        by_clock.clear()
+        return 5.0
+
+    # The clock empties the summary here, so the push that asked is its first.
+    monkeypatch.setattr(time, "monotonic", clock)
+    by_clock.push(3.0)
+    assert by_clock.count == 0
+    assert by_clock.state() == {"duration": 10.0}
+
+
+def test_clear_lets_the_next_push_decide_again(clock: Clock) -> None:
+    stats = RunningStats(duration=10)
+    stats.push(1.0)
+    clock.now += 60.0
+    assert stats.count == 0
+    # Emptied by the clock, it is still timed by it.
+    with pytest.raises(ValueError, match="timed by the clock"):
+        stats.push(2.0, time=5.0)
+    stats.clear()
+    assert stats.state() == {"duration": 10.0}
+    assert math.isnan(stats.all_time_min)
+    stats.push(2.0, time=5.0)
+    assert stats.state()["timed_by"] == "caller"
+    stats.clear()
+    stats.push(3.0)
+    assert stats.state()["timed_by"] == "clock"
+    assert stats.duration == 10.0
+
+
+def test_a_refused_push_decides_nothing(clock: Clock) -> None:
+    stats = RunningStats(duration=10)
+    with pytest.raises(ValueError, match=r"^push cannot take float\('nan'\)"):
+        stats.push(nan)
+    with pytest.raises(ValueError, match=r"^push cannot take time=float\('inf'\)"):
+        stats.push(1.0, time=inf)
+    with pytest.raises(ValueError, match=r"^push_many cannot take float\('nan'\) at"):
+        stats.push_many([1.0, nan], times=[1.0, 2.0])
+    stats.push_many([])
+    stats.push_many([], times=[])
+    assert stats.state() == {"duration": 10.0}
+    stats.push(1.0, time=3.0)
+    assert stats.state()["timed_by"] == "caller"
+
+
+def test_push_many_gives_a_batch_one_reading_of_the_clock(clock: Clock) -> None:
+    stats = RunningStats(duration=10)
+    stats.push_many([1.0, 2.0, 3.0])
+    assert clock.reads == 1
+    assert stats.state()["times"] == [1_000.0, 1_000.0, 1_000.0]
+    clock.now = 1_009.0
+    stats.push_many(array.array("d", [4.0]))
+    assert stats.count == 4
+    clock.now = 1_010.0
+    assert stats.values() == array.array("d", [4.0])
+
+
+def test_push_many_takes_a_time_for_each_value() -> None:
+    stats = RunningStats(duration=10)
+    stats.push_many([1.0, 2.0, 3.0], times=[0.0, 4.0, 8.0])
+    stats.push_many(array.array("d", [4.0, 5.0]), array.array("d", [12.0, 12.0]))
+    stats.push_many((6.0,), times=range(13, 14))
+    assert stats.values() == array.array("d", [2.0, 3.0, 4.0, 5.0, 6.0])
+    assert stats.state()["times"] == [4.0, 8.0, 12.0, 12.0, 13.0]
+    one_by_one = RunningStats(duration=10)
+    for value, at in zip(range(1, 7), [0.0, 4.0, 8.0, 12.0, 12.0, 13.0], strict=True):
+        one_by_one.push(value, time=at)
+    assert one_by_one == stats
+    assert close(one_by_one.variance, stats.variance)
+
+
+def test_a_large_block_with_times_is_summarised_in_one_call() -> None:
+    values = array.array("d", (i % 97 for i in range(50_000)))
+    times = array.array("d", (i * 0.01 for i in range(50_000)))
+    stats = RunningStats(duration=100)
+    stats.push_many(values, times)
+    kept = values[-10_000:]
+    assert stats.count == 10_000
+    assert stats.values() == kept
+    assert close(stats.mean, statistics.fmean(kept))
+    assert close(stats.variance, statistics.variance(kept), 1e-12)
+    assert stats.all_time_max == 96.0
+
+
+TIME_FIX = (
+    r"; for a datetime pass its timestamp\(\), for a timedelta its "
+    r"total_seconds\(\), and for NumPy's dates subtract a start and divide by "
+    r"np\.timedelta64\(1, 's'\)$"
+)
+
+
+@pytest.mark.parametrize(
+    ("values", "times", "error", "pattern"),
+    [
+        (
+            [1, 2],
+            [8],
+            ValueError,
+            r"^push_many takes one time for each value, but values holds 2 and times "
+            r"holds 1; nothing was pushed$",
+        ),
+        (
+            [1, 2],
+            [8, 7.5],
+            ValueError,
+            r"^push_many takes times that never go backwards, but the time at index "
+            r"1 is 7\.5, earlier than the time before it, 8\.0; nothing was pushed; "
+            r"sort the values by time first$",
+        ),
+        (
+            [1, 2],
+            [6.5, 9],
+            ValueError,
+            r"but the time at index 0 is 6\.5, earlier than the newest value's, 7\.0; "
+            r"nothing was pushed",
+        ),
+        (
+            [1, 2],
+            [8, nan],
+            ValueError,
+            r"^push_many cannot take the time float\('nan'\) at index 1, because a "
+            r"time window lets values go by their times; nothing was pushed; give "
+            r"the seconds at which the value was read$",
+        ),
+        (
+            [1, inf],
+            [8, 9],
+            ValueError,
+            r"^push_many cannot take float\('inf'\) at index 1.*; nothing was pushed",
+        ),
+        (
+            [1, 2],
+            9,
+            TypeError,
+            r"^push_many takes times as an iterable of numbers, but got 9 \(int\); to "
+            r"add one value at that time, call push\(value, time=9\)$",
+        ),
+        (
+            [1, 2],
+            "89",
+            TypeError,
+            r"^push_many takes times as an iterable of numbers, but got one str, "
+            r"'89' \(str\); convert the text to numbers first$",
+        ),
+        (
+            [1, 2],
+            [8, "9"],
+            TypeError,
+            r"^push_many takes times as numbers of seconds, but time 1 is '9' \(str\); "
+            r"nothing was pushed" + TIME_FIX,
+        ),
+        (
+            [1, 2],
+            [8, datetime(2026, 12, 26, tzinfo=UTC)],
+            TypeError,
+            r"^push_many takes times as numbers of seconds, but time 1 is "
+            r"datetime\.datetime\(.*\) \(datetime\); nothing was pushed" + TIME_FIX,
+        ),
+        (
+            [1, 2],
+            [8, 10**400],
+            OverflowError,
+            r"^push_many takes times as numbers of seconds that fit in a float, at "
+            r"most about 1\.8e308, but time 1 is 1000.*\(int\); nothing was pushed$",
+        ),
+    ],
+)
+def test_push_many_refuses_times_it_cannot_use_and_pushes_nothing(
+    values: list[float], times: object, error: type[Exception], pattern: str
+) -> None:
+    stats = RunningStats(duration=10)
+    stats.push(0.0, time=7.0)
+    before = stats.state()
+    with pytest.raises(error, match=pattern):
+        stats.push_many(values, times=times)  # type: ignore[arg-type]
+    assert stats.state() == before
+
+
+@pytest.mark.parametrize(
+    ("at", "error", "pattern"),
+    [
+        (
+            "now",
+            TypeError,
+            r"^push takes time as a number of seconds, as time\.monotonic\(\) gives, "
+            r"but got 'now' \(str\)" + TIME_FIX,
+        ),
+        (
+            timedelta(seconds=3),
+            TypeError,
+            r"but got datetime\.timedelta\(seconds=3\) \(timedelta\); for a datetime",
+        ),
+        (
+            nan,
+            ValueError,
+            r"^push cannot take time=float\('nan'\), because a time window lets "
+            r"values go by their times; give the seconds at which the value was read$",
+        ),
+        (-inf, ValueError, r"^push cannot take time=float\('-inf'\), because"),
+        (
+            10**400,
+            OverflowError,
+            r"^push takes a time that fits in a float, at most about 1\.8e308, but "
+            r"got 1000.*\(int\); count the seconds from a later start$",
+        ),
+    ],
+)
+def test_push_refuses_a_time_it_cannot_use(
+    at: object, error: type[Exception], pattern: str
+) -> None:
+    stats = RunningStats(duration=10)
+    stats.push(0.0, time=7.0)
+    before = stats.state()
+    with pytest.raises(error, match=pattern):
+        stats.push(1.0, time=at)  # type: ignore[arg-type]
+    assert stats.state() == before
+
+
+def test_a_numpy_date_is_refused_by_its_type() -> None:
+    # As the next test, where NumPy is not installed.
+    date = type("datetime64", (), {"__module__": "numpy", "__float__": lambda _: 1e18})
+    stats = RunningStats(duration=60)
+    with pytest.raises(TypeError, match=r"^push takes time as a number of seconds"):
+        stats.push(1.0, time=date())
+    with pytest.raises(TypeError, match=r"^push_many takes times as numbers of sec"):
+        stats.push_many([1.0], times=[date()])
+    assert stats.state() == {"duration": 60.0}
+
+
+def test_numpy_times_in_nanoseconds_are_refused() -> None:
+    # float() takes these, as so many nanoseconds, and refuses other units.
+    np = pytest.importorskip("numpy")
+    start = np.datetime64("2026-12-26T00:00:00", "ns")
+    dates = start + np.arange(3) * np.timedelta64(1, "s")
+    stats = RunningStats(duration=60)
+    for at in (dates[1], dates[1] - start, dates[1].astype("datetime64[s]")):
+        with pytest.raises(TypeError, match=r"^push takes time as a number of sec"):
+            stats.push(1.0, time=at)
+    for times in (dates, dates - start, list(dates), dates.astype("datetime64[ms]")):
+        with pytest.raises(
+            TypeError,
+            match=r"^push_many takes times as numbers of seconds, but time 0 is "
+            r".*; nothing was pushed" + TIME_FIX,
+        ):
+            stats.push_many([1.0, 2.0, 3.0], times=times)
+    assert stats.state() == {"duration": 60.0}
+    # As the message says to.
+    stats.push_many([1.0, 2.0, 3.0], (dates - start) / np.timedelta64(1, "s"))
+    stats.push(4.0, np.float64(3.0))
+    stats.push(5.0, np.int64(4))
+    assert stats.state()["times"] == [0.0, 1.0, 2.0, 3.0, 4.0]
+
+
+@pytest.mark.parametrize(
+    ("stats", "made"),
+    [
+        (RunningStats([1, 2]), r"RunningStats\(\)"),
+        (RunningStats([1, 2], window=3), r"RunningStats\(window=3\)"),
+        (RunningStats([1, 2], halflife=2), r"RunningStats\(halflife=2\.0\)"),
+    ],
+)
+def test_only_a_time_window_takes_times(stats: RunningStats, made: str) -> None:
+    fix = (
+        r" out, or make the summary with RunningStats\(duration=s\) to keep the last "
+        r"s seconds$"
+    )
+    before = stats.state()
+    with pytest.raises(
+        TypeError,
+        match=r"^push takes time only in a time window, but this summary was made "
+        + f"with {made}; leave it"
+        + fix,
+    ):
+        stats.push(3, time=5.0)
+    with pytest.raises(
+        TypeError,
+        match=r"^push_many takes times only in a time window, but this summary was "
+        + f"made with {made}; leave them"
+        + fix,
+    ):
+        stats.push_many([3, 4], times=[5.0, 6.0])
+    assert stats.state() == before
+    stats.push(3, time=None)
+    stats.push_many([4], times=None)
+    assert stats.max == 4.0
+
+
+def test_a_time_window_starts_with_values_timed_by_the_clock(clock: Clock) -> None:
+    stats = RunningStats([1, 2, 3], duration=10)
+    assert stats.state() == {
+        "duration": 10.0,
+        "times": [1_000.0, 1_000.0, 1_000.0],
+        "values": [1.0, 2.0, 3.0],
+        "all_time_min": 1.0,
+        "all_time_max": 3.0,
+        "timed_by": "clock",
+    }
+    assert stats.duration == 10.0
+    assert isinstance(stats.duration, float)
+    assert stats.window is None
+    assert stats.halflife is None
+    for other in (RunningStats(), RunningStats(window=3), RunningStats(halflife=3)):
+        assert other.duration is None
+    assert RunningStats(duration=0.25).duration == 0.25
+    assert RunningStats(duration=None, window=None, halflife=None) == RunningStats()
+
+
+@pytest.mark.parametrize(
+    ("duration", "error", "pattern"),
+    [
+        (0, ValueError, r"needs duration to be positive and finite, but got 0"),
+        (-1.5, ValueError, r"needs duration to be positive and finite, but got -1\.5"),
+        (nan, ValueError, r"needs duration to be positive and finite, but got nan"),
+        (inf, ValueError, r"needs duration to be positive and finite, but got inf"),
+        (
+            10**400,
+            ValueError,
+            r"needs duration to be positive and finite, but got 1000",
+        ),
+        (
+            "60",
+            TypeError,
+            r"needs duration to be a number of seconds, but got '60' \(str\)",
+        ),
+        (
+            True,
+            TypeError,
+            r"needs duration to be a number of seconds, but got True \(bool\)",
+        ),
+        (
+            timedelta(minutes=1),
+            TypeError,
+            r"needs duration to be a number of seconds, but got "
+            r"datetime\.timedelta\(seconds=60\) \(timedelta\)",
+        ),
+    ],
+)
+def test_a_duration_must_be_positive_and_finite(
+    duration: object, error: type[Exception], pattern: str
+) -> None:
+    with pytest.raises(error, match=r"^RunningStats " + pattern) as caught:
+        RunningStats(duration=duration)  # type: ignore[arg-type]
+    assert str(caught.value).endswith(
+        "; pass the seconds a value stays, such as duration=60.0, and for a "
+        "timedelta its total_seconds()"
+    )
+
+
+def test_a_time_window_is_a_source_of_values(clock: Clock) -> None:
+    replay = RunningStats(duration=10)
+    replay.push_many([1.0, 2.0, 3.0], times=[0, 5, 12])
+    assert RunningStats(replay) == replay
+    assert RunningStats(replay, window=1).values() == array.array("d", [3.0])
+    retimed = RunningStats(replay, duration=5)
+    assert retimed.state()["times"] == [1_000.0, 1_000.0]
+    assert retimed.state()["timed_by"] == "clock"
+    total = RunningStats()
+    total.push_many(replay)
+    assert total == RunningStats([2.0, 3.0])
+
+
+def test_slope_in_a_time_window_is_the_change_per_second() -> None:
+    stats = RunningStats(duration=100)
+    stats.push_many([3.0, 4.0, 7.0], times=[10.0, 10.5, 12.0])
+    assert close(stats.slope, 2.0)
+    assert math.isnan(RunningStats(duration=100).slope)
+    together = RunningStats(duration=100)
+    together.push_many([1.0, 5.0], times=[2.0, 2.0])
+    assert math.isnan(together.slope)
+    together.push(5.0, time=4.0)
+    assert close(together.slope, 1.0)
+
+
+def test_a_time_window_reads_as_a_window_of_the_same_values() -> None:
+    timed = RunningStats(duration=100)
+    timed.push_many(SKEWED, times=range(len(SKEWED)))
+    counted = RunningStats(SKEWED, window=len(SKEWED))
+    for name, read in READS.items():
+        if name not in {"state", "repr"}:
+            assert same(read(timed), read(counted)), name
+    assert close(timed.skewness, SKEWED_SKEWNESS)
+    assert close(timed.kurtosis, SKEWED_KURTOSIS)
+    with pytest.raises(ValueError, match=r"^quantile takes q from 0 to 1, but got 95"):
+        timed.quantile(95)
+
+
+def test_time_windows_do_not_merge() -> None:
+    window = RunningStats(duration=10)
+    window.push(1.0, time=0.0)
+    whole_only = (
+        r"merge combines whole-stream summaries only, made with RunningStats\(\), "
+    )
+    with pytest.raises(
+        TypeError,
+        match=whole_only
+        + r"but was called on one made with RunningStats\(duration=10\.0\);",
+    ):
+        window.merge(RunningStats([1]))
+    total = RunningStats([2])
+    with pytest.raises(
+        TypeError,
+        match=whole_only + r"but got one made with RunningStats\(duration=10\.0\);",
+    ):
+        total.merge(window)
+    assert total == RunningStats([2])
+
+
+def test_a_time_window_state_holds_its_times_and_round_trips() -> None:
+    replay = RunningStats(duration=10)
+    replay.push_many([9, 1, 2, 4], times=[0, 20, 21, 25])
+    state = replay.state()
+    assert state == {
+        "duration": 10.0,
+        "times": [20.0, 21.0, 25.0],
+        "values": [1.0, 2.0, 4.0],
+        "all_time_min": 1.0,
+        "all_time_max": 9.0,
+        "timed_by": "caller",
+    }
+    assert list(state) == [
+        "duration",
+        "times",
+        "values",
+        "all_time_min",
+        "all_time_max",
+        "timed_by",
+    ]
+    rebuilt = RunningStats.from_state(json.loads(json.dumps(state)))
+    assert rebuilt == replay
+    rebuilt.push(5, time=30)
+    assert rebuilt.values() == array.array("d", [2.0, 4.0, 5.0])
+    with pytest.raises(ValueError, match="needs a time for each value"):
+        rebuilt.push(5)
+    assert RunningStats(duration=10).state() == {"duration": 10.0}
+    assert RunningStats.from_state({"duration": 10}) == RunningStats(duration=10)
+
+
+def test_a_rebuilt_clock_window_goes_on_by_the_clock(clock: Clock) -> None:
+    recent = RunningStats([1.0], duration=10)
+    clock.now = 1_004.0
+    rebuilt = RunningStats.from_state(recent.state())
+    assert rebuilt == recent
+    rebuilt.push(2.0)
+    assert rebuilt.state()["times"] == [1_000.0, 1_004.0]
+    clock.now = 1_010.0
+    assert rebuilt.values() == array.array("d", [2.0])
+    with pytest.raises(ValueError, match="timed by the clock"):
+        rebuilt.push(3.0, time=1_011.0)
+
+
+def test_a_clock_window_equals_its_copy_while_the_clock_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A value that leaves between two readings of the clock would be in one
+    # side of a comparison and not in the other.
+    monkeypatch.setattr(time, "monotonic", TickingClock())
+    stats = RunningStats(duration=0.05)
+    for _ in range(200):
+        stats.push(1.0)
+        twin = copy.copy(stats)
+        assert twin == stats
+        assert stats == twin
+        assert stats == RunningStats.from_state(stats.state())
+    assert stats != RunningStats(window=3)
+    assert RunningStats(window=3) != stats
+
+
+def test_time_windows_are_equal_when_timed_alike(clock: Clock) -> None:
+    by_clock = RunningStats([1.0], duration=10)
+    by_caller = RunningStats(duration=10)
+    by_caller.push(1.0, time=1_000.0)
+    assert by_clock.state()["times"] == by_caller.state()["times"]
+    assert by_clock != by_caller
+    assert by_clock == RunningStats([1.0], duration=10)
+    later = RunningStats(duration=10)
+    later.push(1.0, time=1_001.0)
+    assert by_caller != later
+    assert RunningStats(duration=10) != RunningStats(duration=11)
+    assert RunningStats(duration=10) != RunningStats(window=10)
+    assert RunningStats(duration=10) != RunningStats(halflife=10)
+
+
+PUSHED = {
+    "duration": 10.0,
+    "times": [1.0, 2.0],
+    "values": [5.0, 6.0],
+    "all_time_min": 5.0,
+    "all_time_max": 6.0,
+    "timed_by": "caller",
+}
+PUSHED_TO = r" in the state of a time window that has been pushed to"
+
+
+def without(key: str) -> dict[str, object]:
+    return {k: v for k, v in PUSHED.items() if k != key}
+
+
+@pytest.mark.parametrize(
+    ("state", "error", "pattern"),
+    [
+        (
+            {"duration": 10.0, "window": 3},
+            ValueError,
+            r"from_state got the key 'duration', but a window's state has the keys "
+            r"window, values, all_time_min, all_time_max",
+        ),
+        (
+            {"duration": 10.0, "count": 1},
+            ValueError,
+            r"from_state got the key 'count', but a time window's state has the keys "
+            r"duration, times, values, all_time_min, all_time_max, timed_by",
+        ),
+        (
+            {"duration": 0},
+            ValueError,
+            r"from_state needs duration to be positive and finite, but got 0",
+        ),
+        (
+            {"duration": "10"},
+            TypeError,
+            r"from_state needs duration to be a number of seconds, but got '10' "
+            r"\(str\)",
+        ),
+        (
+            without("times"),
+            ValueError,
+            r"from_state needs the key 'times' in a time window's state",
+        ),
+        (
+            without("values"),
+            ValueError,
+            r"from_state needs the key 'values' in a time window's state",
+        ),
+        (
+            without("all_time_min"),
+            ValueError,
+            r"from_state needs the key 'all_time_min'" + PUSHED_TO,
+        ),
+        (
+            without("all_time_max"),
+            ValueError,
+            r"from_state needs the key 'all_time_max'" + PUSHED_TO,
+        ),
+        (
+            without("timed_by"),
+            ValueError,
+            r"from_state needs the key 'timed_by'" + PUSHED_TO,
+        ),
+        (
+            PUSHED | {"timed_by": "sundial"},
+            ValueError,
+            r"from_state needs 'timed_by' to be 'clock' or 'caller', but got "
+            r"'sundial' \(str\)",
+        ),
+        (
+            PUSHED | {"timed_by": 2},
+            ValueError,
+            r"from_state needs 'timed_by' to be 'clock' or 'caller', but got 2 \(int\)",
+        ),
+        (
+            PUSHED | {"times": (1.0, 2.0)},
+            TypeError,
+            r"from_state needs 'times' to be a list of floats, but got \(1\.0, 2\.0\) "
+            r"\(tuple\)",
+        ),
+        (
+            PUSHED | {"times": [1.0, "2"]},
+            TypeError,
+            r"from_state needs 'times' to hold floats, but element 1 is '2' \(str\)",
+        ),
+        (
+            PUSHED | {"values": [5.0, True]},
+            TypeError,
+            r"from_state needs 'values' to hold floats, but element 1 is True "
+            r"\(bool\)",
+        ),
+        (
+            PUSHED | {"times": [1.0, 10**400]},
+            OverflowError,
+            r"from_state needs element 1 of 'times' to fit in a float, at most about "
+            r"1\.8e308, but got 1000.*\(int\)",
+        ),
+        (
+            PUSHED | {"all_time_max": "6"},
+            TypeError,
+            r"from_state needs 'all_time_max' to be a float, but got '6' \(str\)",
+        ),
+        (
+            PUSHED | {"times": [1.0]},
+            ValueError,
+            r"because times and values must be equally long, but times holds 1 and "
+            r"values holds 2",
+        ),
+        (
+            PUSHED | {"times": [1.0, inf]},
+            ValueError,
+            r"because every time must be finite, but time 1 is inf",
+        ),
+        (
+            PUSHED | {"values": [5.0, nan]},
+            ValueError,
+            r"because every value must be finite, but value 1 is NaN",
+        ),
+        (
+            PUSHED | {"times": [2.0, 1.0]},
+            ValueError,
+            r"because times cannot go backwards, but time 1 is 1\.0, after 2\.0",
+        ),
+        (
+            PUSHED | {"times": [1.0, 11.0]},
+            ValueError,
+            r"because every time must be less than duration before the newest, but "
+            r"the oldest is 1\.0, the newest is 11\.0 and duration is 10\.0",
+        ),
+        (
+            PUSHED | {"all_time_min": 5.5},
+            ValueError,
+            r"because every value must lie between all_time_min and all_time_max, "
+            r"but the values run from 5\.0 to 6\.0, outside 5\.5 to 6\.0",
+        ),
+        (
+            PUSHED | {"times": [], "values": [], "all_time_min": 7.0},
+            ValueError,
+            r"because all_time_min cannot be above all_time_max, but they are 7\.0 "
+            r"and 6\.0",
+        ),
+        (
+            PUSHED | {"all_time_max": inf},
+            ValueError,
+            r"because all_time_max must be finite, but is inf",
+        ),
+    ],
+)
+def test_from_state_refuses_a_time_window_state_that_state_never_gives(
+    state: object, error: type[Exception], pattern: str
+) -> None:
+    with pytest.raises(error, match=pattern) as caught:
+        RunningStats.from_state(state)  # type: ignore[arg-type]
+    assert str(caught.value).endswith("; pass a dict that state() returned")
+
+
+def test_a_time_window_prints_as_code_that_rebuilds_it(clock: Clock) -> None:
+    assert repr(RunningStats(duration=60)) == "RunningStats(duration=60.0)"
+    assert repr(RunningStats(duration=0.5)) == "RunningStats(duration=0.5)"
+    replay = RunningStats(duration=10)
+    replay.push_many([9, 1, 2.5], times=[0, 20, 21])
+    assert repr(replay) == (
+        "RunningStats.from_state({'duration': 10.0, 'times': [20.0, 21.0], "
+        "'values': [1.0, 2.5], 'all_time_min': 1.0, 'all_time_max': 9.0, "
+        "'timed_by': 'caller'})"
+    )
+    recent = RunningStats([1.0], duration=10)
+    assert "'timed_by': 'clock'" in repr(recent)
+    cleared = RunningStats([1.0], duration=10)
+    cleared.clear()
+    assert repr(cleared) == "RunningStats(duration=10.0)"
+    for summary in (replay, recent, cleared, RunningStats(duration=1e-3)):
+        assert eval(repr(summary)) == summary
+
+
+def test_a_copy_of_a_time_window_is_exact_and_independent() -> None:
+    stats = RunningStats(duration=2.5)
+    for i in range(23):
+        stats.push(i * 0.1, time=i * 0.5)
+    assert stats.count == 5
+    for duplicate in (copy.copy(stats), copy.deepcopy(stats), RunningStats(stats)):
+        assert duplicate == stats
+        assert duplicate.duration == 2.5
+        assert duplicate.mean.hex() == stats.mean.hex()
+        assert duplicate.variance.hex() == stats.variance.hex()
+        duplicate.push(100, time=11.5)
+        assert stats.max < 100
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        restored = pickle.loads(pickle.dumps(stats, protocol))
+        assert restored == stats
+        assert close(restored.variance, stats.variance)
+        restored.push(100, time=11.5)
+        assert restored.count == 5
+
+
+def test_a_subclass_keeps_its_time_window(clock: Clock) -> None:
+    assert repr(Latency(duration=10)) == "Latency(duration=10.0)"
+    stats = Latency([1, 2], duration=10)
+    assert repr(stats).startswith("Latency.from_state({'duration': 10.0, ")
+    for made in (
+        Latency.from_state(stats.state()),
+        pickle.loads(pickle.dumps(stats)),
+        copy.copy(stats),
+        copy.deepcopy(stats),
+    ):
+        assert type(made) is Latency
+        assert made == stats
+
+
+def test_the_clock_is_looked_up_at_each_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    stats = RunningStats(duration=10)
+    monkeypatch.setattr(time, "monotonic", lambda: 50.0)
+    stats.push(1.0)
+    monkeypatch.setattr(time, "monotonic", lambda: 55)
+    stats.push(2.0)
+    assert stats.state()["times"] == [50.0, 55.0]
+    monkeypatch.setattr(time, "monotonic", lambda: 60.0)
+    assert stats.values() == array.array("d", [2.0])
+
+
+def test_a_clock_that_gives_no_time_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    stats = RunningStats(duration=10)
+    needs = (
+        r"^a time window timed by the clock needs time\.monotonic\(\) to return "
+        r"seconds as a finite float, but it returned "
+    )
+    monkeypatch.setattr(time, "monotonic", lambda: "soon")
+    with pytest.raises(TypeError, match=needs + r"'soon' \(str\); a clock put in"):
+        stats.push(1.0)
+    monkeypatch.setattr(time, "monotonic", lambda: nan)
+    with pytest.raises(TypeError, match=needs + r"nan \(float\)"):
+        stats.push_many([1.0])
+
+    def stopped() -> float:
+        raise RuntimeError("the clock has stopped")
+
+    monkeypatch.setattr(time, "monotonic", stopped)
+    with pytest.raises(RuntimeError, match="the clock has stopped"):
+        stats.push(1.0)
+    assert stats.state() == {"duration": 10.0}
+    monkeypatch.setattr(time, "monotonic", lambda: 50.0)
+    stats.push(1.0)
+    monkeypatch.setattr(time, "monotonic", stopped)
+    with pytest.raises(RuntimeError, match="the clock has stopped"):
+        _ = stats.count
+    monkeypatch.setattr(time, "monotonic", lambda: 51.0)
+    assert stats.count == 1
+
+
+def test_a_clock_read_out_of_order_takes_the_newest_time(clock: Clock) -> None:
+    # Two threads can read the clock in one order and push in the other.
+    stats = RunningStats(duration=10)
+    stats.push(1.0)
+    clock.now = 998.0
+    stats.push(2.0)
+    stats.push_many([3.0])
+    assert stats.state()["times"] == [1_000.0, 1_000.0, 1_000.0]
+    assert stats.count == 3
+    clock.now = 1_010.0
+    assert stats.count == 0
+
+
+def test_only_a_window_timed_by_the_clock_reads_it(clock: Clock) -> None:
+    replay = RunningStats(duration=10)
+    replay.push(1, time=1)
+    replay.push_many([2], times=[2])
+    never_pushed = RunningStats(duration=10)
+    for stats in (
+        RunningStats([1, 2]),
+        RunningStats([1, 2], window=2),
+        RunningStats([1, 2], halflife=2),
+        replay,
+        never_pushed,
+    ):
+        if stats.duration is None:
+            stats.push(3)
+            stats.push_many([4])
+        assert stats.count >= 0
+        assert stats.state()
+        assert repr(stats)
+        assert copy.copy(stats) == stats
+        assert pickle.loads(pickle.dumps(stats)) == stats
+    assert clock.reads == 0
+    never_pushed.push(1)
+    assert clock.reads == 1
+
+
+def a_fitted_slope(times: list[float], values: list[float]) -> float:
+    """The least-squares trend, exactly, then rounded once."""
+    xs = [Fraction(at) for at in times]
+    ys = [Fraction(value) for value in values]
+    mean_x = sum(xs) / len(xs)
+    mean_y = sum(ys) / len(ys)
+    spread = sum((x - mean_x) ** 2 for x in xs)
+    if spread == 0:
+        return nan
+    return float(
+        sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys, strict=True)) / spread
+    )
+
+
+@contextmanager
+def a_clock_at(start: float) -> Iterator[Clock]:
+    clock = Clock()
+    clock.now = start
+    with mock.patch.object(time, "monotonic", clock):
+        yield clock
+
+
+gaps = st.sampled_from([0.0, 0.0, 0.25, 0.5, 1.0, 3.0])
+
+
+@settings(derandomize=True, max_examples=300, deadline=None)
+@given(
+    st.sampled_from([0.5, 1.0, 3.0, 20.0]),
+    st.sampled_from([0.0, 1.7e9]),
+    st.booleans(),
+    st.lists(
+        st.tuples(st.lists(st.tuples(gaps, finite), max_size=8), gaps),
+        max_size=20,
+    ),
+)
+def test_a_time_window_matches_a_list_and_the_statistics_module(
+    duration: float,
+    start: float,
+    by_clock: bool,
+    steps: list[tuple[list[tuple[float, float]], float]],
+) -> None:
+    stats = RunningStats(duration=duration)
+    model: list[tuple[float, float]] = []
+    extremes: list[float] = []
+    with a_clock_at(start) as clock:
+        now = start
+        for batch, pause in steps:
+            values = [value for _, value in batch]
+            if by_clock:
+                # A batch shares one reading, and the clock runs on between
+                # a push and the reads after it.
+                clock.now = now = now + sum(gap for gap, _ in batch)
+                model.extend((now, value) for value in values)
+                if len(values) == 1:
+                    stats.push(values[0])
+                else:
+                    stats.push_many(values)
+                clock.now = now = now + pause
+            else:
+                times = []
+                for gap, _ in batch:
+                    now += gap
+                    times.append(now)
+                model.extend(zip(times, values, strict=True))
+                if len(values) == 1:
+                    stats.push(values[0], time=times[0])
+                else:
+                    stats.push_many(values, times=times)
+            extremes.extend(values)
+            model = [(at, value) for at, value in model if now - at < duration]
+            kept = [value for _, value in model]
+            assert stats.values().tolist() == kept
+            assert stats.count == len(kept)
+            state = stats.state()
+            assert state.get("times", []) == [at for at, _ in model]
+            assert RunningStats.from_state(state) == stats
+            if not extremes:
+                assert state == {"duration": duration}
+                continue
+            assert state["timed_by"] == ("clock" if by_clock else "caller")
+            assert (stats.all_time_min, stats.all_time_max) == (
+                min(extremes),
+                max(extremes),
+            )
+            if not kept:
+                assert math.isnan(stats.mean)
+                continue
+            scale = max(abs(value) for value in kept)
+            assert math.isclose(
+                stats.mean, statistics.fmean(kept), abs_tol=1e-9 * scale
+            )
+            assert (stats.min, stats.max) == (min(kept), max(kept))
+            if len(kept) >= 2:
+                spread = (max(kept) - min(kept)) ** 2
+                variance = statistics.variance(kept)
+                assert math.isclose(
+                    stats.variance, variance, abs_tol=1e-9 * max(spread, 1)
+                )
+                median = statistics.quantiles(kept, n=2, method="inclusive")[0]
+                assert math.isclose(stats.quantile(0.5), median, abs_tol=1e-9 * scale)
+            fitted = a_fitted_slope([at for at, _ in model], kept)
+            if math.isnan(fitted):
+                assert math.isnan(stats.slope)
+            else:
+                # Times that differ are at least a quarter of a second apart.
+                assert math.isclose(stats.slope, fitted, abs_tol=4e-9 * max(scale, 1))
+        if by_clock and extremes:
+            clock.now += duration
+            assert stats.count == 0
 
 
 # Protocols.
@@ -1260,3 +2402,63 @@ def test_threads_sharing_a_window_keep_it_whole() -> None:
     run_threads(threads, work)
     assert stats.count == 100
     assert stats.all_time_max == threads - 1
+
+
+def test_threads_sharing_a_time_window_keep_it_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time, "monotonic", TickingClock())
+    stats = RunningStats(duration=0.05)
+    threads, each = 6, 3_000
+
+    def work(index: int) -> None:
+        for n in range(each):
+            stats.push_many([float(index), float(index)])
+            if n % 25 == 0:
+                # A pair shares one reading of the clock, so it arrives and
+                # leaves as one: a read that saw half a bulk push, or half
+                # a pair let go, would find a broken pair.
+                values = stats.values().tolist()
+                assert values[0::2] == values[1::2]
+                # Threads read the clock in one order and push in another,
+                # and the times must still never go backwards.
+                state = stats.state()
+                assert state["times"] == sorted(state["times"])
+                assert RunningStats.from_state(state).duration == 0.05
+
+    run_threads(threads, work)
+    assert stats.count > 0
+    assert (stats.all_time_min, stats.all_time_max) == (0.0, threads - 1)
+    for _ in range(60):
+        _ = stats.count
+    assert stats.count == 0
+
+
+def test_threads_timing_a_window_both_ways_break_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A call learns whether it will want the clock before it takes the lock,
+    # and another thread's clear or first push can change that in between.
+    monkeypatch.setattr(time, "monotonic", TickingClock())
+    stats = RunningStats(duration=0.05)
+    threads, each = 6, 3_000
+    refusals = ("timed by the clock", "needs a time", "no earlier than the newest")
+
+    def work(index: int) -> None:
+        for n in range(each):
+            try:
+                if index % 2:
+                    stats.push_many([1.0, 1.0])
+                else:
+                    stats.push(1.0, time=n / 1_000)
+            except ValueError as refused:
+                assert any(refusal in str(refused) for refusal in refusals)
+            if n % 20 == index:
+                stats.clear()
+            mean = stats.mean
+            assert mean == 1.0 or math.isnan(mean)
+
+    run_threads(threads, work)
+    state = stats.state()
+    assert state.get("timed_by") in {None, "clock", "caller"}
+    assert RunningStats.from_state(state).duration == 0.05

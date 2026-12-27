@@ -40,7 +40,7 @@ type _CoordinateLike = SupportsIndex | float
 type _Pairs[T, P] = Mapping[T, P] | Iterable[tuple[T, P]]
 # A value a summary reads as a float, so NumPy's numbers and Fraction fit.
 type _ValueLike = SupportsFloat | SupportsIndex
-type _State = dict[str, int | float | list[float]]
+type _State = dict[str, int | float | str | list[float]]
 
 @type_check_only
 class _QueueSource[T, P](Protocol):
@@ -168,14 +168,21 @@ class RunningStats:
         values: RunningStats | Iterable[_ValueLike] | None = None,
         *,
         window: int | None = None,
+        duration: float | None = None,
         halflife: float | None = None,
     ) -> Self: ...
     @property
     def window(self) -> int | None: ...
     @property
+    def duration(self) -> float | None: ...
+    @property
     def halflife(self) -> float | None: ...
-    def push(self, value: _ValueLike) -> None: ...
-    def push_many(self, values: Iterable[_ValueLike]) -> None: ...
+    def push(self, value: _ValueLike, time: _ValueLike | None = None) -> None: ...
+    def push_many(
+        self,
+        values: Iterable[_ValueLike],
+        times: Iterable[_ValueLike] | None = None,
+    ) -> None: ...
     @property
     def count(self) -> int: ...
     @property
