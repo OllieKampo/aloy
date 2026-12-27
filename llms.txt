@@ -1,10 +1,11 @@
 # aloy
 
-> Small Python packages, with Rust where a benchmark earns it: data
-> structures, algorithms and tools. Each package installs alone
-> (`pip install aloy-graphs`) and is imported as `aloy.<area>`
+> Building blocks for Python and Rust: data structures, algorithms and
+> tools for common programming problems. Each Python package installs
+> alone (`pip install aloy-graphs`) and is imported as `aloy.<area>`
 > (`import aloy.graphs`). Python 3.12 or later, including free-threaded
-> builds.
+> builds. The Rust cores are crates too, and the `aloy` crate re-exports
+> them.
 
 Every public name is in the package's `__all__`, has a docstring with a
 runnable example, and is typed. `API.txt` in each package lists the whole
