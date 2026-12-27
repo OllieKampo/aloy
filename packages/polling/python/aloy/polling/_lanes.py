@@ -63,12 +63,13 @@ class Fetch:
                 self.clock.now(),
                 order=self.began,
                 number=held.number + 1,
+                news=held.news + 1,
             )
         )
 
     def fail(self, error: BaseException) -> None:
         """Store the error beside the last value, unless the fetch is over."""
-        self._settle(lambda held: held._replace(error=error, order=self.began))
+        self._settle(self._failed(error))
 
     def expire(self) -> bool:
         """End the fetch as failed, unless it is over, because its time is up."""
@@ -82,13 +83,18 @@ class Fetch:
                 return False
             self.expired = True
             self.hangs = not self.cancels
-            self._store(lambda held: held._replace(error=error, order=self.began))
+            self._store(self._failed(error))
             return True
 
     def abandon(self) -> None:
         """Ignore what comes of the fetch, because the poller has stopped."""
         with self.source._lock:
             self.over = True
+
+    def _failed(self, error: BaseException) -> Callable[[Held], Held]:
+        return lambda held: held._replace(
+            error=error, order=self.began, news=held.news + 1
+        )
 
     def _settle(self, change: Callable[[Held], Held]) -> None:
         with self.source._lock:

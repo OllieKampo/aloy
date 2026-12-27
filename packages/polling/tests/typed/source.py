@@ -25,6 +25,10 @@ async def uses_async(source: Source[int]) -> None:
     reading = await source.wait_for_async(lambda count: count > 3, timeout=None)
     assert_type(reading, Reading[int])
     assert_type(await Poller(source).wait_until_ready_async(5.0), bool)
+    async for reading in source.updates():
+        assert_type(reading, Reading[int])
+    async with source.updates(changed=True) as readings:
+        assert_type(await anext(readings), Reading[int])
 
 
 def uses() -> None:

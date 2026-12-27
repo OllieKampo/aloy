@@ -12,10 +12,12 @@ from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from enum import Enum
+from fractions import Fraction
 from typing import Any, Generic, NamedTuple, Protocol, TypeVar, final, overload
 
 from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds, fetch_here
 from aloy.polling._reading import Reading, empty_reading, in_utc
+from aloy.polling._updates import Updates
 from aloy.polling._waits import Wait, check_max_age, check_timeout, refuse_to_block
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
@@ -38,8 +40,9 @@ class Held(NamedTuple):
     error: BaseException | None = None
     # A fetch that began before this knows less than what is held.
     order: Order = (-math.inf, 0)
-    # How many values have come.
+    # How many values have come, and how many values and errors.
     number: int = 0
+    news: int = 0
 
 
 class Pushed(Enum):
@@ -139,6 +142,25 @@ class Source(Generic[_T]):  # noqa: UP046
     ...     temperature.latest().status
     'stale'
 
+    Code on asyncio that acts on each new reading streams them:
+
+    >>> import asyncio
+    >>> async def watch() -> None:
+    ...     async with temperature.updates() as readings:
+    ...         async for reading in readings:
+    ...             print(reading.value, reading.status)
+    >>> async def main() -> None:
+    ...     async with Poller(temperature, clock=clock):
+    ...         watching = asyncio.create_task(watch())
+    ...         await clock.advance_async(0)
+    ...         temperature.push(22.0)
+    ...         await clock.advance_async(6.0)
+    ...     await watching  # which ends, now that the poller has stopped
+    >>> asyncio.run(main())
+    21.5 stale
+    22.0 fresh
+    22.0 stale
+
     A caller that cannot use an old value asks for a new one, and waits for
     it. All who wait share one fetch:
 
@@ -172,6 +194,15 @@ class Source(Generic[_T]):  # noqa: UP046
       when it was obtained, a ``datetime`` with a time zone, and by default
       now. So a value that was saved keeps its age when it is pushed again.
       O(1), and one more for each call that waits.
+
+    - ``updates(*, changed=False)``: an async iterator over the readings, for
+      one task. It gives the stored one first, and then each that comes: a
+      new value, an error, or a value that has turned stale. If several come
+      before it is asked for the next, it gives only the newest. With
+      ``changed=True`` it leaves out a reading whose value, by ``==``, error
+      and status are those of the one before. It ends when the poller stops,
+      and at once if the source has a ``fetch`` that no poller runs. It is
+      also an async context manager, which closes it. O(1) for each reading.
 
     Newer never loses to older. A push whose ``at`` is before that of the
     stored reading is ignored, and so is what comes of a fetch that began
@@ -283,6 +314,7 @@ class Source(Generic[_T]):  # noqa: UP046
         self._fresh_for = 2 * self._interval
         if fresh_for is not None:
             self._fresh_for = _seconds("fresh_for", fresh_for, limit=math.inf)
+        self._stale_after = _nanoseconds(self._fresh_for)
         if name is None:
             name = "pushed" if fetch is None else _name_of(fetch)
         self._name = name
@@ -293,6 +325,8 @@ class Source(Generic[_T]):  # noqa: UP046
         self._poller: object | None = None
         # What fetches it, from when its poller starts until that is to stop.
         self._fetcher: Fetcher | None = None
+        # How often a poller has stopped running it.
+        self._stops = 0
         # A dict, for its order.
         self._ears: dict[Ear, None] = {}
 
@@ -409,9 +443,14 @@ class Source(Generic[_T]):  # noqa: UP046
             # The error of a fetch that began since then is still news.
             error = held.error if order < held.order else None
             order = max(order, held.order)
-            held = Held(clock, value, at, arrived, error, order, number)
+            held = Held(clock, value, at, arrived, error, order, number, held.news + 1)
             is_fresh = (now - arrived) / SECOND < self._fresh_for
             self._change(held, Pushed.FRESH if is_fresh else Pushed.STALE)
+
+    def updates(self, *, changed: bool = False) -> Updates[_T]:
+        """Return an async iterator over the readings, from the stored one on."""
+        self._check(self.updates, None, None)
+        return Updates(self, changed)
 
     @contextmanager
     def _watching(
@@ -551,6 +590,10 @@ class Source(Generic[_T]):  # noqa: UP046
             error=held.error,
         )
 
+    def _turns_stale(self, held: Held) -> int | None:
+        """Return when a value that is fresh will be stale, by its clock."""
+        return None if self._stale_after is None else held.arrived + self._stale_after
+
     def _why_empty(self, held: Held) -> str:
         if self._fetch is None:
             return (
@@ -595,6 +638,8 @@ class Source(Generic[_T]):  # noqa: UP046
                 arrived=held.arrived + later,
                 order=(held.order[0] + later, held.order[1]),
             )
+            # What waits for the value to turn stale does so by its clock.
+            self._tell(clock)
 
     def _release(self) -> None:
         with self._lock:
@@ -610,6 +655,7 @@ class Source(Generic[_T]):  # noqa: UP046
         """Release every call that waits, because the poller is to stop."""
         with self._lock:
             self._fetcher = None
+            self._stops += 1
             self._tell(None)
 
     def _listen(self, ear: Ear) -> None:
@@ -634,6 +680,15 @@ def _seconds(name: str, value: float, limit: float = 1e9) -> float:
             f"It is in seconds, as in {name}=2.0"
         )
     return float(value)
+
+
+def _nanoseconds(seconds: float) -> int | None:
+    """Return the first whole age, in seconds, that is not less than this."""
+    if seconds == math.inf:
+        return None
+    first = math.ceil(Fraction(seconds) * SECOND)
+    # Most decimals are a little more or less than they say.
+    return first - 1 if (first - 1) / SECOND >= seconds else first
 
 
 def _is_true(answer: object) -> bool:

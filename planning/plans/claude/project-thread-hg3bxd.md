@@ -40,9 +40,9 @@ Agreed, where the design was silent:
 ## Commit points
 
 - [x] `feat(polling): push values into a source`
-- [ ] `feat(polling): stream a source's readings with updates`
+- [x] `feat(polling): stream a source's readings with updates`
 - [ ] `feat(polling): call back with each reading`
 
 ## Next step
 
-Write `updates` with its tests.
+Write `subscribe` with its tests.

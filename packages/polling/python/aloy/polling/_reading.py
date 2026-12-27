@@ -256,6 +256,21 @@ def in_utc(at: datetime) -> datetime:
     return at.astimezone(UTC)
 
 
+def is_change(last: Reading[Any], new: Reading[Any]) -> bool:
+    """Return whether the value, the error or the status is another."""
+    if last._status != new._status:
+        return True
+    try:
+        if _comparable(last._error) != _comparable(new._error):
+            return True
+        if new._status == "empty" or new._value is last._value:
+            return False
+        return bool(new._value != last._value)
+    except Exception:
+        # As with an array, whose comparison is itself an array.
+        return True
+
+
 def _comparable(part: object) -> object:
     """Give an error as its type and arguments, and so any error in those."""
     if isinstance(part, BaseException):
