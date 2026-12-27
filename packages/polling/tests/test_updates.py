@@ -335,7 +335,7 @@ def test_two_tasks_cannot_share_a_stream(clock: ManualClock) -> None:
         async with Poller(source, clock=clock):
             stream = source.updates()
             first = asyncio.ensure_future(anext(stream))
-            await clock.advance_async(0)
+            await asyncio.sleep(0)
             with pytest.raises(RuntimeError, match=r"Give each task its own, from"):
                 await anext(stream)
             source.push(1)

@@ -34,6 +34,8 @@ class Updates(Generic[_T]):  # noqa: UP046
         # How often the source's poller had stopped as this began.
         self._stops: int | None = None
         self._closed = False
+        # A task is waiting for the next, with this once it may be woken.
+        self._busy = False
         self._wait: Wait | None = None
 
     def __aiter__(self) -> Self:
@@ -58,7 +60,7 @@ class Updates(Generic[_T]):  # noqa: UP046
 
     async def __anext__(self) -> Reading[_T]:
         """Return the newest reading, once there is one that was not given."""
-        if self._wait is not None:
+        if self._busy:
             raise RuntimeError(
                 f"another task is waiting for the next reading of this "
                 f"{self._source.name!r} stream. Give each task its own, from "
@@ -66,13 +68,17 @@ class Updates(Generic[_T]):  # noqa: UP046
             )
         if self._stops is None:
             self._stops = self._source._stops
-        # A source that always has news must not keep the loop from the rest.
-        await asyncio.sleep(0)
-        while not self._closed:
-            reading = await self._next()
-            if reading is not None:
-                return reading
-        raise StopAsyncIteration
+        self._busy = True
+        try:
+            # A source that always has news must not keep the loop from the rest.
+            await asyncio.sleep(0)
+            while not self._closed:
+                reading = await self._next()
+                if reading is not None:
+                    return reading
+            raise StopAsyncIteration
+        finally:
+            self._busy = False
 
     async def _next(self) -> Reading[_T] | None:
         """Wait for a reading, until the stream ends or its clock is another."""

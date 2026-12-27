@@ -203,11 +203,13 @@ class Source(Generic[_T]):  # noqa: UP046
     - ``get_async``, ``refresh_async`` and ``wait_for_async``: the same,
       awaited. Use them on a running event loop, where the other three raise
       ``RuntimeError``.
+
+    New readings are stored, and followed, with:
+
     - ``push(value, *, at=None)``: store a value as the new reading. ``at`` is
       when it was obtained, a ``datetime`` with a time zone, and by default
       now. So a value that was saved keeps its age when it is pushed again.
       O(1), and one more for each call that waits.
-
     - ``updates(*, changed=False)``: an async iterator over the readings, for
       one task. It gives the stored one first, and then each that comes: a
       new value, an error, or a value that has turned stale. If several come
@@ -216,7 +218,6 @@ class Source(Generic[_T]):  # noqa: UP046
       and status are those of the one before. It ends when the poller stops,
       and at once if the source has a ``fetch`` that no poller runs. It is
       also an async context manager, which closes it. O(1) for each reading.
-
     - ``subscribe(callback, *, changed=False)``: call ``callback(reading)`` for
       the stored reading and then for each that comes, as with ``updates`` but
       for every one, as it was when it came. The poller calls back on a thread
@@ -227,12 +228,11 @@ class Source(Generic[_T]):  # noqa: UP046
       handle, whose ``close()`` or ``with`` block ends the calls. O(log n) for
       n readings that wait.
 
-    Callbacks wait for a poller to start, and leaving its block first makes
-    the calls for what has come by then.
-
     Newer never loses to older. A push whose ``at`` is before that of the
     stored reading is ignored, and so is what comes of a fetch that began
-    before a push. A push ends no fetch and delays no poll.
+    before a push. A push ends no fetch and delays no poll. Callbacks wait for
+    a poller to start, and leaving its block first makes the calls for what
+    has come by then.
 
     ``get`` and ``refresh`` return once the fetch has ended, or ``timeout``
     seconds after the call, and the fetch then runs on for others. A push
