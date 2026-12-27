@@ -69,5 +69,6 @@ def summaries_copy_merge_and_rebuild_as_their_own_class() -> None:
     stats = RunningStats()
     stats.merge(RunningStats([1, 2]))
     assert_type(RunningStats(stats), RunningStats)
+    assert_type(stats.snapshot(), RunningStats)
     assert_type(RunningStats.from_state(stats.state()), RunningStats)
     stats.merge([1, 2])  # type: ignore[arg-type]

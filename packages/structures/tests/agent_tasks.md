@@ -531,7 +531,9 @@ runs, and a function `steepest_fall` that searches its log.
   `seconds` seconds, as of this call: `"count"`, `"mean"`, `"max"` and
   `"trend"`, the least-squares slope of the pressure against time, in bar
   per second. It returns `None` when there are no such readings, and
-  `"trend"` is `None` while all of them arrived at the same moment.
+  `"trend"` is `None` while all of them arrived at the same moment. The
+  four figures are always over the same readings, though the clock runs on
+  while `recent()` works.
 - `steepest_fall(log, seconds)` takes a list of `(time, bar)` tuples in time
   order, whose times are seconds since 1970. For each entry it finds the
   trend, as above, over the `seconds` seconds up to that entry, and it
@@ -550,8 +552,18 @@ import time
 from fractions import Fraction
 from pathlib import Path
 
-now = 5_000.0
-time.monotonic = lambda: now
+now, tick, moments = 5_000.0, 0.0, []
+
+
+def monotonic():
+    """A clock that runs on by `tick` seconds each time it is read."""
+    global now
+    now += tick
+    moments.append(now)
+    return now
+
+
+time.monotonic = monotonic
 
 from solution import Pressure, steepest_fall
 
@@ -569,24 +581,30 @@ def trend(kept):
     return float(sum((a - x) * (b - y) for a, b in zip(xs, ys)) / spread)
 
 
-def agrees(got, readings, seconds):
-    kept = [(t, bar) for t, bar in readings if now - t < seconds]
+def figures(readings, seconds, moment):
+    kept = [(t, bar) for t, bar in readings if moment - t < seconds]
     if not kept:
-        assert got is None, got
-        return
+        return None
     bars = [bar for _, bar in kept]
-    want = {
+    return {
         "count": len(kept),
         "mean": math.fsum(bars) / len(kept),
         "max": max(bars),
         "trend": trend(kept),
     }
-    assert sorted(got) == sorted(want), got
-    for key, value in want.items():
-        if value is None:
-            assert got[key] is None, (key, got)
-        else:
-            assert math.isclose(got[key], value, rel_tol=1e-9, abs_tol=1e-9), (key, got)
+
+
+def same(a, b):
+    if a is None or b is None:
+        return a is b
+    if isinstance(b, dict):
+        return sorted(a) == sorted(b) and all(same(a[key], b[key]) for key in b)
+    return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+
+
+def agrees(got, readings, seconds):
+    want = figures(readings, seconds, now)
+    assert same(got, want), (got, want)
 
 
 pump, readings = Pressure(10), []
@@ -612,6 +630,18 @@ for _ in range(3_000):
         pump.record(readings[-1][1])
     else:
         agrees(pump.recent(), readings[-200:], 2.5)
+
+pump, readings = Pressure(3), []
+for _ in range(100):
+    now += rng.choice([0.25, 0.5, 1])
+    readings.append((now, rng.uniform(2, 9)))
+    pump.record(readings[-1][1])
+    # The clock runs on while the figures are read, and they must all be
+    # right for one of its readings.
+    tick, moments = 0.25, []
+    got = pump.recent()
+    tick = 0.0
+    assert any(same(got, figures(readings[-50:], 3, at)) for at in moments), got
 
 assert steepest_fall([], 60) is None
 assert steepest_fall([(1.7e9, 5), (1.7e9, 4), (1.7e9 + 60, 1)], 60) is None
