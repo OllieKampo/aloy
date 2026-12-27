@@ -2,17 +2,17 @@
 
 Channels with `select`, atomics and locks, for threads and asyncio.
 
-> **Status: in development.** `Channel`, `tick` and `CancelToken` work between
-> threads. The rest, and the calls for asyncio, are planned for 0.1.
+> **Status: in development.** `Channel`, `select`, `tick` and `CancelToken` work
+> between threads. The rest, and the calls for asyncio, are planned for 0.1.
 
 ## Use it when
 
 - Threads hand each other work, one by one or in batches, and must stop
   cleanly once it is done: `close()` a `Channel` and every loop over it ends.
 - A slow consumer needs only the newest values: a `Channel` can drop its oldest.
-- A thread must wait for whichever of several queues has something first.
+- A thread must wait on several queues, a timer and a stop signal: use `select`.
 - A thread and an asyncio task need to pass values through one queue.
-- Many threads and tasks must stop on one signal, or share one deadline.
+- Many threads must stop on one signal, or share one deadline: a `CancelToken`.
 - A counter, a reference or a dictionary must change in one atomic step on
   free-threaded Python, or many readers share it with an occasional writer.
 

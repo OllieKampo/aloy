@@ -6,14 +6,18 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::select::Turn;
 use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError};
 
 /// The room for values that an empty channel keeps. More than this is given
 /// back, or one burst would hold its memory for as long as the channel lives.
 const KEEP: usize = 1024;
 
-/// What `glance` says of a closed channel.
+/// What `glance` says of a closed channel that still has values.
 const CLOSED: usize = usize::MAX;
+
+/// What `glance` says of a channel that is closed and empty.
+const ENDED: usize = usize::MAX - 1;
 
 /// What a full channel does with one more value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,10 +62,14 @@ struct State<T> {
 /// boxed, so that nothing else is written to that line.
 #[repr(C, align(64))]
 struct Shared<T> {
-    /// How many values are waiting, or `CLOSED`. It is written under the lock
-    /// and read without it, by threads that decide whether to look again.
+    /// How many values are waiting, or `CLOSED`, or `ENDED`. It is written
+    /// under the lock and read without it, by threads that decide whether to
+    /// look again.
     glance: AtomicUsize,
     state: Mutex<State<T>>,
+    /// When `select` last chose this channel, as told by its `Turn`. It comes
+    /// last, far from what every call writes to.
+    chosen: Turn,
 }
 
 /// The line that a waiter stands in.
@@ -108,6 +116,7 @@ impl<T: Send> Channel<T> {
                     receivers: Line::default(),
                     senders: Line::default(),
                 }),
+                chosen: Turn::default(),
             }),
             capacity,
             overflow,
@@ -124,10 +133,10 @@ impl<T: Send> Channel<T> {
 
     /// Updates `glance` after a change.
     fn show(&self, state: &State<T>) {
-        let count = if state.closed {
-            CLOSED
-        } else {
-            state.values.len()
+        let count = match (state.closed, state.values.len()) {
+            (false, count) => count,
+            (true, 0) => ENDED,
+            (true, _) => CLOSED,
         };
         self.shared.glance.store(count, Ordering::Relaxed);
     }
@@ -135,6 +144,19 @@ impl<T: Send> Channel<T> {
     /// Whether a receiver is likely to find a value, or the end.
     fn may_receive(&self) -> bool {
         self.shared.glance.load(Ordering::Relaxed) > 0
+    }
+
+    /// Whether a value is waiting, or `None` once no more will come. It is
+    /// never wrong about what this thread did, or was told of.
+    pub(crate) fn has_value(&self) -> Option<bool> {
+        match self.shared.glance.load(Ordering::Relaxed) {
+            ENDED => None,
+            count => Some(count > 0),
+        }
+    }
+
+    pub(crate) fn chosen(&self) -> &Turn {
+        &self.shared.chosen
     }
 
     /// Whether it is time for a sender to look for room, or the end.
@@ -145,7 +167,7 @@ impl<T: Send> Channel<T> {
     fn may_send(&self) -> bool {
         let count = self.shared.glance.load(Ordering::Relaxed);
         let enough = |capacity: NonZeroUsize| count <= capacity.get() - capacity.get().div_ceil(4);
-        count == CLOSED || self.capacity.is_none_or(enough)
+        count >= ENDED || self.capacity.is_none_or(enough)
     }
 
     /// The most values it holds, or `None` if there is no limit.
@@ -338,8 +360,24 @@ impl<T: Send> Channel<T> {
         }
     }
 
+    /// Joins the line of those that wait for a value. Returns false, and may
+    /// not have joined, if there is a value now.
+    pub fn join_receivers(&self, place: &mut Place) -> bool {
+        let mut state = self.lock();
+        if !state.values.is_empty() {
+            return false;
+        }
+        if !state.closed {
+            state.receivers.join(place);
+        }
+        true
+    }
+
     /// Takes a receiver that has given up out of the line.
     pub fn leave_receivers(&self, place: &mut Place) {
+        if !place.has_joined() {
+            return;
+        }
         let mut state = self.lock();
         // It had been woken for a value and leaves without it.
         if !state.receivers.leave(place) && !state.values.is_empty() {

@@ -5,6 +5,9 @@ from typing import Any, Final, Literal, Never, Self, overload
 
 from typing_extensions import disjoint_base
 
+from aloy.concurrency import CancelToken as PublicToken
+from aloy.concurrency import Channel as PublicChannel
+
 __all__ = [
     "CancelToken",
     "Channel",
@@ -12,6 +15,7 @@ __all__ = [
     "Ticks",
     "__core_version__",
     "__version__",
+    "select",
 ]
 
 __version__: Final[str]
@@ -57,3 +61,15 @@ class Channel[T]:
 @disjoint_base
 class Ticks(Channel[float]):
     def __new__(cls, interval: float) -> Self: ...
+
+# The value has a type if every channel shares it, and is None for a token. A
+# union of types would be no help: a checker cannot tell from the source which
+# one came.
+@overload
+def select[T](
+    *sources: PublicChannel[T] | PublicToken, timeout: float | None = None
+) -> tuple[PublicChannel[T] | PublicToken, T]: ...
+@overload
+def select(
+    *sources: PublicChannel[Any] | PublicToken, timeout: float | None = None
+) -> tuple[PublicChannel[Any] | PublicToken, Any]: ...

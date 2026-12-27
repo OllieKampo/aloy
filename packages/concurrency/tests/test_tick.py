@@ -54,6 +54,19 @@ def test_receive_many_gives_the_one_tick() -> None:
     assert len(heartbeat.receive_many(10)) == 1
 
 
+def test_the_times_follow_pythons_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    # On Windows, the clock of Python 3.12 gains or loses a second a day.
+    clock, ahead = time.monotonic, 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: clock() + ahead)
+    heartbeat = tick(0.001)
+    first = heartbeat.receive()
+    ahead = 0.01  # less than two steps of that clock, so the rate stays even
+    second = heartbeat.receive()
+    assert intervals_between(first, second, 0.001) >= 1
+    ahead = 1000.0
+    assert heartbeat.receive() - second == pytest.approx(1000, abs=LONG)
+
+
 def test_a_wait_ends_with_an_error_if_no_tick_is_due() -> None:
     heartbeat = tick(3600)
     assert len(heartbeat) == 0

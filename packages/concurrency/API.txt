@@ -24,4 +24,5 @@ class aloy.concurrency.Channel(capacity=None, *, overflow='wait')
 class aloy.concurrency.ChannelClosed(...)
     extends builtins.RuntimeError
 aloy.concurrency.__version__: str
+def aloy.concurrency.select(*sources, timeout=None)
 def aloy.concurrency.tick(interval)

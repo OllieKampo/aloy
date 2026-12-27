@@ -6,6 +6,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::channel::ReceiveError;
+use crate::select::Turn;
 use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError};
 
 /// The shortest time between two ticks. No receiver can keep up with less.
@@ -30,6 +31,7 @@ pub struct Ticks {
     closed: AtomicBool,
     /// Those that wait. Only closing wakes them, since each knows the time.
     receivers: Mutex<Line>,
+    chosen: Turn,
 }
 
 impl Ticks {
@@ -50,6 +52,7 @@ impl Ticks {
             taken: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             receivers: Mutex::default(),
+            chosen: Turn::default(),
         }
     }
 
@@ -57,6 +60,10 @@ impl Ticks {
         self.receivers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn chosen(&self) -> &Turn {
+        &self.chosen
     }
 
     /// The seconds between two ticks.

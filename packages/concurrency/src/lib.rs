@@ -6,6 +6,7 @@
 
 mod cancel_token;
 mod channel;
+mod select;
 mod tick;
 mod waiting;
 
@@ -17,6 +18,7 @@ fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<cancel_token::CancelToken>()?;
     module.add_class::<channel::Channel>()?;
     module.add_class::<tick::Ticks>()?;
+    module.add_function(wrap_pyfunction!(select::select, module)?)?;
     module.add(
         "ChannelClosed",
         module.py().get_type::<channel::ChannelClosed>(),

@@ -35,6 +35,11 @@ impl Place {
             ticket: None,
         }
     }
+
+    /// Whether it stands in the line, or did until it was woken.
+    pub(crate) fn has_joined(&self) -> bool {
+        self.ticket.is_some()
+    }
 }
 
 /// The waiters for one thing, the first to come at the front.

@@ -1,11 +1,13 @@
 //! The binding for the channel that `tick` makes.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use aloy_concurrency_core::channel::Overflow;
 use aloy_concurrency_core::tick as core;
 use aloy_concurrency_core::wait::WaitError;
 use pyo3::exceptions::{PyTimeoutError, PyTypeError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
 
 use crate::channel::{Channel, ChannelClosed, limit_from};
@@ -24,6 +26,18 @@ fn interval_from(object: &Bound<'_, PyAny>) -> PyResult<f64> {
     Ok(interval)
 }
 
+/// How far apart Python's clock and ours may be, in seconds, before the times
+/// of the ticks follow Python's. Its clock on Windows can move in steps of 16
+/// ms, so any less would have the times jump about.
+const APART: f64 = 0.05;
+
+/// Reads `time.monotonic()`.
+fn monotonic(py: Python<'_>) -> PyResult<f64> {
+    py.import(intern!(py, "time"))?
+        .call_method0(intern!(py, "monotonic"))?
+        .extract()
+}
+
 /// A channel that receives on a timer. The private compiled class behind
 /// `aloy.concurrency.tick`.
 ///
@@ -32,19 +46,28 @@ fn interval_from(object: &Bound<'_, PyAny>) -> PyResult<f64> {
 #[pyclass(frozen, subclass, extends = Channel, module = "aloy.concurrency._core")]
 pub struct Ticks {
     pub(crate) core: core::Ticks,
-    /// Python's clock at the start, from which the ticks count.
-    began: f64,
+    start: Instant,
+    /// What Python's clock showed at the start, as the bits of a float.
+    began: AtomicU64,
 }
 
 impl Ticks {
     /// When a tick was due, by Python's clock.
-    pub(crate) fn time(&self, tick: u64) -> f64 {
-        self.began + self.core.offset(tick)
+    pub(crate) fn time(&self, py: Python<'_>, tick: u64) -> PyResult<f64> {
+        let began = monotonic(py)? - self.start.elapsed().as_secs_f64();
+        let mut known = f64::from_bits(self.began.load(Ordering::Relaxed));
+        // On Windows, the clock of Python 3.12 is not the one that the ticks
+        // go by. The two part by a second a day.
+        if (began - known).abs() > APART {
+            self.began.store(began.to_bits(), Ordering::Relaxed);
+            known = began;
+        }
+        Ok(known + self.core.offset(tick))
     }
 
     fn receive_within(&self, py: Python<'_>, timeout: Option<Duration>) -> PyResult<f64> {
         match self.core.receive_with(sleep(py, timeout)) {
-            Ok(tick) => Ok(self.time(tick)),
+            Ok(tick) => self.time(py, tick),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
             Err(WaitError::GaveUp(Stop::TimedOut)) => Err(PyTimeoutError::new_err(format!(
                 "no tick was due within timeout={} seconds; catch TimeoutError, or give a \
@@ -65,10 +88,15 @@ impl Ticks {
     #[new]
     fn new(py: Python<'_>, interval: &Bound<'_, PyAny>) -> PyResult<PyClassInitializer<Self>> {
         let interval = interval_from(interval)?;
-        let began = py.import("time")?.call_method0("monotonic")?.extract()?;
-        let core = core::Ticks::new(Instant::now(), interval);
+        let began = AtomicU64::new(monotonic(py)?.to_bits());
+        let start = Instant::now();
+        let ticks = Self {
+            core: core::Ticks::new(start, interval),
+            start,
+            began,
+        };
         let empty = Channel::with(None, Overflow::Wait);
-        Ok(PyClassInitializer::from(empty).add_subclass(Self { core, began }))
+        Ok(PyClassInitializer::from(empty).add_subclass(ticks))
     }
 
     /// Refuse the value: a tick receives from the clock alone.
@@ -133,7 +161,7 @@ impl Ticks {
         // A loop in C, such as that of `list(tick)`, never looks itself.
         py.check_signals()?;
         match self.core.receive_with(sleep(py, None)) {
-            Ok(tick) => Ok(Some(self.time(tick))),
+            Ok(tick) => self.time(py, tick).map(Some),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
             Err(_) => Ok(None),
         }

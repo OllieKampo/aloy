@@ -44,9 +44,9 @@ Agreed, where the design is silent:
 
 - [x] `feat(concurrency): add CancelToken`
 - [x] `feat(concurrency): add tick`
-- [ ] `feat(concurrency): add select`
+- [x] `feat(concurrency): add select`
 - [ ] `test(concurrency): race select and time ticks`
 
 ## Next step
 
-Write `core/src/select.rs` over channels, ticks and tokens, with its model test.
+Race `select` in `benches/test_select.py`.
