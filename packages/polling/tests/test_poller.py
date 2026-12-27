@@ -15,8 +15,7 @@ import time
 import traceback
 import weakref
 from _thread import interrupt_main
-from collections.abc import AsyncIterator, Callable, Coroutine
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,108 +25,16 @@ from hypothesis import strategies as st
 
 from aloy.polling import EmptyReadingError, ManualClock, Poller, Reading, Source
 
-# Long enough for any machine. A test that passes never waits for it.
-LIMIT = 60.0
-HOUR = 3600.0
-
-
-def wait_until(ready: Callable[[], bool]) -> None:
-    end = time.monotonic() + LIMIT
-    while not ready():
-        assert time.monotonic() < end
-        time.sleep(0.001)
-
-
-def time_of(clock: ManualClock) -> float:
-    """What the clock says, which only a poller needs to ask."""
-    return clock._hand.now() / 1e9
-
-
-class Upstream:
-    """A blocking fetch that notes when it is called, by the manual clock."""
-
-    def __init__(self, clock: ManualClock, takes: float = 0.0) -> None:
-        self.clock, self.takes = clock, takes
-        self.calls: list[float] = []
-        self.fails: BaseException | None = None
-
-    def begin(self) -> int:
-        self.calls.append(time_of(self.clock))
-        return len(self.calls)
-
-    def end(self, count: int) -> int:
-        if self.fails is not None:
-            raise self.fails
-        return count
-
-    def __call__(self) -> Any:
-        count = self.begin()
-        self.clock.sleep(self.takes)
-        return self.end(count)
-
-
-class AsyncUpstream(Upstream):
-    """The same as an async fetch."""
-
-    async def __call__(self) -> int:
-        count = self.begin()
-        await self.clock.sleep_async(self.takes)
-        return self.end(count)
-
-
-class World:
-    """A program, on threads or on asyncio, and the fetches that it polls."""
-
-    def __init__(self, program: str, fetches: str) -> None:
-        self.on_loop, self.is_async = program == "asyncio", fetches == "async def"
-        self.clock = ManualClock()
-
-    def run(self, test: Coroutine[Any, Any, None]) -> None:
-        if self.on_loop:
-            return asyncio.run(test)
-        # With no event loop. It ends at once, since it awaits only itself.
-        with pytest.raises(StopIteration):
-            test.send(None)
-
-    async def advance(self, seconds: float, clock: ManualClock | None = None) -> None:
-        clock = clock or self.clock
-        if self.on_loop:
-            await clock.advance_async(seconds)
-        else:
-            clock.advance(seconds)
-
-    @asynccontextmanager
-    async def polling(
-        self, *sources: Source[Any], clock: ManualClock | None = None
-    ) -> AsyncIterator[Poller]:
-        poller = Poller(*sources, clock=clock or self.clock)
-        if self.on_loop:
-            async with poller as entered:
-                yield entered
-        else:
-            with poller as entered:
-                yield entered
-
-    def upstream(self, takes: float = 0.0) -> Upstream:
-        return (AsyncUpstream if self.is_async else Upstream)(self.clock, takes)
-
-    def fetch(self, body: Callable[[], Any]) -> Callable[[], Any]:
-        async def fetch() -> Any:
-            return body()
-
-        return fetch if self.is_async else body
-
-
-def four_ways(test: Callable[[World], Coroutine[Any, Any, None]]) -> Any:
-    """Run a test on threads and on asyncio, with each kind of fetch."""
-
-    @pytest.mark.parametrize("fetches", ["def", "async def"])
-    @pytest.mark.parametrize("program", ["threads", "asyncio"])
-    def run(program: str, fetches: str) -> None:
-        world = World(program, fetches)
-        world.run(test(world))
-
-    return run
+from .worlds import (
+    HOUR,
+    LIMIT,
+    AsyncUpstream,
+    Upstream,
+    World,
+    four_ways,
+    time_of,
+    wait_until,
+)
 
 
 @pytest.fixture
@@ -977,9 +884,28 @@ def test_a_fetch_cannot_advance_the_clock_that_runs_it(clock: ManualClock) -> No
     source = Source(lambda: clock.advance(1.0), interval=10.0)
     with Poller(source, clock=clock):
         clock.advance(1.0)
-        assert "being advanced already" in str(source.latest().error)
+        assert "neither can advance its clock" in str(source.latest().error)
         clock.advance(10.0)
         assert time_of(clock) == 11.0
+
+
+def test_one_call_at_a_time_advances_a_clock(clock: ManualClock) -> None:
+    begun, free = threading.Event(), threading.Event()
+
+    def fetch() -> None:
+        begun.set()
+        free.wait(LIMIT)
+
+    with Poller(Source(fetch, interval=HOUR), clock=clock):
+        first = threading.Thread(target=clock.advance, args=(1.0,))
+        first.start()
+        assert begun.wait(LIMIT)
+        with pytest.raises(RuntimeError, match="is being advanced already"):
+            clock.advance(1.0)
+        free.set()
+        first.join(LIMIT)
+        clock.advance(1.0)
+    assert time_of(clock) == 2.0
 
 
 @pytest.mark.parametrize("program", ["threads", "asyncio"])
@@ -1008,7 +934,7 @@ def test_a_clock_call_that_an_async_fetch_cannot_make_says_what_to_do(
     errors = [str(source.latest().error) for source in sources]
     assert "Use `await clock.sleep_async(...)`" in errors[0]
     assert "Use `await clock.advance_async(...)`" in errors[1]
-    assert "being advanced already" in errors[2]
+    assert "neither can advance its clock" in errors[2]
 
 
 def test_a_thread_advances_a_clock_for_an_event_loop(clock: ManualClock) -> None:
