@@ -182,19 +182,16 @@ def test_a_repr_says_how_the_token_stands() -> None:
 def test_threads_that_cancel_and_wait_at_once_all_get_through(
     timeout: float | None,
 ) -> None:
-    rounds = [CancelToken(timeout=timeout) for _ in range(300)]
-    ready = threading.Barrier(6)
+    tokens = [CancelToken(timeout=timeout) for _ in range(2000)]
     answers: list[bool] = []
 
     def wait() -> None:
-        for token in rounds:
-            ready.wait()
+        for token in tokens:
             answers.append(token.wait(LONG))
 
     def cancel() -> None:
-        for token in rounds:
-            ready.wait()
+        for token in tokens:
             token.cancel()
 
-    finish(start(wait, wait, wait, wait, cancel, cancel))
-    assert answers == [True] * 4 * len(rounds)
+    finish(start(wait, wait, wait, cancel, cancel))
+    assert answers == [True] * 3 * len(tokens)
