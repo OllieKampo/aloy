@@ -109,8 +109,8 @@ others are one machine each:
 [`tick_lateness.py`](tick_lateness.py) times how long after a tick is due its
 receiver runs, for a tick every 20 ms. The gate is at most 5 ms in 99% of
 cases. These are the medians and, after them, the 99th percentiles in ms, on
-GitHub's runners on 27 December 2026. Each is the range over Pythons 3.12 to
-3.15 and both free-threaded builds, with 600 ticks for each:
+GitHub's runners on 27 December 2026. Each is the range over runs of 300 ticks
+on Pythons 3.12 to 3.15 and both free-threaded builds:
 
 | Waits with | Linux | Windows |
 | --- | ---: | ---: |
@@ -119,9 +119,9 @@ GitHub's runners on 27 December 2026. Each is the range over Pythons 3.12 to
 | `Event.wait` | 0.07 to 0.15 / 0.09 to 0.27 | 2.27 to 2.76 / 15.9 to 16.5 |
 | A loop that never sleeps | 0.00 / 0.00 to 0.02 | 0.00 / 0.00 to 0.04 |
 
-- **On a Mac, a plain wait is 70 ms late or more.** macOS puts timers
-  together to save power. `time.sleep` and `Event.wait` were 25 to 36 ms late
-  at the median there, and 115 to 140 ms at the 99th percentile. A tick uses
+- **On a Mac, a plain wait can be over 100 ms late.** macOS puts timers
+  together to save power. `time.sleep` and `Event.wait` were 25 to 39 ms late
+  at the median there, and 115 to 147 ms at the 99th percentile. A tick uses
   a kernel timer that is marked as critical, which macOS leaves alone.
 - **A virtual Mac is slow to wake even so.** Its processor has been idle, and
   the longer the sleep, the later it ends. A tick therefore wakes once more,
