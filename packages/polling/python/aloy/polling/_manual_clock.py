@@ -47,16 +47,17 @@ class ManualClock:
 
     Calls and their cost:
 
-    - ``advance(seconds)``: move time on, and run each poll that falls due.
-      Each costs a hand-over between threads, about 0.1 ms, and the fetch
-      itself. A fetch that is asleep when the time is up stays asleep until a
-      later call.
+    - ``advance(seconds)``: move time on, and run each poll that falls due
+      and the callbacks that follow. Each costs a hand-over between threads,
+      about 0.1 ms, and the fetch itself. A fetch that is asleep when the time
+      is up stays asleep until a later call. ``advance(0)`` runs what is due
+      now, such as the callbacks after a ``push``.
     - ``advance_async(seconds)``: the same, awaited. Use it on a running
       event loop, where ``advance`` raises ``RuntimeError``.
-    - ``sleep(seconds)``: called by a blocking fetch, returns once the clock
-      has moved that far. ``sleep_async(seconds)`` is awaited by an async
-      one. Both raise ``RuntimeError`` outside a fetch. O(log n) for n
-      fetches asleep.
+    - ``sleep(seconds)``: called by a blocking fetch, or by a callback on a
+      thread, returns once the clock has moved that far.
+      ``sleep_async(seconds)`` is awaited by an async fetch. Both raise
+      ``RuntimeError`` elsewhere. O(log n) for n fetches asleep.
 
     ``get`` and ``refresh`` need no ``advance``: their fetch starts at once,
     and they return when it has ended. Their ``timeout`` is in this clock's
@@ -116,7 +117,7 @@ class ManualClock:
         if nap is not None:
             woken.wait()
             if nap.called_off:
-                raise RuntimeError("the poller stopped while this fetch was asleep")
+                raise RuntimeError("the poller stopped while this was asleep")
 
     async def sleep_async(self, seconds: float) -> None:
         """Make the async fetch that awaits this take ``seconds``."""

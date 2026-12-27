@@ -10,6 +10,9 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 - `Poller`, which keeps any number of `Source` objects fetched, each at its own rate with its own timeout. It runs on threads or on an asyncio event loop, and takes `def` and `async def` fetches together.
 - `Source.get` and `Source.refresh`, which fetch now for a caller that needs a new value, and their async twins. Any number of callers share one fetch, and each says how long it will wait.
 - `Source.wait_for`, which waits for the first value that satisfies a predicate, and its async twin.
+- `Source.push`, which stores a value that arrives unasked, such as a sensor's message or a value saved by the last run. A source with no fetch function holds only such values. A pushed value never loses to an older one, whichever comes last.
+- `Source.updates`, an async iterator over a source's readings as they come, failures and values that turn stale included. A slow consumer gets the newest, and `changed=True` leaves out what says nothing new.
+- `Source.subscribe`, which calls back with every reading in order, on the poller's own thread or event loop.
 - `Poller.wait_until_ready`, which waits until every source has a value, and its async twin.
 - `ManualClock`, on which a test runs hours of polls, timeouts included, with no real wait.
 - `Reading`, a value with its age, the time it arrived, its status and the error of the latest fetch. An empty one raises `EmptyReadingError`.

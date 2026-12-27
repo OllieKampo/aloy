@@ -64,6 +64,9 @@ class AsyncUpstream(Upstream):
 class World:
     """A program, on threads or on asyncio, and the fetches that it polls."""
 
+    # What the program has logged, in a test that ``four_ways`` runs.
+    log: pytest.LogCaptureFixture
+
     def __init__(self, program: str, fetches: str) -> None:
         self.on_loop, self.is_async = program == "asyncio", fetches == "async def"
         self.clock = ManualClock()
@@ -152,8 +155,9 @@ def four_ways(test: Callable[[World], Coroutine[Any, Any, None]]) -> Any:
 
     @pytest.mark.parametrize("fetches", ["def", "async def"])
     @pytest.mark.parametrize("program", ["threads", "asyncio"])
-    def run(program: str, fetches: str) -> None:
+    def run(program: str, fetches: str, caplog: pytest.LogCaptureFixture) -> None:
         world = World(program, fetches)
+        world.log = caplog
         world.run(test(world))
 
     return run
