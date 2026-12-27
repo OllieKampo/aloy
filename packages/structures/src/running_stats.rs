@@ -130,16 +130,15 @@ fn mixed(call: &str, given: Option<&str>) -> PyErr {
     let why = match given {
         Some(given) => format!(
             "{call} got {given}, but this summary's values are timed by the clock, since \
-             the first came without a time"
+             the first came without a time; give every push a time or none"
         ),
         None => format!(
-            "{call} needs a time for each value here, because this summary's values were \
-             pushed with times of their own"
+            "{call} needs a time for each value here, because the clock does not time this \
+             summary: its values were pushed with times of their own, or it is a \
+             snapshot(); give every push a time"
         ),
     };
-    PyValueError::new_err(format!(
-        "{why}; give every push a time or none, or clear() the summary to start again"
-    ))
+    PyValueError::new_err(format!("{why}, or clear() the summary to start again"))
 }
 
 /// Seconds on the clock: `time.monotonic()`, looked up at each call so that
@@ -1048,17 +1047,15 @@ impl RunningStats {
         self.with_held(py, |held| work(&mut held.stats))
     }
 
-    /// A copy of the same class holding a copy of this summary.
-    fn duplicate<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        let py = slf.py();
-        let copy = slf.get().snapshot(py);
+    /// A summary of the same class as `slf`, holding `held`.
+    fn alike<'py>(slf: &Bound<'py, Self>, held: Held) -> PyResult<Bound<'py, PyAny>> {
         let made = slf.get_type().call0()?;
-        *made.cast::<RunningStats>()?.get().lock(py) = copy;
+        *made.cast::<RunningStats>()?.get().lock(slf.py()) = held;
         Ok(made)
     }
 
     /// A copy of the summary, taken under its lock and released at once.
-    fn snapshot(&self, py: Python<'_>) -> Held {
+    fn copied(&self, py: Python<'_>) -> Held {
         self.lock(py).clone()
     }
 
@@ -1232,7 +1229,7 @@ impl RunningStats {
         if let Some(other) = values.and_then(|values| values.cast::<RunningStats>().ok())
             && mode.is_none()
         {
-            return Ok(Self::wrap(other.get().snapshot(py)));
+            return Ok(Self::wrap(other.get().copied(py)));
         }
         let mode = mode.unwrap_or(Mode::Whole);
         let stats = Self::wrap(Held::new(core::RunningStats::new(mode)));
@@ -1516,7 +1513,7 @@ impl RunningStats {
             ))
         })?;
         // Copied first, so that merging a summary into itself takes one lock.
-        let theirs = other.get().snapshot(py).stats;
+        let theirs = other.get().copied(py).stats;
         let merged = self.lock(py).merge(&theirs);
         merged.map_err(|mode| {
             // The core names the first summary that is not a whole stream,
@@ -1544,6 +1541,23 @@ impl RunningStats {
         let mut held = self.lock(py);
         held.stats.clear();
         held.timing = Timing::of_empty(&held.stats);
+    }
+
+    /// A copy that holds still, so that its figures are all of one moment,
+    /// whatever the clock or another thread does meanwhile.
+    ///
+    /// The snapshot of a time window timed by the clock is timed by its
+    /// caller instead: it takes a push only with a time, and is not equal
+    /// to the original.
+    ///
+    /// Cost: O(1), or O(n) for a window of n values.
+    fn snapshot<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let mut held = slf.get().with_held(slf.py(), |held| held.clone())?;
+        // Nothing but a push moves a window timed by its caller.
+        if held.timing == Timing::Clock {
+            held.timing = Timing::Caller;
+        }
+        Self::alike(slf, held)
     }
 
     /// The summary as a dict of plain numbers, which JSON can store and
@@ -1626,7 +1640,7 @@ impl RunningStats {
     /// An exact copy: a window's running sums too, which a state
     /// recomputes.
     fn __copy__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        Self::duplicate(slf)
+        Self::alike(slf, slf.get().copied(slf.py()))
     }
 
     /// As `__copy__`: a summary holds only numbers.
@@ -1636,7 +1650,7 @@ impl RunningStats {
         memo: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let _ = memo;
-        Self::duplicate(slf)
+        Self::__copy__(slf)
     }
 
     /// How pickle rebuilds a summary: an empty one of the same class, then

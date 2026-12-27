@@ -1198,19 +1198,21 @@ def test_times_may_be_equal_but_not_go_backwards() -> None:
 
 
 def test_the_first_push_decides_how_a_time_window_is_timed(clock: Clock) -> None:
-    fix = r"; give every push a time or none, or clear\(\) the summary to start again$"
+    again = r", or clear\(\) the summary to start again$"
     by_clock = RunningStats(duration=10)
     by_clock.push(1.0)
     with pytest.raises(
         ValueError,
         match=r"^push got time=5\.0, but this summary's values are timed by the "
-        r"clock, since the first came without a time" + fix,
+        r"clock, since the first came without a time; give every push a time or none"
+        + again,
     ):
         by_clock.push(2.0, time=5.0)
     with pytest.raises(
         ValueError,
         match=r"^push_many got times, but this summary's values are timed by the "
-        r"clock, since the first came without a time" + fix,
+        r"clock, since the first came without a time; give every push a time or none"
+        + again,
     ):
         by_clock.push_many([2.0], times=[5.0])
     assert by_clock.values() == array.array("d", [1.0])
@@ -1224,8 +1226,9 @@ def test_the_first_push_decides_how_a_time_window_is_timed(clock: Clock) -> None
     ]:
         with pytest.raises(
             ValueError,
-            match=f"^{call} needs a time for each value here, because this summary's "
-            r"values were pushed with times of their own" + fix,
+            match=f"^{call} needs a time for each value here, because the clock does "
+            r"not time this summary: its values were pushed with times of their own, "
+            r"or it is a snapshot\(\); give every push a time" + again,
         ):
             push()
     assert by_caller.values() == array.array("d", [1.0])
@@ -2307,6 +2310,153 @@ def test_a_window_matches_a_deque_and_the_statistics_module(
     assert RunningStats.from_state(stats.state()) == stats
 
 
+# Snapshots.
+
+SCALARS = [
+    "count",
+    "sum",
+    "mean",
+    "variance",
+    "stdev",
+    "min",
+    "max",
+    "all_time_min",
+    "all_time_max",
+    "coefficient_of_variation",
+]
+
+
+def figures(stats: RunningStats) -> dict[str, object]:
+    """Every read that the summary's mode gives, to the last bit."""
+    found = {name: getattr(stats, name) for name in SCALARS}
+    found["zscores"] = stats.zscore_many([0.0, 2.5])
+    if stats.halflife is None:
+        found["shape"] = [stats.skewness, stats.kurtosis]
+    if stats.window is not None or stats.duration is not None:
+        found["slope"] = stats.slope
+        found["quantiles"] = stats.quantile_many([0.1, 0.5, 0.95])
+        found["values"] = stats.values().tolist()
+    # The repr of a float tells every one from every other, and nan from none.
+    return {name: repr(value) for name, value in found.items()}
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [{}, {"window": 5}, {"duration": 2.5}, {"halflife": 3}],
+    ids=["whole", "window", "duration", "halflife"],
+)
+def test_a_snapshot_reads_as_the_original_did(
+    mode: dict[str, float], clock: Clock
+) -> None:
+    stats = RunningStats(**mode)
+    assert figures(stats.snapshot()) == figures(stats)
+    for i in range(23):
+        clock.now += 0.5
+        # Running sums differ in their last bits from sums worked out afresh.
+        stats.push(i * 0.1)
+        taken = stats.snapshot()
+        was = figures(stats)
+        assert figures(taken) == was
+        assert type(taken) is RunningStats
+        assert (taken.window, taken.duration, taken.halflife) == (
+            stats.window,
+            stats.duration,
+            stats.halflife,
+        )
+        stats.push(1e6)
+        assert figures(taken) == was
+        assert figures(stats) != was
+
+
+def test_the_clock_does_not_move_a_snapshot(clock: Clock) -> None:
+    stats = RunningStats(duration=10)
+    for value in (4.0, 6.0, 11.0):
+        stats.push(value)
+        clock.now += 4.0
+    # At 12 seconds, the first value is too old.
+    taken = stats.snapshot()
+    reads = clock.reads
+    clock.now += 100.0
+    assert (taken.count, taken.mean, taken.max, taken.slope) == (2, 8.5, 11.0, 1.25)
+    assert taken.values() == array.array("d", [6.0, 11.0])
+    assert taken.all_time_min == 4.0
+    assert clock.reads == reads
+    assert stats.count == 0
+
+
+def test_a_snapshot_agrees_with_itself_while_the_clock_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time, "monotonic", TickingClock())
+    stats = RunningStats(duration=0.0025)
+    for _ in range(50):
+        stats.push(1.0)
+        taken = stats.snapshot()
+        # The value is still there for the first of these reads, and gone
+        # by the second.
+        assert stats.count == 1
+        assert math.isnan(stats.mean)
+        assert (taken.count, taken.mean) == (1, 1.0)
+
+
+def test_a_snapshot_of_a_clock_window_takes_pushes_with_times(clock: Clock) -> None:
+    stats = RunningStats([1.0], duration=10)
+    taken = stats.snapshot()
+    assert taken != stats
+    with pytest.raises(
+        ValueError,
+        match=r"^push needs a time for each value here, because .* it is a "
+        r"snapshot\(\); give every push a time, or clear\(\) the summary",
+    ):
+        taken.push(2.0)
+    taken.push(2.0, time=1_004.0)
+    assert taken.values() == array.array("d", [1.0, 2.0])
+    assert stats.values() == array.array("d", [1.0])
+    stats.push(3.0)
+    assert stats.values() == array.array("d", [1.0, 3.0])
+
+
+def test_a_snapshot_of_an_empty_time_window_is_empty(clock: Clock) -> None:
+    stats = RunningStats(duration=10)
+    unused = stats.snapshot()
+    assert unused == stats
+    stats.push(1.0)
+    clock.now += 10.0
+    emptied = stats.snapshot()
+    stats.push(2.0)
+    for taken in (unused, emptied):
+        assert taken.count == 0
+        assert math.isnan(taken.mean)
+    assert emptied.all_time_max == 1.0
+
+
+def test_a_snapshot_equals_a_summary_the_clock_does_not_time() -> None:
+    by_caller = RunningStats(duration=10)
+    by_caller.push(1.0, time=5.0)
+    for stats in (
+        RunningStats([1, 2]),
+        RunningStats([1, 2], window=2),
+        RunningStats([1, 2], halflife=2),
+        by_caller,
+        by_caller.snapshot(),
+    ):
+        assert stats.snapshot() == stats
+
+
+def test_a_snapshot_keeps_its_class_and_can_be_stored(clock: Clock) -> None:
+    taken = Latency([1, 2], duration=10).snapshot()
+    assert type(taken) is Latency
+    clock.now += 100.0
+    for made in (
+        Latency.from_state(json.loads(json.dumps(taken.state()))),
+        pickle.loads(pickle.dumps(taken)),
+        copy.copy(taken),
+        eval(repr(taken)),
+    ):
+        assert made == taken
+        assert made.count == 2
+
+
 # Threads: on free-threaded builds these run truly in parallel.
 
 
@@ -2432,6 +2582,38 @@ def test_threads_sharing_a_time_window_keep_it_whole(
     for _ in range(60):
         _ = stats.count
     assert stats.count == 0
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [{}, {"window": 100}, {"duration": 0.05}, {"halflife": 20}],
+    ids=["whole", "window", "duration", "halflife"],
+)
+def test_a_snapshot_agrees_with_itself_while_threads_push(
+    mode: dict[str, float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(time, "monotonic", TickingClock())
+    stats = RunningStats(**mode)
+    threads, each = 4, 2_000
+
+    def work(index: int) -> None:
+        for n in range(each):
+            stats.push(float(index))
+            if n % 5 == 0:
+                taken = stats.snapshot()
+                assert same(taken.stdev, math.sqrt(taken.variance))
+                if "halflife" in mode:
+                    continue
+                if taken.count == 0:  # the clock ran on after the push
+                    assert math.isnan(taken.mean)
+                    continue
+                assert close(taken.mean * taken.count, taken.sum)
+                if mode:
+                    values = taken.values().tolist()
+                    assert len(values) == taken.count
+                    assert (taken.min, taken.max) == (min(values), max(values))
+
+    run_threads(threads, work)
 
 
 def test_threads_timing_a_window_both_ways_break_nothing(
