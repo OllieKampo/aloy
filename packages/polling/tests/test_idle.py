@@ -30,7 +30,8 @@ async def test_a_source_that_nobody_reads_stops_until_it_is_read(world: World) -
         # It was last read at 12 s, and the poll due at 25 s was not made.
         assert upstream.calls == [0.0, 5.0, 10.0, 15.0, 20.0]
         # The one who wakes it is not kept waiting, and gets what there is.
-        assert (report.latest().value, report.latest().age) == (5, 40.0)
+        first = report.latest()
+        assert (first.value, first.age) == (5, 40.0)
         await world.advance(0)
         assert (report.latest().value, report.latest().age) == (6, 0.0)
         await world.advance(5.0)
@@ -428,6 +429,7 @@ def test_a_source_wakes_in_real_time() -> None:
         last = source._held.number
         time.sleep(0.05)
         assert source._held.number == last
-        assert source.get(max_age=0.0, timeout=LIMIT).age < 0.05
+        source.get(max_age=0.0, timeout=LIMIT)
+        assert source._held.number > last
         source.wait_for(lambda _: source._held.number > last + 5, timeout=LIMIT)
         wait_until(lambda: source._asleep)

@@ -25,6 +25,7 @@ from aloy.polling._clock import (
     Clock,
     HandClock,
     Sleeper,
+    ahead,
     fetch_here,
     start_thread,
 )
@@ -70,11 +71,7 @@ class Fetch:
         # What stands for it, once another lane has taken its source.
         self.heir: Fetch | None = None
         if left is not None:
-            later = (
-                self.clock.now() - left.clock.now()
-                if self.clock is not left.clock
-                else 0
-            )
+            later = ahead(self.clock, of=left.clock)
             self.began = (left.began[0] + later, left.began[1])
             self.ends = left.ends + later / SECOND
             self.hangs = self.over = left.hangs
