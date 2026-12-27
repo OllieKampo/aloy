@@ -1,8 +1,8 @@
-# aloy
+# ![aloy: building blocks for Python and Rust](docs/images/banner.svg)
 
-Small Python packages, with Rust where a benchmark earns it: data
-structures, algorithms and tools for everyday and demanding projects.
-Install only the parts you need.
+Data structures, algorithms and tools for common programming problems,
+as small Python packages and Rust crates. Install only the parts you
+need.
 
 Aloy is designed to be easy for AI agents to use. Every public name
 carries a runnable example, complete type stubs ship in each wheel, and
