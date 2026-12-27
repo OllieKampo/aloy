@@ -466,8 +466,10 @@ class Source(Generic[_T]):  # noqa: UP046
             else:
                 arrived -= (wall - at) // _MICROSECOND * 1000
                 order = (arrived, -1)
-                # By both clocks, since the system's can be set back.
-                if held.at is not None and at < held.at and arrived < held.arrived:
+                # Unless that is far from true by the other clock, which means
+                # that the system's was set back.
+                late = held.arrived + SECOND
+                if held.at is not None and at < held.at and arrived < late:
                     return
             # The error of a fetch that began since then is still news.
             error = held.error if order < held.order else None

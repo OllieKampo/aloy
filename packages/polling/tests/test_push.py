@@ -253,7 +253,7 @@ def test_a_clock_that_is_set_back_hides_no_value(
     source: Source[int] = Source()
     with Poller(source, clock=clock):
         source.push(1)
-        clock.advance(1.0)
+        clock.advance(10.0)
         back = wall(clock) - timedelta(hours=1)
         monkeypatch.setattr(clock._hand, "wall", lambda: back)
         source.push(2, at=back - timedelta(seconds=0.5))
