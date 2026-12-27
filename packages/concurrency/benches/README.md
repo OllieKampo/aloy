@@ -87,22 +87,40 @@ throughput of that, and it is met everywhere.
 
 Three threads send, and one receives from all three. The figures read as those
 above, and are medians of nine rounds of the release wheels on GitHub's
-runners, 27 December 2026. Linux is the median of three machines, and the
-others are one machine each:
+runners, 27 December 2026. Linux is the median of six machines and Windows of
+two. The ARM Mac is one:
 
 | Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14t |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| No limit | 0.36 / 3.0 | 0.24 / 7.9 | 0.32 / 6.0 | 0.49 / 3.2 | 0.33 / 11.4 | 0.29 / 5.2 |
-| Limit of 100 | 0.60 / 3.0 | 0.92 / 4.4 | 0.60 / 6.3 | 0.73 / 3.5 | 0.71 / 13.5 | 0.69 / 7.6 |
+| No limit | 0.29 / 3.0 | 0.28 / 7.9 | 0.24 / 6.1 | 0.37 / 3.2 | 0.39 / 12.7 | 0.29 / 5.2 |
+| Limit of 100 | 0.53 / 2.8 | 0.90 / 5.5 | 0.53 / 6.0 | 0.59 / 3.4 | 1.16 / 12.1 | 0.69 / 7.6 |
 
 - **`queue.SimpleQueue` is faster with the GIL here too.** With no limit it
-  took 0.4 to 0.5 times aloy's time. Without the GIL it took 1.2 to 1.5 times
-  on Linux and Windows, and 0.9 times on the Mac.
-- **A token among the sources costs little.** It added up to 31% to a value's
+  took 0.4 to 0.5 times aloy's time. Without the GIL it took 0.9 to 1.7 times.
+- **A token among the sources costs little.** It added up to 32% to a value's
   time.
-- **Each further source adds 18 to 38 ns to a call.** With one channel, a
-  `send` and a `select` took 0.13 to 0.35 µs together, and with 30 channels
+- **Each further source adds 16 to 38 ns to a call.** With one channel, a
+  `send` and a `select` took 0.12 to 0.35 µs together, and with 30 channels
   0.6 to 1.3 µs.
+
+## CancelToken
+
+Threads stop on a `threading.Event` today. It has no deadline, and no `select`
+can wait on it. The gate is twice its speed when two threads answer each other,
+each on a token that is used once, and it is met everywhere. Medians as above,
+from three Linux machines and one with Windows:
+
+| Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Answers | 1.45 / 13.4 | 1.40 / 22.0 | 1.55 / 20.2 | 1.05 / 20.1 | 2.15 / 14.9 |
+| Eight threads answer one | 49 / 2.7 | 20 / 13.1 | 20 / 12.3 | 13 / 11.4 | 36 / 13.3 |
+
+- **Eight threads with the GIL gain the least.** They take turns to run
+  whatever wakes them. On an Intel virtual machine with four processors the
+  two were level there, at 1.05 times.
+- **To ask costs 27 to 62 ns.** `event.is_set()` took 1.5 to 1.9 times as long
+  as `token.cancelled`.
+- **To make one costs 50 to 110 ns.** An event took 4.2 to 7.2 times as long.
 
 ## tick
 
