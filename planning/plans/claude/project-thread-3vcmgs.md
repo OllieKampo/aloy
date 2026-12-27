@@ -37,8 +37,8 @@ its one real difficulty. 0.1.2 waits for it.
 ## Commit points
 
 - [x] `feat(structures): add snapshot to RunningStats`
-- [ ] `test(structures): check task 8's figures share one moment`
+- [x] `test(structures): check task 8's figures share one moment`
 
 ## Next step
 
-Make task 8 reject figures read at different moments.
+Finish the branch.
