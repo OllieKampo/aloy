@@ -11,7 +11,7 @@ It is the core of the [aloy-structures] Python package, and the
 | `DisjointSet` | Whether two items share a group, as groups merge |
 | `IntervalTree` | What overlaps a range or covers a point, and where the gaps are |
 | `Trie` | Which keys start with a prefix, and the longest key that starts a string |
-| `RunningStats` | The mean, spread, shape, trend and quantiles of a stream, whole, over the last n values or by half-life |
+| `RunningStats` | The mean, spread, shape, trend and quantiles of a stream, whole, over the last n values or s seconds, or by half-life |
 
 ## Example
 
