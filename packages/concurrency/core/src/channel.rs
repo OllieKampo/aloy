@@ -203,7 +203,10 @@ impl<T: Send> Channel<T> {
     /// Takes every value out, without waking the senders that wait for room.
     /// It is for tearing a channel down.
     pub fn clear(&self) -> impl Iterator<Item = T> + use<T> {
-        std::mem::take(&mut self.lock().values).into_iter()
+        let mut state = self.lock();
+        let values = std::mem::take(&mut state.values);
+        self.show(&state);
+        values.into_iter()
     }
 
     /// Ends the channel. No more values can be sent, those that wait can

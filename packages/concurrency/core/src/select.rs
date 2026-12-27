@@ -379,6 +379,61 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_that_was_cleared_is_empty() {
+        let (cleared, closed) = (channel(), channel());
+        for channel in [&cleared, &closed] {
+            channel.try_send(1).unwrap();
+        }
+        closed.close();
+        for channel in [&cleared, &closed] {
+            assert!(channel.clear().eq([1]));
+        }
+        let select = |channel| try_select(&[Source::Channel(channel)]);
+        assert_eq!(select(&cleared), Err(ReceiveError::Empty));
+        assert_eq!(select(&closed), Err(ReceiveError::Closed));
+    }
+
+    /// A value can be there as a waiter joins the lines, so that it does not
+    /// stand in that one, and be gone once it looks. If it slept then, it would
+    /// not hear of the end.
+    #[test]
+    fn a_value_that_comes_and_goes_leaves_no_waiter_asleep() {
+        const VALUES: usize = 50_000;
+        // On a busy machine, each value can take a millisecond.
+        let end = Instant::now() + Duration::from_secs(2);
+        let contested = channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                while !contested.is_closed() {
+                    // It gives way now and then, for machines with few processors.
+                    for _ in 0..200 {
+                        let _ = contested.try_receive();
+                    }
+                    thread::yield_now();
+                }
+            });
+            scope.spawn(|| {
+                let sources = [Source::Channel(&contested)];
+                let mut result = Ok(());
+                while result.is_ok() {
+                    result = select_with(&sources, within(LONG)).map(drop);
+                }
+                assert_eq!(result, Err(WaitError::Closed));
+            });
+            for _ in (0..VALUES).take_while(|_| Instant::now() < end) {
+                contested.try_send(0).unwrap();
+                while !contested.is_empty() {
+                    for _ in 0..200 {
+                        std::hint::spin_loop();
+                    }
+                    thread::yield_now();
+                }
+            }
+            contested.close();
+        });
+    }
+
+    #[test]
     fn threads_that_select_and_receive_take_every_value_once() {
         const EACH: u32 = 10_000;
         let bounded = |capacity| Channel::new(NonZeroUsize::new(capacity), Overflow::Wait);

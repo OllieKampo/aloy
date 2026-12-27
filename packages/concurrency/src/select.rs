@@ -33,7 +33,7 @@ use crate::waiting::{Stop, describe, sleep, timeout_from};
 /// (True, None)
 ///
 /// - A token that is set always comes first, before any value. Its value is
-///   None.
+///   None. That of a tick is the time it was due, by ``time.monotonic()``.
 /// - Among the channels that are ready, it takes from the one it has gone
 ///   longest without choosing. So a quiet channel is never starved by a busy
 ///   one, and is served within as many calls as there are channels.
