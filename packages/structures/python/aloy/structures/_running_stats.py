@@ -54,6 +54,14 @@ class RunningStats(_core.RunningStats):
     >>> round(battery.slope, 3)  # per second: draining
     -0.01
 
+    Timed by the clock, two reads are of two moments. A snapshot holds
+    still, so its figures agree with one another:
+
+    >>> waits = RunningStats([0.25, 0.5, 1.5], duration=3600.0)
+    >>> now = waits.snapshot()
+    >>> now.count, now.mean, now.max, now.quantile(0.5)
+    (3, 0.75, 1.5, 0.5)
+
     A half-life follows a level that changes:
 
     >>> load = RunningStats(halflife=2)
@@ -83,8 +91,9 @@ class RunningStats(_core.RunningStats):
     or by time, they describe the values it holds. A read of a window timed
     by the clock first lets go each value that has grown too old, once per
     value pushed, and two such reads are of two moments: the window can
-    empty between ``count`` and ``mean``. Figures that must agree with one
-    another are worked out from one ``values()``.
+    empty between ``count`` and ``mean``. In every mode another thread's
+    push can come between two reads. Figures that must agree with one
+    another are read from one ``snapshot()``.
 
     - ``count``, ``sum``, ``mean``: the basic summary. ``sum`` is 0.0 for
       no values. With a half-life, ``count`` is every value pushed and
@@ -116,6 +125,8 @@ class RunningStats(_core.RunningStats):
     - ``values()``: in a window, a copy of its values, oldest first, as an
       ``array.array`` that NumPy wraps without converting each element.
       O(n).
+    - ``snapshot()``: a copy that holds still, whatever the clock or
+      another thread does to the original. O(n) in a window.
 
     Writes:
 
@@ -156,7 +167,9 @@ class RunningStats(_core.RunningStats):
     caller, raises ``ValueError``; ``clear()`` lets the next push decide
     again. A ``time`` that is a date or a timedelta, NumPy's included, raises
     ``TypeError``. The clock is looked up as ``time.monotonic`` at each call, so a
-    test can put its own in its place.
+    test can put its own in its place. The snapshot of a window timed by the
+    clock is timed by the caller, so it takes a push only with a ``time``, on
+    the scale of ``time.monotonic()``, and is not equal to the original.
 
     A summary can be shared between threads, on free-threaded builds too:
     every call is atomic, reads included.

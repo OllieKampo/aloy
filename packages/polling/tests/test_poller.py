@@ -661,7 +661,7 @@ def test_a_fetch_asleep_on_the_clock_ends_with_the_poller(clock: ManualClock) ->
     with Poller(Source(fetch, interval=10.0), clock=clock):
         clock.advance(1.0)
     assert ended.wait(LIMIT)
-    assert errors == ["the poller stopped while this fetch was asleep"]
+    assert errors == ["the poller stopped while this was asleep"]
     clock.advance(10.0)  # and the clock does not wait for it
 
 
@@ -884,7 +884,7 @@ def test_a_fetch_cannot_advance_the_clock_that_runs_it(clock: ManualClock) -> No
     source = Source(lambda: clock.advance(1.0), interval=10.0)
     with Poller(source, clock=clock):
         clock.advance(1.0)
-        assert "neither can advance its clock" in str(source.latest().error)
+        assert "none can advance its clock" in str(source.latest().error)
         clock.advance(10.0)
         assert time_of(clock) == 11.0
 
@@ -934,7 +934,7 @@ def test_a_clock_call_that_an_async_fetch_cannot_make_says_what_to_do(
     errors = [str(source.latest().error) for source in sources]
     assert "Use `await clock.sleep_async(...)`" in errors[0]
     assert "Use `await clock.advance_async(...)`" in errors[1]
-    assert "neither can advance its clock" in errors[2]
+    assert "none can advance its clock" in errors[2]
 
 
 def test_a_thread_advances_a_clock_for_an_event_loop(clock: ManualClock) -> None:

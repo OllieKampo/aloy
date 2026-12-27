@@ -135,7 +135,7 @@ the twelve runs that began once the machine had settled:
 | --- | ---: | ---: | ---: | ---: |
 | `tick` | 0.07 to 0.21 / 0.15 to 2.12 | 0.34 to 0.37 / 0.71 to 0.79 | 0.14 to 0.20 / 0.74 to 3.46 | 0.25 to 1.45 / 2.57 to 2.75 |
 | `time.sleep` | 0.06 to 0.16 / 0.14 to 2.07 | 0.33 to 0.35 / 0.70 to 0.76 | 26 to 32 / 119 to 140 | 33 to 38 / 143 to 153 |
-| `Event.wait` | 0.06 to 0.22 / 0.15 to 2.22 | 2.35 to 2.93 / 16.0 to 16.4 | 24 to 31 / 113 to 135 | 26 to 40 / 135 to 147 |
+| `Event.wait` | 0.06 to 0.22 / 0.15 to 2.22 | 2.35 to 2.93 / 16.0 to 16.4 | 24 to 31 / 113 to 135 | 26 to 40 / 135 to 141 |
 | A loop that never sleeps | 0.00 / 0.00 to 0.01 | 0.00 / 0.00 to 0.14 | 0.00 to 0.01 / 0.01 to 0.17 | 0.00 to 0.01 / 0.01 to 67.7 |
 
 - **On a Mac, a plain wait can be over 100 ms late.** macOS puts timers

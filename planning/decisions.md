@@ -7,6 +7,15 @@ replaces and why; do not edit or argue an old one.
 2026-12-27 · In concurrency, `select` given only ticks and tokens keeps waiting, and does not raise `ChannelClosed`. A receiver that fell behind gets the latest tick to fall due, not the first it missed. `close()` ends a tick, and `send` on one raises `TypeError`.
   Why: `select(heartbeat, stop)` is the plainest loop on a timer that stops when told to. The time of a tick is of use only if it is recent. A loop over a tick on another thread needs an end.
 
+2026-12-27 · In polling, what `subscribe` and `updates()` return has no public name in 0.1. `help()` on either describes it, and neither pickles nor copies.
+  Why: code gets one from a call and closes it, and rarely has to write its type. A name can be added later with nothing broken, and cannot be taken back.
+
+2026-12-27 · In polling, a `subscribe` callback hears every reading, and `updates()` skips to the newest. A callback that falls 1,000 readings behind loses the oldest, and the log says so. Leaving the poller's block first runs the callbacks for readings that had arrived. A source with no fetch needs no poller, except to run callbacks. A fetch that began before a push is out of date, so its value or its error is dropped, and so is a push whose `at` is older than the reading held.
+  Why: a history or a saved copy must not miss a value because two came at once, while a client that is streamed to wants the latest. A bounded queue keeps a slow callback from filling the memory. Values that are pushed arrive whether or not anything polls. An error from before a good value says nothing about it.
+
+2026-12-27 · In polling, `updates()` on a source with a fetch and no running poller gives the stored reading and ends. A callback on such a source keeps what comes for the poller that starts next. `wait_for` does not accept a pushed value that is stale on arrival, and `get` does not join a fetch that a push has made out of date. An `async def` callback and a pushed awaitable each raise `TypeError`.
+  Why: nothing would end the loop of a reader that no poller serves, while a callback holds nobody up. An old value should not end a wait, whether it was there before the call or came after it. A coroutine that nothing awaits would be lost with no error where it was made.
+
 2026-12-26 · `Channel`'s binding has the one `unsafe` block in the repository. On free-threaded Python it counts the channel's reference to a value among those of other threads, not among the sender's. `unsafe` stays denied everywhere else.
   Why: a receiver that drops a sender's reference has to hand it back under a lock inside Python, and the two threads fight over that lock. On AMD processors a value took 0.8 µs that way and takes 0.2 µs without it. Five ways round it without `unsafe` gained nothing.
 

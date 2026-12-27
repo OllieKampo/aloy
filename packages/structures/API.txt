@@ -114,6 +114,7 @@ class aloy.structures.RunningStats(values=None, *, window=None, duration=None, h
     def quantile_many(self, /, qs)
     skewness: getset_descriptor
     slope: getset_descriptor
+    def snapshot(self, /)
     def state(self, /)
     stdev: getset_descriptor
     sum: getset_descriptor

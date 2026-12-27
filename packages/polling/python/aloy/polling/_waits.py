@@ -76,6 +76,10 @@ class Wait:
         """Whether the time is up."""
         return self._until is not None and self._clock.now() >= self._until
 
+    def end_at(self, until: int | None) -> None:
+        """Set when the next wait is up, in the clock's nanoseconds."""
+        self._until = until
+
     def wake(self) -> None:
         """End the wait, or the next one if there is none. Any thread can."""
         with self._lock:

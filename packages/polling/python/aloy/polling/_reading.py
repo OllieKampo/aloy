@@ -66,10 +66,11 @@ class Reading(Generic[_T_co]):  # noqa: UP046
 
     Every member costs O(1).
 
-    - ``value``: from the latest fetch that succeeded. Every reader of a
-      source gets the same object, so copy it before changing it.
-    - ``at``: when that value arrived, as a UTC ``datetime``, to store
-      beside it.
+    - ``value``: from the latest fetch that succeeded, or the latest push.
+      Every reader of a source gets the same object, so copy it before
+      changing it.
+    - ``at``: when that value arrived, or was obtained if a push said so, as
+      a UTC ``datetime``, to store beside it.
     - ``age``: the seconds since then, when the reading was handed out. It is
       measured on a clock that a change of the system's time does not move.
     - ``status``: ``"fresh"``, ``"stale"`` once the value is as old as the
@@ -137,15 +138,7 @@ class Reading(Generic[_T_co]):  # noqa: UP046
                 "a reading with a value needs at, the time the value was obtained, "
                 "such as at=datetime.now(UTC)"
             )
-        if not isinstance(at, datetime):
-            raise TypeError(
-                f"at must be a datetime, such as datetime.now(UTC), but was {at!r}"
-            )
-        if at.utcoffset() is None:
-            raise ValueError(
-                f"at must have a time zone, but was {at!r}. "
-                "Pass one in UTC, such as datetime.now(UTC)"
-            )
+        at = in_utc(at)
         check_seconds("age", age)
         if not 0.0 <= age < math.inf:
             raise ValueError(f"age must be 0 or more seconds, but was {age!r}")
@@ -153,7 +146,7 @@ class Reading(Generic[_T_co]):  # noqa: UP046
             raise ValueError(
                 f"status must be 'fresh' or 'stale' beside a value, but was {status!r}"
             )
-        self._value, self._at, self._age = value, at.astimezone(UTC), age
+        self._value, self._at, self._age = value, at, age
         self._status, self._error = status, error
 
     @property
@@ -247,6 +240,35 @@ def empty_reading(error: BaseException | None, why: str) -> Reading[Any]:
     reading: Reading[Any] = Reading(error=error)
     reading._why = why
     return reading
+
+
+def in_utc(at: datetime) -> datetime:
+    """Give the time that a value was obtained in UTC, or refuse it."""
+    if not isinstance(at, datetime):
+        raise TypeError(
+            f"at must be a datetime, such as datetime.now(UTC), but was {at!r}"
+        )
+    if at.utcoffset() is None:
+        raise ValueError(
+            f"at must have a time zone, but was {at!r}. "
+            "Pass one in UTC, such as datetime.now(UTC)"
+        )
+    return at.astimezone(UTC)
+
+
+def is_change(last: Reading[Any], new: Reading[Any]) -> bool:
+    """Return whether the value, the error or the status is another."""
+    if last._status != new._status:
+        return True
+    try:
+        if _comparable(last._error) != _comparable(new._error):
+            return True
+        if new._status == "empty" or new._value is last._value:
+            return False
+        return bool(new._value != last._value)
+    except Exception:
+        # As with an array, whose comparison is itself an array.
+        return True
 
 
 def _comparable(part: object) -> object:
