@@ -111,6 +111,7 @@ with index.write():                                  # one writer, alone
 - **A set token always comes first.** A worker told to stop does so before it takes another job, however many are waiting.
 - **No channel is starved.** Among the channels that are ready, `select` takes from the one it has gone longest without choosing. A quiet channel is served within as many calls as there are channels, whatever the backlog beside it, and a test sees the same order every time.
 - **Closed channels are skipped.** `select` goes on with the rest, as a program that merges the output of several workers needs. It raises `ChannelClosed` once every channel is closed and empty. Ticks and tokens do not count towards that, or a loop with a heartbeat would never end.
+- **With no channel but ticks it waits on.** `select(heartbeat, stop)` is a loop on a timer that stops at once when told to. It raises `ChannelClosed` only if every tick is closed and there is no token.
 - **A stop signal is a token, not a closed channel.** In Go a closed channel is always ready, which is how a stop reaches everyone. Here `CancelToken` does that job, and closing means only that no more values will come.
 - **The value has a type when every channel shares it.** Otherwise a type checker sees `Any`. A union of the types would make `if source is commands: handle(value)` an error in both mypy and pyright, since neither can tell the value's type from its source.
 
@@ -143,8 +144,8 @@ source, value = select(results, token)         # one limit over many receives
 `tick(interval)` returns a `Channel` that receives at a fixed rate. Each value is the time the tick was due, by `time.monotonic()`.
 
 - **The rate does not drift.** Each tick is due one interval after the last was due, and the first is due one interval after the call.
-- **Missed ticks are not saved up.** A receiver that falls behind gets one tick, not a backlog, and the next is due on schedule.
-- **Nothing runs behind it.** Whoever waits on a tick works out when it is due, so there is no thread to stop, and a tick that is no longer wanted is simply dropped. A tick cannot be sent to.
+- **Missed ticks are not saved up.** A receiver that falls behind gets one tick, not a backlog, and the next is due on schedule. The one it gets is the latest to fall due, not the first it missed, so its time is never older than one interval.
+- **Nothing runs behind it.** Whoever waits on a tick works out when it is due, so there is no thread to stop, and a tick that is no longer wanted is simply dropped. A tick cannot be sent to: `send` raises `TypeError`. `close()` ends it, and with it a loop over it on another thread.
 - **A test passes its own channel.** Code that takes its heartbeat as an argument is given an ordinary `Channel` in a test, which sends when it likes. No fake clock is needed.
 - **A tick is a signal, not a job.** Work that needs a timeout, retries or health on a schedule belongs to `aloy-polling`.
 

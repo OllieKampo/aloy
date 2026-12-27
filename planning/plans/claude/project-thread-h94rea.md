@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-h94rea`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-27
 
 **Goal:** [aloy-concurrency 0.1](../../milestones/concurrency-0.1.md), G2
 
@@ -15,7 +15,7 @@ a timer and a stop signal at once.
 - **Out:** async twins (G3). Sending on several channels. Finer timing for
   `timeout`: only ticks get an exact timer.
 
-To agree, where the design is silent:
+Agreed, where the design is silent:
 
 - Given only ticks and tokens, `select` keeps waiting, so
   `select(heartbeat, stop)` is a loop that stops at once.

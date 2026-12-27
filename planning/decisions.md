@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-27 · In concurrency, `select` given only ticks and tokens keeps waiting, and does not raise `ChannelClosed`. A receiver that fell behind gets the latest tick to fall due, not the first it missed. `close()` ends a tick, and `send` on one raises `TypeError`.
+  Why: `select(heartbeat, stop)` is the plainest loop on a timer that stops when told to. The time of a tick is of use only if it is recent. A loop over a tick on another thread needs an end.
+
 2026-12-26 · `Channel`'s binding has the one `unsafe` block in the repository. On free-threaded Python it counts the channel's reference to a value among those of other threads, not among the sender's. `unsafe` stays denied everywhere else.
   Why: a receiver that drops a sender's reference has to hand it back under a lock inside Python, and the two threads fight over that lock. On AMD processors a value took 0.8 µs that way and takes 0.2 µs without it. Five ways round it without `unsafe` gained nothing.
 
