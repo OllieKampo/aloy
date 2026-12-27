@@ -22,9 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
-        copy: [1, 2]
+        os: [macos-latest]
+        copy: [1, 2, 3]
     steps:
       - uses: actions/checkout@v6
-      - run: python3 .github/trial/mac.py 14
+      - run: python3 .github/trial/mac.py 16
       - run: ps -Ao pcpu,comm -r | head -15

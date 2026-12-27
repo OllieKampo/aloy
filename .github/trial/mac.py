@@ -31,8 +31,11 @@ def spin():
     def until(due):
         while now() < due: pass
     return until
-WAYS = {"timer": kq(), "timer, plain": kq(0), "timer 3 ms early, then naps": kq(0x20, 0.003, nap), "timer 3 ms early, then yields": kq(0x20, 0.003, give), "timer 10 ms early, then naps": kq(0x20, 0.010, nap),
-    "timer, interactive QoS": qos(kq()), "mach_wait_until": mach, "mach_wait_until, real time": realtime(mach), "timer, real time": realtime(kq()), "timer, beside a busy program": kq(), "busy loop": spin}
+def last(queue, left): timer(queue, left, 0x20)
+def naps(length): return lambda queue, left: timer(queue, min(left, length), 0x20)
+WAYS = {"timer": kq(), "2 ms early, then timer": kq(0x20, 0.002, last), "5 ms early, then timer": kq(0x20, 0.005, last), "10 ms early, then timer": kq(0x20, 0.010, last),
+    "3 ms early, then 1 ms naps": kq(0x20, 0.003, naps(0.001)), "5 ms early, then 1 ms naps": kq(0x20, 0.005, naps(0.001)), "10 ms early, then 1 ms naps": kq(0x20, 0.010, naps(0.001)), "10 ms early, then 0.5 ms naps": kq(0x20, 0.010, nap),
+    "16 ms early, then 2 ms naps": kq(0x20, 0.016, naps(0.002)), "timer, real time": realtime(kq()), "busy loop": spin}
 late = {name: [] for name in WAYS}
 def turn(name):
     until = WAYS[name](); due = now()
