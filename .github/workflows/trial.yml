@@ -1,0 +1,50 @@
+# Temporary: tries ticks and tokens on GitHub's machines. It goes before this
+# branch's pull request opens.
+name: Trial
+
+on:
+  push:
+    branches: [claude/project-thread-h94rea]
+    paths: [.github/workflows/trial.yml, .github/trial/**]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ticks:
+    name: Ticks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - run: cargo test -q -p aloy-concurrency-core
+      - name: Test and time
+        run: |
+          failed=0
+          for python in 3.12 3.14 3.14t 3.15t; do
+            export UV_PYTHON=$python UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/env-$python
+            [ $python = 3.14 ] && export UV_PYTHON=3.14+gil
+            uv sync -q --package aloy-concurrency || { failed=1; continue; }
+            for copy in 1 2 3; do
+              uv run --no-sync pytest -q -p no:cacheprovider packages/concurrency/tests | tail -15 || failed=1
+              [ ${PIPESTATUS[0]} = 0 ] || failed=1
+            done
+            uv run --no-sync python packages/concurrency/benches/tick_lateness.py 10
+          done
+          exit $failed
+      - name: Clocks
+        if: always()
+        run: uv run --no-project --python 3.12 python .github/trial/drift.py
