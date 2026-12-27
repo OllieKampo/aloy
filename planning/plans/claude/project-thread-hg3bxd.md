@@ -40,10 +40,10 @@ Proposed, where the design is silent:
 
 ## Commit points
 
-- [ ] `fix(polling): keep one fetch in flight across restarts`
+- [x] `fix(polling): keep one fetch in flight across restarts`
 - [ ] `feat(polling): add and remove a running poller's sources`
 - [ ] `feat(polling): stop polling what nobody reads`
 
 ## Next step
 
-Test a restart while a blocking fetch hangs.
+Write `poller.add`, for a poller that runs, with its test.

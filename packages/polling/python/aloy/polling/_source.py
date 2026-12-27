@@ -13,13 +13,25 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from enum import Enum
 from fractions import Fraction
-from typing import Any, Generic, NamedTuple, Protocol, TypeVar, final, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Generic,
+    NamedTuple,
+    Protocol,
+    TypeVar,
+    final,
+    overload,
+)
 
 from aloy.polling._callbacks import Caller, Subscription
 from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds, fetch_here
 from aloy.polling._reading import Reading, empty_reading, in_utc
 from aloy.polling._updates import Updates
 from aloy.polling._waits import Wait, check_max_age, check_timeout, refuse_to_block
+
+if TYPE_CHECKING:
+    from aloy.polling._lanes import Fetch
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
 _T = TypeVar("_T")
@@ -354,6 +366,8 @@ class Source(Generic[_T]):  # noqa: UP046
         self._fetcher: Fetcher | None = None
         # How often a poller has stopped running it.
         self._stops = 0
+        # The fetch that runs, even if its poller has stopped since.
+        self._running: Fetch | None = None
         # Dicts, for their order.
         self._ears: dict[Ear, None] = {}
         self._subscribers: dict[Subscription[_T], None] = {}

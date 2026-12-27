@@ -35,11 +35,20 @@ log = logging.getLogger("aloy.polling")
 
 
 class Fetch:
-    """One run of a source's fetch function."""
+    """One run of a source's fetch function.
 
-    def __init__(self, source: Source[Any], lane: Lane) -> None:
+    ``left`` is an earlier one that its poller has left running. This then
+    stands for it, so that the source has no other until it ends. What comes
+    of it is ignored, but for that it takes too long.
+    """
+
+    def __init__(
+        self, source: Source[Any], lane: Lane, left: Fetch | None = None
+    ) -> None:
         self.source = source
+        self.lane = lane
         self.clock = lane.clock
+        self.left = left
         self.running = True
         # Whatever is pushed after this is newer than what it will give.
         self.began = (self.clock.now(), source._held.number)
@@ -50,10 +59,21 @@ class Fetch:
         self.expired = False
         # A call that waited for it needs the next.
         self.again = False
+        # When its time is up, and the entry of the schedule for that.
+        self.ends = lane.now() + source._timeout
         self.deadline = -1
         self.cancels = lane.cancels
         by_hand = lane.by_hand
         self.sleeper = None if by_hand is None else Sleeper(by_hand, lane)
+        # What stands for it, once another lane has taken its source.
+        self.heir: Fetch | None = None
+        if left is not None:
+            later = self.clock.now() - left.clock.now()
+            self.began = (left.began[0] + later, left.began[1])
+            self.ends = left.ends + later / SECOND
+            self.hangs = self.over = left.hangs
+            self.cancels = False
+            self.sleeper = None
 
     def succeed(self, value: Any) -> None:
         """Store the value, unless the fetch is over already."""
@@ -85,11 +105,13 @@ class Fetch:
                 return False
             self.expired = True
             self.hangs = not self.cancels
+            if self.left is not None:
+                self.left.hangs = True
             self._store(self._failed(error))
             return True
 
     def abandon(self) -> None:
-        """Ignore what comes of the fetch, because the poller has stopped."""
+        """Ignore what comes of the fetch from now on."""
         with self.source._lock:
             self.over = True
 
@@ -107,6 +129,10 @@ class Fetch:
         self.over = True
         held = self.source._held
         self.source._change(held if self.outdated else change(held), self)
+
+    def will_do(self, enough: Callable[[], bool] | None) -> bool:
+        """Return whether what comes of it is new enough for a call."""
+        return enough is not None and self.left is None and not self.outdated
 
     @property
     def outdated(self) -> bool:
@@ -135,9 +161,9 @@ class Lane:
         # a source in its poller, or less for a deadline.
         self.entries: dict[int, tuple[int, Source[Any] | Fetch]] = {}
         self.keys: dict[Source[Any], int] = {}
-        now = self.now()
-        for rank, source in sources:
-            self._schedule(source, rank, now)
+        with self.lock:
+            for rank, source in sources:
+                self._take(source, rank)
 
     def now(self) -> float:
         """Return the time in seconds, as the schedule counts it."""
@@ -161,14 +187,10 @@ class Lane:
             if self.stopped or (fetch is not None and fetch.hangs):
                 return None
 
-            def is_early(fetch: Fetch) -> bool:
-                """Return whether it began too soon for this call."""
-                return enough is None or fetch.outdated
-
             def hear(ended: object) -> bool:
                 if isinstance(ended, Pushed):
                     heard = enough is not None and enough()
-                elif fetch is not None and ended is fetch and is_early(fetch):
+                elif fetch and ended is fetch and not fetch.will_do(enough):
                     # The next will do. If this one hangs, there is none.
                     heard = fetch.hangs
                     fetch.again = not heard
@@ -182,7 +204,7 @@ class Lane:
             if enough is not None and enough():
                 # A value has come since the caller looked.
                 wait.wake()
-            elif fetch is None or fetch.over or is_early(fetch):
+            elif fetch is None or fetch.over or not fetch.will_do(enough):
                 self._want(source)
             return hear
 
@@ -204,22 +226,30 @@ class Lane:
                     self.wanted.discard(entry.source)
                 return entry
             fetch = Fetch(entry, self)
-            self.fetches[entry] = fetch
+            with entry._lock:
+                entry._running = fetch
             self.wanted.discard(entry)
-            # A deadline falls due once.
-            fetch.deadline = self.schedule.add(NEVER, self.now() + entry._timeout)
-            self.entries[fetch.deadline] = (-1, fetch)
+            self._note(fetch)
             return fetch
 
     def end(self, fetch: Fetch) -> None:
         """Note that a fetch has ended, however late."""
+        source = fetch.source
         with self.lock:
             fetch.running = False
-            del self.fetches[fetch.source]
+            del self.fetches[source]
             self._drop(fetch.deadline)
-            wanted = fetch.again or fetch.source in self.wanted
+            with source._lock:
+                if source._running is fetch:
+                    source._running = None
+                heir = fetch.heir
+            # The polls that one left running held up begin now.
+            wanted = fetch.again or source in self.wanted or fetch.left is not None
             if wanted and not self.stopped:
-                self._hasten(fetch.source)
+                self._hasten(source)
+        if heir is not None:
+            heir.abandon()
+            heir.lane.end(heir)
 
     def abandon(self) -> list[Fetch]:
         """Start no more fetches, and ignore those that are running."""
@@ -231,6 +261,26 @@ class Lane:
         for source in self.keys:
             source._part()
         return running
+
+    def _take(self, source: Source[Any], rank: int) -> None:
+        """Poll a source from now on, once no earlier fetch of it is running."""
+        now = self.now()
+        key = self._schedule(source, rank, now)
+        with source._lock:
+            left = source._running
+            if left is None:
+                return
+            left.heir = fetch = Fetch(source, self, left)
+        self.schedule.start(key, now)
+        self._note(fetch)
+
+    def _note(self, fetch: Fetch) -> None:
+        """Note that a fetch is running, and see to its deadline."""
+        self.fetches[fetch.source] = fetch
+        if not fetch.hangs:
+            # A deadline falls due once.
+            fetch.deadline = self.schedule.add(NEVER, max(0, fetch.ends))
+            self.entries[fetch.deadline] = (-1, fetch)
 
     def _schedule(self, source: Source[Any], rank: int, due: float) -> int:
         key = self.schedule.add(source._interval, due)
@@ -329,8 +379,8 @@ class ThreadLane(Lane):
         if self.by_hand is not None:
             self.by_hand.let_go(self)
             for fetch in running:
-                assert fetch.sleeper is not None
-                self.by_hand.call_off(fetch.sleeper)
+                if fetch.sleeper is not None:
+                    self.by_hand.call_off(fetch.sleeper)
         self.handed.put(None)
         # A thread that is still inside the compiled module when the program
         # ends would abort it, before Python 3.14. None is, once all are busy.
@@ -501,7 +551,8 @@ class LoopLane(Lane):
         if fetch is None:
             return
         if fetch.deadline == key:
-            self.tasks[fetch].cancel()
+            if fetch in self.tasks:
+                self.tasks[fetch].cancel()
         else:
             running = self._fetch(key, due, fetch)
             asyncio.Task(running, loop=self.loop, eager_start=True)

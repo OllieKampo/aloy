@@ -45,7 +45,8 @@ class Poller:
       threads. There are as many as there are fetches running at once, up to
       one for each such source and one more, so a fetch that hangs holds up
       no other source. Leaving the block does not wait for it: it is left to
-      end by itself, and its result is ignored.
+      end by itself, and its result is ignored. A poller that runs its source
+      next does not fetch that again until then.
     - An ``async def`` fetch runs on an event loop, as a task. ``async with``
       uses the loop that is running, and ``with`` a private one on a thread
       of its own. A client that belongs to one loop is therefore best made
