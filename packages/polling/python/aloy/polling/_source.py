@@ -6,6 +6,7 @@ import functools
 import inspect
 import math
 import threading
+import weakref
 from asyncio import _get_running_loop
 from collections import deque
 from collections.abc import Callable, Coroutine, Iterable, Iterator
@@ -90,6 +91,9 @@ class Fetcher(Protocol):
         now. Return what listens for the end, or None if no fetch can come.
         """
 
+    def wake(self, source: Source[Any]) -> None:
+        """Poll a source again that is asleep, from now on."""
+
 
 class NoFetcher:
     """What a poller gives a source with no fetch function."""
@@ -99,6 +103,9 @@ class NoFetcher:
     ) -> Ear | None:
         """Say that no fetch can come."""
         return None
+
+    def wake(self, source: Source[Any]) -> None:
+        """Do nothing, since only a source that is polled can sleep."""
 
 
 @final
@@ -146,6 +153,8 @@ class Source(Generic[_T]):  # noqa: UP046
       fetch is then recorded as failed with a ``TimeoutError``. An async one
       is cancelled. A blocking one cannot be, so it runs on, its result is
       ignored, and the source starts no other fetch until it ends.
+    - ``idle_timeout``: stop polling once nothing has read the source for this
+      long, and start again at the next read. By default it is always polled.
     - ``fresh_for``: how old a value may grow and still read as fresh, by
       default two intervals. ``math.inf`` keeps it fresh for good.
     - ``name``: what errors and logs call the source, by default the
@@ -204,6 +213,22 @@ class Source(Generic[_T]):  # noqa: UP046
     ...     after = battery.refresh()  # always fetches
     >>> stored.age, fetched.age, after.age
     (4.0, 0.0, 0.0)
+
+    A value that is slow to fetch, and wanted only now and then, is polled
+    while it is in use, and left alone in between:
+
+    >>> report = Source(lambda: "all well", interval=5.0, idle_timeout=10.0)
+    >>> with Poller(report, clock=clock):
+    ...     clock.advance(60.0)  # nobody reads it, so the last poll is at 5 s
+    ...     first = report.latest()  # wakes it, without waiting
+    ...     second = report.get(max_age=5.0)  # waits for the fetch
+    >>> first.age, second.age
+    (55.0, 0.0)
+
+    Every call below but ``push`` is a read, unless the source's own fetch
+    makes it. The source also stays awake for as long as a call waits or a
+    subscription is open. One that is read before it has missed a poll keeps
+    its rate, so reads never have it polled more often than its interval.
 
     Each way to read returns a ``Reading``, with its age at this moment:
 
@@ -300,6 +325,7 @@ class Source(Generic[_T]):  # noqa: UP046
         *,
         interval: float,
         timeout: float | None = None,
+        idle_timeout: float | None = None,
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None: ...
@@ -310,6 +336,7 @@ class Source(Generic[_T]):  # noqa: UP046
         *,
         interval: float,
         timeout: float | None = None,
+        idle_timeout: float | None = None,
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None: ...
@@ -320,6 +347,7 @@ class Source(Generic[_T]):  # noqa: UP046
         *,
         interval: None = None,
         timeout: None = None,
+        idle_timeout: None = None,
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None: ...
@@ -329,19 +357,22 @@ class Source(Generic[_T]):  # noqa: UP046
         *,
         interval: float | None = None,
         timeout: float | None = None,
+        idle_timeout: float | None = None,
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None:
         # None for a source whose values are all pushed.
         self._fetch: Any = fetch
         self._interval = self._timeout = math.inf
+        # How long with no read it is polled for, in nanoseconds.
+        self._idle_after: int | None = None
         if fetch is None:
-            if interval is not None or timeout is not None:
+            if not interval is timeout is idle_timeout is None:
                 raise TypeError(
-                    "interval and timeout are for a source that fetches, and this "
-                    "one has no fetch function. Pass the function and not its "
-                    "result, as in Source(read_battery, interval=10.0), or leave "
-                    "both out for a source whose values are pushed"
+                    "interval, timeout and idle_timeout are for a source that "
+                    "fetches, and this one has no fetch function. Pass the function "
+                    "and not its result, as in Source(read_battery, interval=10.0), "
+                    "or leave them out for a source whose values are pushed"
                 )
         elif not callable(fetch):
             raise TypeError(
@@ -357,6 +388,8 @@ class Source(Generic[_T]):  # noqa: UP046
             self._interval = self._timeout = _seconds("interval", interval)
             if timeout is not None:
                 self._timeout = _seconds("timeout", timeout)
+            if idle_timeout is not None:
+                self._idle_after = _nanoseconds(_seconds("idle_timeout", idle_timeout))
         self._fresh_for = 2 * self._interval
         if fresh_for is not None:
             self._fresh_for = _seconds("fresh_for", fresh_for, limit=math.inf)
@@ -380,6 +413,12 @@ class Source(Generic[_T]):  # noqa: UP046
         self._subscribers: dict[Subscription[_T], None] = {}
         # What calls them, while a poller runs.
         self._caller: Caller | None = None
+        # With an idle timeout: when it was last read, by the clock of what it
+        # holds, and whether its polls have stopped since.
+        self._read_at = 0
+        self._asleep = False
+        # The streams that are open, which keep it from sleeping.
+        self._streams: dict[object, weakref.ref[Updates[_T]]] = {}
 
     @property
     def name(self) -> str:
@@ -388,6 +427,8 @@ class Source(Generic[_T]):  # noqa: UP046
 
     def latest(self) -> Reading[_T]:
         """Return the stored value as a reading, without waiting."""
+        if self._idle_after is not None:
+            self._touch()
         return self._read(self._held)
 
     def get(
@@ -402,7 +443,7 @@ class Source(Generic[_T]):  # noqa: UP046
             with self._asking(timeout, self._enough(max_age)) as wait:
                 if timeout != 0:
                     wait.block()
-                    reading = self.latest()
+                    reading = self._peek()
         return reading
 
     async def get_async(
@@ -415,7 +456,7 @@ class Source(Generic[_T]):  # noqa: UP046
             with self._asking(timeout, self._enough(max_age)) as wait:
                 if timeout != 0:
                     await wait.pause()
-                    reading = self.latest()
+                    reading = self._peek()
         return reading
 
     def refresh(self, *, timeout: float | None = None) -> Reading[_T]:
@@ -423,21 +464,21 @@ class Source(Generic[_T]):  # noqa: UP046
         if _get_running_loop() is not None:
             refuse_to_block("source.refresh")
         self._check(self.refresh, None, timeout)
-        reading = self.latest()
+        reading = self._peek()
         with self._asking(timeout) as wait:
             if timeout != 0:
                 wait.block()
-                reading = self.latest()
+                reading = self._peek()
         return reading
 
     async def refresh_async(self, *, timeout: float | None = None) -> Reading[_T]:
         """Do as ``refresh`` does, without blocking the event loop."""
         self._check(self.refresh_async, None, timeout)
-        reading = self.latest()
+        reading = self._peek()
         with self._asking(timeout) as wait:
             if timeout != 0:
                 await wait.pause()
-                reading = self.latest()
+                reading = self._peek()
         return reading
 
     def wait_for(
@@ -524,6 +565,7 @@ class Source(Generic[_T]):  # noqa: UP046
             self._subscribers[subscription] = None
             if self._held.news:
                 self._publish([subscription])
+        self._touch()
         return subscription
 
     @contextmanager
@@ -582,12 +624,13 @@ class Source(Generic[_T]):  # noqa: UP046
         with Wait(self._held.clock, timeout) as wait:
             with self._lock:
                 count = self._held.number
-                if self.latest().status == "fresh":
+                if self._peek().status == "fresh":
                     news.append(self._held)
                 if self._fetcher is None and self._fetch is not None:
                     coming = False
                 else:
                     self._ears[hear] = None
+            self._touch()
             try:
                 yield wait, first
             finally:
@@ -626,7 +669,7 @@ class Source(Generic[_T]):  # noqa: UP046
     def _enough(self, max_age: float | None) -> Callable[[], bool]:
         """Give what says whether ``get``, called now, can take what is held."""
         if max_age is None:
-            return lambda: self.latest().status == "fresh"
+            return lambda: self._peek().status == "fresh"
         # What comes after the call is new enough, however long the call waits.
         oldest = self._held.clock.now() - max_age * SECOND
 
@@ -651,6 +694,35 @@ class Source(Generic[_T]):  # noqa: UP046
             finally:
                 if ear is not None:
                     self._ignore(ear)
+
+    def _peek(self) -> Reading[_T]:
+        """Do as ``latest`` does, but for that it is no use of the source."""
+        return self._read(self._held)
+
+    def _touch(self) -> None:
+        """Note that the source is of use now, and wake it if it is asleep."""
+        if self._idle_after is None:
+            return
+        here = fetch_here.get()
+        if here is not None and here.source is self and here.running:
+            # Its own fetch would keep it awake for good.
+            return
+        now = self._held.clock.now()
+        # A source whose time is about to run out may be falling asleep.
+        if 2 * (now - self._read_at) < self._idle_after and not self._asleep:
+            self._read_at = now
+            return
+        with self._lock:
+            self._read_at = now
+            fetcher = self._fetcher
+        if self._asleep and fetcher is not None:
+            fetcher.wake(self)
+
+    def _is_wanted(self, due: float) -> bool:
+        """Return whether to make a poll that is due then, by the source's clock."""
+        if self._idle_after is None or self._ears or self._subscribers or self._streams:
+            return True
+        return due - self._read_at < self._idle_after
 
     def _read(self, held: Held) -> Reading[_T]:
         if held.at is None:
@@ -685,7 +757,7 @@ class Source(Generic[_T]):  # noqa: UP046
 
     def __repr__(self) -> str:
         how = "pushed" if self._fetch is None else f"every {self._interval} s"
-        return f"<Source {self._name!r}, {how}, {self.latest().status}>"
+        return f"<Source {self._name!r}, {how}, {self._peek().status}>"
 
     def __reduce__(self) -> str:
         raise TypeError(
@@ -743,7 +815,7 @@ class Source(Generic[_T]):  # noqa: UP046
 
     def _publish(self, subscriptions: Iterable[Subscription[_T]]) -> None:
         """Give subscriptions what is held. The caller holds the lock."""
-        reading = self.latest()
+        reading = self._peek()
         for subscription in subscriptions:
             subscription._put(reading, self._caller)
         if reading.status == "fresh" and self._caller is not None:
@@ -760,7 +832,7 @@ class Source(Generic[_T]):  # noqa: UP046
             if self._caller is not caller:
                 return
             fresh = [each for each in self._subscribers if each._status == "fresh"]
-            if fresh and self.latest().status == "fresh":
+            if fresh and self._peek().status == "fresh":
                 # A newer value has come.
                 self._expect_stale(caller)
             elif fresh:
@@ -772,6 +844,8 @@ class Source(Generic[_T]):  # noqa: UP046
             if self._fetcher is not None:
                 self._fetcher = None
                 self._stops += 1
+                self._asleep = False
+                self._streams.clear()
                 self._tell(None)
 
     def _listen(self, ear: Ear) -> None:
@@ -781,6 +855,12 @@ class Source(Generic[_T]):  # noqa: UP046
     def _ignore(self, ear: Ear) -> None:
         with self._lock:
             self._ears.pop(ear, None)
+            self._leave()
+
+    def _leave(self) -> None:
+        """Count the time with no read from now, since something let go of it."""
+        if self._idle_after is not None:
+            self._read_at = self._held.clock.now()
 
     def _tell(self, ended: object) -> None:
         for ear in [ear for ear in self._ears if ear(ended)]:

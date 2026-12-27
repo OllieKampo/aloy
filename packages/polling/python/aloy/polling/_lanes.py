@@ -184,6 +184,8 @@ class Lane:
                 if left is not None:
                     left.heir = fetch = Fetch(source, self, left)
             self._schedule(source, rank, self.now() if fetch is None else NEVER)
+            # It starts awake, as if it were read now.
+            source._read_at = self.clock.now()
             if fetch is not None:
                 self._note(fetch)
 
@@ -240,7 +242,13 @@ class Lane:
                 self._want(source)
             return hear
 
-    def begin(self, key: int) -> Fetch | None:
+    def wake(self, source: Source[Any]) -> None:
+        """Poll a source again that is asleep, from now on."""
+        with self.lock:
+            if source._asleep and source in self.keys and not self.stopped:
+                self._want(source)
+
+    def begin(self, key: int, due: float) -> Fetch | None:
         """Begin what has fallen due, if it still matters.
 
         That is a new fetch, or the end of the time of one that is running.
@@ -257,9 +265,13 @@ class Lane:
                     # What waited for the next fetch has been told none can come.
                     self.wanted.discard(entry.source)
                 return entry
-            fetch = Fetch(entry, self)
             with entry._lock:
-                entry._running = fetch
+                if entry not in self.wanted and not entry._is_wanted(due * SECOND):
+                    # It has no more polls until it is read.
+                    entry._asleep = True
+                    self.schedule.remove(key)
+                    return None
+                entry._running = fetch = Fetch(entry, self)
             self.wanted.discard(entry)
             self._note(fetch)
             return fetch
@@ -305,6 +317,7 @@ class Lane:
             self.entries[fetch.deadline] = (-1, fetch)
 
     def _schedule(self, source: Source[Any], rank: int, due: float) -> int:
+        source._asleep = False
         key = self.schedule.add(source._interval, due)
         self.entries[key] = (rank, source)
         self.keys[source] = key
@@ -436,7 +449,7 @@ class ThreadLane(Lane):
             if poll is None:
                 self.handed.put(None)
                 return
-            fetch = self.begin(poll[0])
+            fetch = self.begin(*poll)
             if fetch is not None:
                 if fetch.deadline == poll[0]:
                     fetch = None
@@ -593,7 +606,7 @@ class LoopLane(Lane):
 
     def _poll(self, key: int, due: float) -> None:
         """Deal with what has fallen due. This runs on the loop."""
-        fetch = self.begin(key)
+        fetch = self.begin(key, due)
         if fetch is None:
             return
         if fetch.deadline == key:

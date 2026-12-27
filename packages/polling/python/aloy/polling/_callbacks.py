@@ -94,7 +94,9 @@ class Subscription(Generic[_T]):  # noqa: UP046
         """Make no more calls. One that has begun is not waited for."""
         with self._source._lock:
             self._waiting.clear()
-            self._source._subscribers.pop(self, None)
+            if self in self._source._subscribers:
+                del self._source._subscribers[self]
+                self._source._leave()
 
     def __enter__(self) -> Self:
         return self

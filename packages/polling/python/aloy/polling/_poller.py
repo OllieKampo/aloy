@@ -17,7 +17,7 @@ from aloy.polling._callbacks import LoopCaller, ThreadCaller
 from aloy.polling._clock import REAL_CLOCK, Clock, fetch_here
 from aloy.polling._lanes import Lane, LoopLane, ThreadLane
 from aloy.polling._manual_clock import ManualClock
-from aloy.polling._source import NoFetcher, Source
+from aloy.polling._source import Ear, NoFetcher, Source
 from aloy.polling._waits import Wait, check_timeout, refuse_to_block
 
 
@@ -262,17 +262,21 @@ class Poller:
                         wait.wake()
                 return True
 
-            ears = {source: partial(hear, source) for source in sources}
+            ears: dict[Source[Any], Ear] = {}
             try:
-                for source, ear in ears.items():
+                for source in sources:
+                    ear: Ear = partial(hear, source)
                     with source._lock:
                         # A source with a value, or that the poller does not
                         # run, has no more to tell than that.
                         runs = source._poller is self and source._fetcher is not None
                         if not ear(source if runs else None):
                             source._ears[ear] = None
+                            ears[source] = ear
                 if not empty:
                     wait.wake()
+                for source in ears:
+                    source._touch()
                 yield wait, is_ready
             finally:
                 for source, ear in ears.items():

@@ -42,8 +42,8 @@ Proposed, where the design is silent:
 
 - [x] `fix(polling): keep one fetch in flight across restarts`
 - [x] `feat(polling): add and remove a running poller's sources`
-- [ ] `feat(polling): stop polling what nobody reads`
+- [x] `feat(polling): stop polling what nobody reads`
 
 ## Next step
 
-Write `idle_timeout`, from its test on a manual clock.
+Finish the branch: run every check, and write its description.

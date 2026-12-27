@@ -595,9 +595,18 @@ def test_any_number_of_threads_can_add_and_remove() -> None:
 
         return later if key % 2 else now
 
-    sources = [Source(fetching(key), interval=0.001, timeout=LIMIT) for key in running]
-    heard: list[list[int]] = [[] for _ in sources]
-    for source, news in zip(sources, heard, strict=True):
+    # Two fall asleep all the time, and have to be woken.
+    sources = [
+        Source(
+            fetching(key),
+            interval=0.001,
+            timeout=LIMIT,
+            idle_timeout=0.0005 if key > 3 else None,
+        )
+        for key in running
+    ]
+    heard: list[list[int]] = [[] for _ in range(4)]
+    for source, news in zip(sources, heard, strict=False):
         source.subscribe(lambda reading, news=news: news.append(reading.value))
     end = time.monotonic() + 0.5
 
@@ -609,6 +618,7 @@ def test_any_number_of_threads_can_add_and_remove() -> None:
             while time.monotonic() < end:
                 # What waits is released, however the source moves.
                 dice.choice(sources).get(max_age=0.0)
+                dice.choice(sources).latest()
         except BaseException as error:
             failed.append(error)
 
@@ -643,7 +653,7 @@ def test_any_number_of_threads_can_add_and_remove() -> None:
         counts = [source._held.number for source in sources]
         wait_until(
             lambda: all(
-                source._held.number > count + 2
+                source.latest() and source._held.number > count + 2
                 for source, count in zip(sources, counts, strict=True)
             )
         )
