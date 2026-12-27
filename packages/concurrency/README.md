@@ -56,5 +56,13 @@ jobs.close()
 print(results.receive())  # 4
 ```
 
+## Speed
+
+On Linux with Python 3.14, passing values one way with no limit or a limit
+of 100, `Channel` is 3.0x to 6.2x as fast as `queue.Queue` with the GIL and
+7.0x to 11x as fast without it ([figures](benches/README.md)). With the GIL,
+`queue.SimpleQueue` is faster still one way, but has no limit and no
+`close`. When two threads answer each other, `Channel` is the fastest.
+
 [Why it is designed this way](../../docs/concurrency.md). Every public name is
 in [`API.txt`](API.txt), and changes are in the [changelog](CHANGELOG.md).

@@ -37,6 +37,10 @@ ARM Mac ran a plain release build of the same code:
   no limit, and at least 6.7 times as long with one. Its queues serve asyncio
   tasks too. It is left out on free-threaded Python 3.15, where its version
   0.17.1 lost values on Linux, and its receivers then waited for ever.
+- **At a limit of 1 with the GIL, the gain depends on the machine.** Each
+  value makes the interpreter change hands, which some systems do slowly. On
+  an Intel Xeon virtual machine with four processors a value took 11 µs on
+  3.14, and `queue.Queue` took 2.5 times that.
 - **GitHub's Intel Macs are too busy to judge by.** In one race of four
   threads to four with no limit, on 3.14t, `queue.Queue` took 0.6 times
   aloy's time. The libraries then took turns, 40 rounds each on three such

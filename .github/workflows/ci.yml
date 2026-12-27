@@ -80,6 +80,15 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: Swatinem/rust-cache@v2
       - run: uvx --from rust-just just test
+      # The shared wheel is what a later free-threaded Python would load.
+      - name: Test the concurrency package as its shared 3.15 wheel is built
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.15t'
+        env:
+          MATURIN_PEP517_ARGS: ""
+        run: |
+          rm packages/concurrency/python/aloy/concurrency/_core.*.so
+          uv sync --all-packages --reinstall-package aloy-concurrency
+          uvx --from rust-just just test concurrency
 
   wheels:
     name: Wheels (${{ matrix.os }})

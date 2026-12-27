@@ -87,7 +87,7 @@ with index.write():                                  # one writer, alone
 
 | Call | What it does |
 | --- | --- |
-| `Channel(capacity=None, overflow="wait")` | Makes a channel. With no capacity it is unbounded |
+| `Channel(capacity=None, *, overflow="wait")` | Makes a channel. With no capacity it is unbounded |
 | `send(value)`, `send_async(value)` | Adds a value, waiting while the channel is full |
 | `receive()`, `receive_async()` | Takes the oldest value, waiting while the channel is empty |
 | `receive_many(limit)`, `receive_many_async(limit)` | Waits for one value, then takes whatever else is there, up to `limit`, as a list |
