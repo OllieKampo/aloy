@@ -1,5 +1,5 @@
-# Temporary: tests and races the wheels a release would publish. It goes
-# before this branch's pull request opens.
+# Temporary: compares ways of sleeping on GitHub's Macs. It goes before this
+# branch's pull request opens.
 name: Trial
 
 on:
@@ -14,90 +14,17 @@ concurrency:
   group: trial-${{ github.ref }}
   cancel-in-progress: true
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  wheels:
-    name: Wheels (${{ matrix.os }})
+  mac:
+    name: Mac (${{ matrix.os }}, ${{ matrix.copy }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+        os: [macos-latest, macos-15-intel]
+        copy: [1, 2]
     steps:
       - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-      - name: Build every wheel kind and install them side by side
-        run: uv run --no-project python tools/wheels.py --areas concurrency
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheels-${{ matrix.os }}
-          path: target/wheels/*.whl
-      - name: Test each wheel on each Python
-        run: python3 .github/trial/each.py || python .github/trial/each.py
-      - name: Test the musl wheels on Alpine
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm -e TERM=dumb -v "$PWD:/aloy:ro" -w /tmp ghcr.io/astral-sh/uv:alpine sh -c \
-            'cp -r /aloy /tmp/aloy && cd /tmp/aloy && uv python install 3.12 3.13 3.14 3.14t 3.15 3.15t && uv run --no-project --python 3.12 python .github/trial/each.py'
-
-  race:
-    name: Race (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.copy }})
-    needs: wheels
-    if: always()
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-latest, python: 3.14+gil, copy: 1}
-          - {os: ubuntu-latest, python: 3.14+gil, copy: 2}
-          - {os: ubuntu-latest, python: 3.14+gil, copy: 3}
-          - {os: ubuntu-latest, python: 3.14t, copy: 1}
-          - {os: ubuntu-latest, python: 3.14t, copy: 2}
-          - {os: ubuntu-latest, python: 3.14t, copy: 3}
-          - {os: ubuntu-latest, python: 3.15t, copy: 1}
-          - {os: ubuntu-latest, python: 3.15t, copy: 2}
-          - {os: ubuntu-latest, python: 3.15t, copy: 3}
-          - {os: windows-latest, python: 3.14+gil, copy: 1}
-          - {os: windows-latest, python: 3.14t, copy: 1}
-          - {os: macos-latest, python: 3.14+gil, copy: 1}
-          - {os: macos-latest, python: 3.14t, copy: 1}
-    env:
-      UV_PYTHON: ${{ matrix.python }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-      - uses: actions/download-artifact@v7
-        with:
-          name: wheels-${{ matrix.os }}
-          path: wheels
-      - run: lscpu | grep 'Model name'
-        if: runner.os == 'Linux'
-      - name: Install the wheel
-        run: |
-          uv venv ../race
-          export VIRTUAL_ENV=../race
-          uv pip install --no-index --find-links wheels --only-binary :all: aloy-concurrency
-          uv pip install pytest hypothesis pytest-benchmark aiologic
-          uv run --active --no-project python -c "from aloy.concurrency import _core; print('MODULE', _core.__file__)"
-      - name: Race the queues
-        run: |
-          VIRTUAL_ENV=../race uv run --active --no-project \
-            pytest -q -c pyproject.toml packages/concurrency/benches --benchmark-only \
-            --benchmark-columns=min,median,max --benchmark-sort=name --benchmark-json=../race.json
-          VIRTUAL_ENV=../race uv run --active --no-project python - <<'PY'
-          import json
-          runs = {}
-          for run in json.load(open("../race.json"))["benchmarks"]:
-              runs.setdefault(run["group"], {})[run["params"].get("rival", run["params"].get("sources"))] = run["stats"]["median"]
-          for group, medians in runs.items():
-              first = medians.get("aloy") or medians[1]
-              rivals = "  ".join(f"{name} {time / first:.2f}x" for name, time in medians.items())
-              print(f"RESULT {group}: {first * 1e3:.1f} ms  {rivals}")
-          PY
-
+      - run: python3 .github/trial/mac.py 14
+      - run: ps -Ao pcpu,comm -r | head -15

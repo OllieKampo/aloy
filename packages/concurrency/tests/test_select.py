@@ -144,10 +144,10 @@ def test_a_wait_ends_with_whatever_comes_first(which: int) -> None:
 
 def test_a_deadline_and_a_tick_end_a_wait() -> None:
     quiet: Channel[int] = Channel()
-    began = time.monotonic()
+    began = time.perf_counter()
     limit = CancelToken(timeout=0.02)
     assert select(quiet, limit) == (limit, None)
-    assert time.monotonic() - began >= 0.0199
+    assert time.perf_counter() - began >= 0.0199
     heartbeat = tick(0.01)
     source, due = select(quiet, heartbeat)
     assert source is heartbeat
