@@ -77,3 +77,29 @@ ARM Mac ran a plain release build of the same code:
   before it looks again, as long as it spins. At a limit of 100, one thread
   to one without the GIL, that took 4 to 24% off a value's time on six kinds
   of processor.
+
+## select
+
+No maintained library has a `select` for threads. Its rival is therefore what
+programs do without one: every producer puts pairs of a name and a value on
+one `queue.Queue`, and the consumer looks at the name. The gate is twice the
+throughput of that, and it is met everywhere.
+
+Three threads send, and one receives from all three. The figures read as those
+above, and are medians of nine rounds of the release wheels on GitHub's
+runners, 27 December 2026. Linux is the median of three machines, and the
+others are one machine each:
+
+| Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| No limit | 0.36 / 3.0 | 0.24 / 7.9 | 0.32 / 6.0 | 0.49 / 3.2 | 0.33 / 11.4 | 0.29 / 5.2 |
+| Limit of 100 | 0.60 / 3.0 | 0.92 / 4.4 | 0.60 / 6.3 | 0.73 / 3.5 | 0.71 / 13.5 | 0.69 / 7.6 |
+
+- **`queue.SimpleQueue` is faster with the GIL here too.** With no limit it
+  took 0.4 to 0.5 times aloy's time. Without the GIL it took 1.2 to 1.5 times
+  on Linux and Windows, and 0.9 times on the Mac.
+- **A token among the sources costs little.** It added up to 31% to a value's
+  time.
+- **Each further source adds 18 to 38 ns to a call.** With one channel, a
+  `send` and a `select` took 0.13 to 0.35 µs together, and with 30 channels
+  0.6 to 1.3 µs.

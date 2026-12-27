@@ -54,7 +54,7 @@ print(results.receive())  # 4
 ```
 
 One way on Linux with Python 3.14, `Channel` is 3.0x to 6.2x as fast as
-`queue.Queue`, and 7.0x to 11x without the GIL. With the GIL `queue.SimpleQueue`
-is faster still, but has no limit or `close` ([figures](benches/README.md)).
-[Why it is designed this way](../../docs/concurrency.md), [every public name](API.txt)
-and [every change](CHANGELOG.md).
+`queue.Queue`, and 7.0x to 11x without the GIL. `select` on three is 3.0x as fast
+as sharing one. With the GIL `queue.SimpleQueue` is faster still, but has no limit
+or `close` ([figures](benches/README.md)). [Why it is designed this way](../../docs/concurrency.md),
+[every public name](API.txt) and [every change](CHANGELOG.md).
