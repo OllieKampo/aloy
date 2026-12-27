@@ -20,7 +20,10 @@ authors = ["Ollie Kampo"]
 # abi3-py312: one wheel for every GIL build from Python 3.12.
 # abi3t-py315: one wheel for GIL and free-threaded builds from Python 3.15.
 # Free-threaded 3.14 gets a version-specific wheel (see tools/wheels.py).
+# aloy-concurrency names PyO3 itself, so change its version there too.
 pyo3 = { version = "0.30", features = ["abi3-py312", "abi3t-py315"] }
+# Tells a binding which Python it is built for.
+pyo3-build-config = "0.30"
 # Property tests in the core crates, run from a fixed seed so every run is the same.
 proptest = { version = "1", default-features = false, features = ["std"] }
 # Benchmarks in the core crates. Without plots or rayon it builds in seconds.

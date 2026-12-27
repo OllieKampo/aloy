@@ -10,6 +10,18 @@ replaces and why; do not edit or argue an old one.
 2026-12-27 · In polling, `updates()` on a source with a fetch and no running poller gives the stored reading and ends. A callback on such a source keeps what comes for the poller that starts next. `wait_for` does not accept a pushed value that is stale on arrival, and `get` does not join a fetch that a push has made out of date. An `async def` callback and a pushed awaitable each raise `TypeError`.
   Why: nothing would end the loop of a reader that no poller serves, while a callback holds nobody up. An old value should not end a wait, whether it was there before the call or came after it. A coroutine that nothing awaits would be lost with no error where it was made.
 
+2026-12-26 · `Channel`'s binding has the one `unsafe` block in the repository. On free-threaded Python it counts the channel's reference to a value among those of other threads, not among the sender's. `unsafe` stays denied everywhere else.
+  Why: a receiver that drops a sender's reference has to hand it back under a lock inside Python, and the two threads fight over that lock. On AMD processors a value took 0.8 µs that way and takes 0.2 µs without it. Five ways round it without `unsafe` gained nothing.
+
+2026-12-26 · `aloy-concurrency` ships a fourth wheel kind, `cp315t`, for free-threaded 3.15 alone. Its `abi3t` wheel stays, for 3.15 with the GIL and for later Pythons. A release without the fourth is refused like any other that is not whole. This adds to the entry of 2026-12-10 on PyO3's features and to those of 2026-12-22 on whole releases.
+  Why: the `abi3t` wheel sees nothing of how Python counts references, so it cannot have the `unsafe` block, and a channel on 3.15t would stay slow.
+
+2026-12-25 · In concurrency, a value enters or leaves a channel only while the thread holds the interpreter. A waiting thread lets go of it only to sleep, and takes its value once it has the interpreter again.
+  Why: Python's garbage collector counts the references a channel holds. A thread that took a value during the count, without the interpreter, had the value finalised while it was still in use, in 5% of tries on a free-threaded build.
+
+2026-12-25 · A channel that drops its oldest value must have a capacity, or it raises `ValueError`. `send` does not say when it has dropped a value. In concurrency, as in polling, a negative `timeout` raises `ValueError`.
+  Why: a channel with no capacity could never drop, so asking for it is a mistake. A sender that drops has chosen not to care which values are lost. A negative timeout is a sum gone wrong, and one rule for both packages is easier to guess.
+
 2026-12-25 · In polling, `wait_for` raises its `TimeoutError` as soon as the poller stops, or at once if none is running and the stored reading will not do, with a message that says so. `wait_until_ready` returns `False` in the same cases. A fetch that waits for its own source raises an error. On a manual clock, time stands still while a read call is not waiting, and a value that arrives just as a call's time runs out is in time. With `timeout=0`, `get` and `refresh` ask for a fetch and return what was stored before it.
   Why: no value can come once nothing fetches, so a wait to the end would only hide the mistake. A fetch that waited for itself would hang until its timeout. A test whose result depended on how fast its threads ran would fail now and then.
 

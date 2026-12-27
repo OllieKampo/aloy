@@ -4,11 +4,18 @@
 //! Python exceptions and releases the interpreter around long calls.
 //! Algorithms belong in the core crate.
 
+mod channel;
+
 use pyo3::prelude::*;
 
 /// The private extension module behind `aloy.concurrency`.
 #[pymodule(name = "_core")]
 fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<channel::Channel>()?;
+    module.add(
+        "ChannelClosed",
+        module.py().get_type::<channel::ChannelClosed>(),
+    )?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add("__core_version__", aloy_concurrency_core::VERSION)?;
     Ok(())

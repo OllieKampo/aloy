@@ -41,6 +41,7 @@ module-name = "aloy.concurrency._core"
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "Cargo.toml" },
+    { file = "build.rs" },
     { file = "src/**/*.rs" },
     { file = "core/Cargo.toml" },
     { file = "core/src/**/*.rs" },

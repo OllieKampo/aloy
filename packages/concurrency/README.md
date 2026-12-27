@@ -2,25 +2,26 @@
 
 Channels with `select`, atomics and locks, for threads and asyncio.
 
-> **Status: skeleton.** No public API yet. `Channel`, `select`, `tick`,
-> `CancelToken`, `AtomicInt`, `AtomicRef`, `RWLock` and `ConcurrentMap`
-> are planned for 0.1.
+> **Status: in development.** `Channel` works between threads. The rest, and
+> its calls for asyncio, are planned for 0.1.
 
 ## Use it when
 
+- Threads hand each other work, one by one or in batches, and must stop
+  cleanly once it is done: `close()` a `Channel` and every loop over it ends.
+- A slow consumer needs only the newest values: a `Channel` can drop its oldest.
 - A thread must wait for whichever of several queues has something first.
 - A thread and an asyncio task need to pass values through one queue.
 - Many threads and tasks must stop on one signal, or share one deadline.
-- You are on free-threaded Python and need a counter, a reference or a
-  dictionary update to happen in one atomic step.
-- Many readers and an occasional writer share one structure.
+- A counter, a reference or a dictionary must change in one atomic step on
+  free-threaded Python, or many readers share it with an occasional writer.
 
 ## Not when
 
-- One producer and one consumer on threads is all you have:
-  `queue.Queue` already does that.
-- You need a rate limiter or a publish and subscribe hub: neither is here.
-- You need a job on a timer with retries and health: use `aloy-polling`.
+- Threads pass a few values, and speed does not matter: use `queue.Queue`.
+- Values must pass between processes: use `multiprocessing.Queue`.
+- You need a rate limiter or a publish and subscribe hub: neither is here. For
+  jobs on a timer, with retries and health, use `aloy-polling`.
 
 ## Install
 
@@ -33,11 +34,27 @@ Python 3.12 or later, including free-threaded builds. No dependencies.
 ## Example
 
 ```python
-import aloy.concurrency
+import threading
 
-print(aloy.concurrency.__version__)
+from aloy.concurrency import Channel
+
+jobs: Channel[int] = Channel(capacity=100)
+results: Channel[int] = Channel()
+
+
+def worker() -> None:
+    for job in jobs:  # ends once jobs is closed and empty
+        results.send(job * job)
+
+
+threading.Thread(target=worker).start()
+jobs.send(2)  # waits while 100 are waiting
+jobs.close()
+print(results.receive())  # 4
 ```
 
-[Why it is designed this way](../../docs/concurrency.md). Every public name
-is listed in [`API.txt`](API.txt). Changes are in the
-[changelog](CHANGELOG.md).
+One way on Linux with Python 3.14, `Channel` is 3.0x to 6.2x as fast as
+`queue.Queue`, and 7.0x to 11x without the GIL. With the GIL `queue.SimpleQueue`
+is faster still, but has no limit or `close` ([figures](benches/README.md)).
+[Why it is designed this way](../../docs/concurrency.md), [every public name](API.txt)
+and [every change](CHANGELOG.md).

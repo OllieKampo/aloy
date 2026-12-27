@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wheels import BUNDLE, ROOT, WHEEL_KINDS, bundle_areas
+from wheels import BUNDLE, ROOT, bundle_areas, wheel_kinds
 
 # The platforms a package is released for: each runner in the matrix of the
 # release workflow's wheels job, with the system and the machine in the tags
@@ -244,7 +244,7 @@ def file_stem(release: Release) -> str:
     return f"{release.name.replace('-', '_')}-{release.version}"
 
 
-def missing_wheels(wheels: list[Path]) -> list[str]:
+def missing_wheels(area: str, wheels: list[Path]) -> list[str]:
     """Name each wheel that a package's wheels lack, and the runner it is from."""
     built = [
         (runner, system, machine)
@@ -261,7 +261,7 @@ def missing_wheels(wheels: list[Path]) -> list[str]:
     return [
         f"{kind} for {system} {machine} from {runner}"
         for runner, system, machine in built
-        for kind in WHEEL_KINDS.values()
+        for kind in wheel_kinds(area).values()
         if (kind, system, machine) not in found
     ]
 
@@ -273,7 +273,7 @@ def check_whole(dist: Path, package: Release, why: str = "") -> None:
     anything else, and PyPI would take the release without it.
     """
     stem = file_stem(package)
-    missing = missing_wheels(sorted(dist.glob(f"{stem}-*.whl")))
+    missing = missing_wheels(package.area, sorted(dist.glob(f"{stem}-*.whl")))
     if missing:
         count = "1 wheel" if len(missing) == 1 else f"{len(missing)} wheels"
         sys.exit(
