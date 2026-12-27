@@ -8,13 +8,14 @@ import math
 import threading
 from asyncio import _get_running_loop
 from collections import deque
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Callable, Coroutine, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from enum import Enum
 from fractions import Fraction
 from typing import Any, Generic, NamedTuple, Protocol, TypeVar, final, overload
 
+from aloy.polling._callbacks import Caller, Subscription
 from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds, fetch_here
 from aloy.polling._reading import Reading, empty_reading, in_utc
 from aloy.polling._updates import Updates
@@ -161,6 +162,18 @@ class Source(Generic[_T]):  # noqa: UP046
     22.0 fresh
     22.0 stale
 
+    Code on threads, or that must miss none, gives a callback:
+
+    >>> history: list[Reading[float]] = []
+    >>> with Poller(temperature, clock=clock):
+    ...     subscription = temperature.subscribe(history.append)
+    ...     for degrees in (23.0, 24.0):
+    ...         temperature.push(degrees)
+    ...     clock.advance(0)  # the poller calls back, a moment later
+    ...     subscription.close()
+    >>> [reading.value for reading in history]
+    [22.0, 23.0, 24.0]
+
     A caller that cannot use an old value asks for a new one, and waits for
     it. All who wait share one fetch:
 
@@ -203,6 +216,19 @@ class Source(Generic[_T]):  # noqa: UP046
       and status are those of the one before. It ends when the poller stops,
       and at once if the source has a ``fetch`` that no poller runs. It is
       also an async context manager, which closes it. O(1) for each reading.
+
+    - ``subscribe(callback, *, changed=False)``: call ``callback(reading)`` for
+      the stored reading and then for each that comes, as with ``updates`` but
+      for every one, as it was when it came. The poller calls back on a thread
+      of its own or, for ``async with``, on its event loop. It makes one call
+      at a time, for all its sources, in the order the readings came. So a
+      callback must be quick: one that is 1,000 readings behind loses the
+      oldest. That is logged, and so is what a callback raises. Returns a
+      handle, whose ``close()`` or ``with`` block ends the calls. O(log n) for
+      n readings that wait.
+
+    Callbacks wait for a poller to start, and leaving its block first makes
+    the calls for what has come by then.
 
     Newer never loses to older. A push whose ``at`` is before that of the
     stored reading is ignored, and so is what comes of a fetch that began
@@ -327,8 +353,11 @@ class Source(Generic[_T]):  # noqa: UP046
         self._fetcher: Fetcher | None = None
         # How often a poller has stopped running it.
         self._stops = 0
-        # A dict, for its order.
+        # Dicts, for their order.
         self._ears: dict[Ear, None] = {}
+        self._subscribers: dict[Subscription[_T], None] = {}
+        # What calls them, while a poller runs.
+        self._caller: Caller | None = None
 
     @property
     def name(self) -> str:
@@ -448,9 +477,30 @@ class Source(Generic[_T]):  # noqa: UP046
             self._change(held, Pushed.FRESH if is_fresh else Pushed.STALE)
 
     def updates(self, *, changed: bool = False) -> Updates[_T]:
-        """Return an async iterator over the readings, from the stored one on."""
+        """Return an async iterator over the readings, from the stored one."""
         self._check(self.updates, None, None)
         return Updates(self, changed)
+
+    def subscribe(
+        self, callback: Callable[[Reading[_T]], object], *, changed: bool = False
+    ) -> Subscription[_T]:
+        """Call back with each reading, from the stored one, until closed."""
+        if not callable(callback):
+            raise TypeError(
+                f"callback must be a function of a reading, but was {callback!r}. "
+                "Pass one, as in source.subscribe(lambda reading: print(reading))"
+            )
+        if _is_async(callback):
+            raise TypeError(
+                f"callback is an async function, {callback!r}, and is called with "
+                "nothing to await it. Use `async for reading in source.updates()`"
+            )
+        subscription = Subscription(self, callback, changed)
+        with self._lock:
+            self._subscribers[subscription] = None
+            if self._held.news:
+                self._publish([subscription])
+        return subscription
 
     @contextmanager
     def _watching(
@@ -645,18 +695,60 @@ class Source(Generic[_T]):  # noqa: UP046
         with self._lock:
             self._poller = None
 
+    def _attach(self, caller: Caller) -> None:
+        """Call back from now on, first with the readings that wait for that."""
+        with self._lock:
+            self._caller = caller
+            for subscription in self._subscribers:
+                subscription._post(caller)
+            if self._subscribers and self._held.at is not None:
+                self._expect_stale(caller)
+
+    def _detach(self) -> None:
+        with self._lock:
+            self._caller = None
+
     def _change(self, held: Held, came_of: object) -> None:
         """Store what came of a fetch, or of a push. The caller holds the lock."""
+        is_news = held is not self._held
         self._held = held
         if self._ears:
             self._tell(came_of)
+        if is_news and self._subscribers:
+            self._publish(self._subscribers)
+
+    def _publish(self, subscriptions: Iterable[Subscription[_T]]) -> None:
+        """Give subscriptions what is held. The caller holds the lock."""
+        reading = self.latest()
+        for subscription in subscriptions:
+            subscription._put(reading, self._caller)
+        if reading.status == "fresh" and self._caller is not None:
+            self._expect_stale(self._caller)
+
+    def _expect_stale(self, caller: Caller) -> None:
+        due = self._turns_stale(self._held)
+        if due is not None:
+            caller.expect(self, due)
+
+    def _look_stale(self, caller: Caller) -> None:
+        """Tell the subscriptions if the value has turned stale."""
+        with self._lock:
+            if self._caller is not caller:
+                return
+            fresh = [each for each in self._subscribers if each._status == "fresh"]
+            if fresh and self.latest().status == "fresh":
+                # A newer value has come.
+                self._expect_stale(caller)
+            elif fresh:
+                self._publish(fresh)
 
     def _part(self) -> None:
         """Release every call that waits, because the poller is to stop."""
         with self._lock:
-            self._fetcher = None
-            self._stops += 1
-            self._tell(None)
+            if self._fetcher is not None:
+                self._fetcher = None
+                self._stops += 1
+                self._tell(None)
 
     def _listen(self, ear: Ear) -> None:
         with self._lock:
@@ -708,7 +800,7 @@ def _is_recent(reading: Reading[Any], max_age: float | None) -> bool:
     return reading.status != "empty" and reading.age <= max_age
 
 
-def _name_of(fetch: Callable[[], Any]) -> str:
+def _name_of(fetch: Callable[..., Any]) -> str:
     fetch = _unbound(fetch)
     return getattr(fetch, "__name__", type(fetch).__name__)
 
@@ -719,7 +811,7 @@ def _unbound(fetch: Callable[..., Any]) -> Callable[..., Any]:
     return fetch
 
 
-def _is_async(fetch: Callable[[], Any]) -> bool:
+def _is_async(fetch: Callable[..., Any]) -> bool:
     fetch = _unbound(fetch)
     # An object can be called as an async def too, by its class's method.
     return inspect.iscoroutinefunction(fetch) or inspect.iscoroutinefunction(

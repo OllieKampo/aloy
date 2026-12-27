@@ -47,6 +47,7 @@ class aloy.polling.Source(fetch=None, *, interval=None, timeout=None, fresh_for=
     def push(self, value, *, at=None)
     def refresh(self, *, timeout=None)
     def refresh_async(self, *, timeout=None)
+    def subscribe(self, callback, *, changed=False)
     def updates(self, *, changed=False)
     def wait_for(self, predicate, *, timeout)
     def wait_for_async(self, predicate, *, timeout)

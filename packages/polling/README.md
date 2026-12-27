@@ -3,8 +3,8 @@
 A fresh local copy of remote state, with its age and status.
 
 > **Status: in development.** `Source`, `Reading`, `Poller` and
-> `ManualClock` work, but for `subscribe` and the idle timeout. `derive`,
-> `snapshot`, `SourceGroup` and `Collector` are planned for 0.1 too.
+> `ManualClock` work, but for the idle timeout. That, `derive`, `snapshot`,
+> `SourceGroup` and `Collector` are planned for 0.1.
 
 ## Use it when
 
@@ -16,10 +16,10 @@ A fresh local copy of remote state, with its age and status.
 - Some callers cannot use an old value: `get(max_age=...)` and `refresh()`
   fetch now, once for all who ask, and `wait_for(...)` waits for a value.
 - Values also arrive unasked, over MQTT or a stream: `push` stores each.
-- Something must follow each change: iterate over `updates()`.
+- Code must act on each change: `subscribe` a callback, or iterate `updates()`.
 - You want to test such code without waiting: move a `ManualClock` by hand.
-- A service has to answer its clients quickly from data it polls elsewhere.
-- You need this from threads, from asyncio, or from both at once.
+- A service has to answer its clients quickly from data it polls elsewhere,
+  on threads, on asyncio, or on both at once.
 
 ## Not when
 

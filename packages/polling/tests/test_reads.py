@@ -193,8 +193,8 @@ async def test_a_fetch_on_demand_cannot_advance_its_clock(world: World) -> None:
     async with world.polling(source := Source(fetch, interval=10.0)):
         reading = await world.call(source, "get")
     assert str(reading.error) == (
-        "time stands still while a fetch or a predicate runs, so neither can advance "
-        "its clock. A fetch that takes time calls clock.sleep"
+        "time stands still while a fetch, a predicate or a callback runs, so none "
+        "can advance its clock. A fetch that takes time calls clock.sleep"
     )
 
 
@@ -644,7 +644,7 @@ async def test_a_predicate_that_is_wrong_says_why(world: World) -> None:
     async with world.polling(source):
         await world.advance(0)
         if not world.on_loop:
-            with pytest.raises(RuntimeError, match="neither can advance its clock"):
+            with pytest.raises(RuntimeError, match="none can advance its clock"):
                 source.wait_for(lambda _: world.clock.advance(1.0), timeout=1.0)
         with pytest.raises(ZeroDivisionError):
             await world.call(source, "wait_for", broken, timeout=1.0)

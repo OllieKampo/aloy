@@ -293,8 +293,9 @@ class HandClock:
         with self._changed:
             if in_fetch:
                 raise RuntimeError(
-                    "time stands still while a fetch or a predicate runs, so neither "
-                    "can advance its clock. A fetch that takes time calls clock.sleep"
+                    "time stands still while a fetch, a predicate or a callback "
+                    "runs, so none can advance its clock. A fetch that takes time "
+                    "calls clock.sleep"
                 )
             if self._advancing:
                 raise RuntimeError(

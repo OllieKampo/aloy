@@ -54,6 +54,10 @@ def uses() -> None:
     pushed: Source[float] = Source(name="temperature", fresh_for=5.0)
     pushed.push(21.5, at=datetime.now(UTC))
     pushed.push("21.5")  # type: ignore[arg-type]
+    history: list[Reading[float]] = []
+    with pushed.subscribe(history.append, changed=True) as subscription:
+        subscription.close()
+    pushed.subscribe(read_joint)  # type: ignore[arg-type]
     assert_type(Source[int](), Source[int])
     Source(interval=1.0)  # type: ignore[call-overload]
     Source(read_level)  # type: ignore[call-overload]

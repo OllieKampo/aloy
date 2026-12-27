@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import threading
 from asyncio import _get_running_loop
@@ -11,6 +12,7 @@ from functools import partial
 from types import TracebackType
 from typing import Any, Self, final
 
+from aloy.polling._callbacks import LoopCaller, ThreadCaller
 from aloy.polling._clock import REAL_CLOCK, Clock, fetch_here
 from aloy.polling._lanes import LoopLane, ThreadLane
 from aloy.polling._manual_clock import ManualClock
@@ -80,6 +82,10 @@ class Poller:
       running event loop, where the other raises ``RuntimeError``.
     - Starting costs O(n) for n sources, and each poll O(log n).
 
+    What code asked for with ``source.subscribe`` is called back on one more
+    thread, or on the loop of ``async with``. Leaving the block waits for the
+    calls that are left, so a callback that hangs holds it up.
+
     One poller at a time runs a source: a second raises ``RuntimeError``.
     Share the sources between threads, and enter and leave the poller in one.
     It owns threads and tasks, so it does not pickle or copy.
@@ -104,11 +110,12 @@ class Poller:
         self._running = False
         self._threads: ThreadLane | None = None
         self._loop: LoopLane | None = None
+        self._caller: ThreadCaller | LoopCaller | None = None
         # The loop lane's stay on the loop of an `async with` block.
         self._stay: AbstractAsyncContextManager[None] | None = None
 
     def __enter__(self) -> Self:
-        self._start()
+        self._start(ThreadCaller(self._clock))
         try:
             if self._loop is not None:
                 self._loop.open()
@@ -126,7 +133,7 @@ class Poller:
         self._stop()
 
     async def __aenter__(self) -> Self:
-        self._start()
+        self._start(LoopCaller(self._clock, asyncio.get_running_loop()))
         try:
             if self._loop is not None:
                 self._stay = self._loop.running()
@@ -144,8 +151,13 @@ class Poller:
     ) -> None:
         stay, self._stay = self._stay, None
         try:
-            if stay is not None:
-                await stay.__aexit__(None, None, None)
+            try:
+                if stay is not None:
+                    await stay.__aexit__(None, None, None)
+            finally:
+                self._stop_fetching()
+            if isinstance(self._caller, LoopCaller):
+                await self._caller.close()
         finally:
             self._stop()
 
@@ -207,10 +219,14 @@ class Poller:
                 for source, ear in ears.items():
                     source._ignore(ear)
 
-    def _start(self) -> None:
+    def _start(self, caller: ThreadCaller | LoopCaller) -> None:
         """Take the sources, and start the threads for the blocking ones."""
         self._claim()
+        self._caller = caller
         try:
+            caller.open()
+            for source in self._sources:
+                source._attach(caller)
             ranked = list(enumerate(self._sources))
             awaited = [each for each in ranked if each[1]._is_async]
             blocking = [
@@ -241,12 +257,28 @@ class Poller:
             if not self._running:
                 return
         atexit.unregister(self._stop)
+        # Ctrl-C can cut short the wait for an async fetch to be cancelled, or
+        # for a callback. The sources are free all the same.
+        try:
+            self._stop_fetching()
+        finally:
+            caller, self._caller = self._caller, None
+            try:
+                if isinstance(caller, ThreadCaller):
+                    caller.close()
+                elif caller is not None:
+                    caller.abandon()
+            finally:
+                for source in self._sources:
+                    source._release()
+                self._running = False
+
+    def _stop_fetching(self) -> None:
+        """Bring no more readings, and release every call that waits for one."""
         threads, self._threads = self._threads, None
         loop, self._loop = self._loop, None
         for source in self._unfetched:
             source._part()
-        # Ctrl-C can cut short the wait for an async fetch to be cancelled. The
-        # sources are free all the same.
         try:
             if threads is not None:
                 threads.close()
@@ -256,8 +288,7 @@ class Poller:
                     loop.close()
             finally:
                 for source in self._sources:
-                    source._release()
-                self._running = False
+                    source._detach()
 
     def __repr__(self) -> str:
         count = len(self._sources)

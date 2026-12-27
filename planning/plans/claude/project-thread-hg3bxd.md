@@ -41,8 +41,8 @@ Agreed, where the design was silent:
 
 - [x] `feat(polling): push values into a source`
 - [x] `feat(polling): stream a source's readings with updates`
-- [ ] `feat(polling): call back with each reading`
+- [x] `feat(polling): call back with each reading`
 
 ## Next step
 
-Write `subscribe` with its tests.
+Finish the branch.

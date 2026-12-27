@@ -11,7 +11,7 @@ import pytest
 
 from aloy.polling import ManualClock, Poller, Reading, Source
 
-from .worlds import LIMIT, World, four_ways
+from .worlds import HOUR, LIMIT, World, four_ways
 
 
 @pytest.fixture
@@ -231,7 +231,8 @@ def test_a_stream_of_pushed_values_needs_no_poller() -> None:
         source.push(2)
         assert (await anext(stream)).value == 2
         waits = asyncio.ensure_future(anext(stream))
-        await asyncio.sleep(0)
+        while not source._ears:
+            await asyncio.sleep(0)
         clock, seen = ManualClock(), []
         async with Poller(source, clock=clock):
             source.push(3)
@@ -243,6 +244,24 @@ def test_a_stream_of_pushed_values_needs_no_poller() -> None:
         return seen
 
     assert asyncio.run(main()) == [(3, 0.0, "fresh"), (3, 0.05, "stale")]
+
+
+def test_a_stream_goes_by_the_clock_of_the_poller_that_starts() -> None:
+    source: Source[int] = Source(fresh_for=HOUR)
+    clock = ManualClock()
+
+    async def main() -> None:
+        stream = source.updates()
+        source.push(1)
+        assert (await anext(stream)).value == 1
+        waits = asyncio.ensure_future(anext(stream))
+        while not source._ears:
+            await asyncio.sleep(0)
+        async with Poller(source, clock=clock):
+            await clock.advance_async(HOUR)
+            assert (await waits).status == "stale"
+
+    asyncio.run(asyncio.wait_for(main(), LIMIT))
 
 
 def test_closing_a_stream_ends_it_for_who_waits(clock: ManualClock) -> None:

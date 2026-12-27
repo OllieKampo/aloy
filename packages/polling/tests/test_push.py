@@ -256,8 +256,8 @@ def test_a_clock_that_is_set_back_hides_no_value(
         clock.advance(1.0)
         back = wall(clock) - timedelta(hours=1)
         monkeypatch.setattr(clock._hand, "wall", lambda: back)
-        source.push(2, at=back)
-        assert (source.latest().value, source.latest().age) == (2, 0.0)
+        source.push(2, at=back - timedelta(seconds=0.5))
+        assert (source.latest().value, source.latest().age) == (2, 0.5)
 
 
 def test_an_error_stands_until_a_newer_value(clock: ManualClock) -> None:

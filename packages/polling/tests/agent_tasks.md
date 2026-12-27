@@ -170,3 +170,128 @@ with Gripper(robot.ask, robot.send) as gripper:
         raise AssertionError(f"nothing has told it that the width is {width}")
 print("pass")
 ```
+
+## 3. A weather station that calls in
+
+A weather station sends its temperature whenever it likes, and a client
+library calls your function with each value, on threads of its own. Write
+`Station(quiet_after, saved=None)`, a context manager, with:
+
+- `station.receive(value)`: what the library calls. It returns at once.
+- `station.log`: a list of `(value, at)`, one for each value received, in
+  order, where `at` is when it was received, as a `datetime` in UTC. None is
+  missing once the block has ended.
+- `station.events`: a list of strings. `"quiet"` is added when nothing has
+  been received for `quiet_after` seconds, once, and `"back"` when a value
+  comes after that.
+- `station.now()`: the latest value and its age in seconds.
+
+`saved` is a `(value, at)` pair from the log of the last run. It is what
+`now()` gives, with its true age, until a value is received. It is not
+logged again.
+
+```python
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from solution import Station
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+hour = timedelta(hours=1)
+with Station(0.2, saved=(18.5, datetime.now(UTC) - hour)) as station:
+    value, age = station.now()
+    assert value == 18.5 and 3600 <= age < 3610
+    station.receive(20.0)
+    time.sleep(0.6)
+    assert station.events in (["quiet"], ["back", "quiet"], ["quiet", "back", "quiet"])
+    station.events.clear()
+    value, age = station.now()
+    assert value == 20.0 and 0.5 < age < 5
+    station.receive(20.0)
+    time.sleep(0.1)
+    assert station.events == ["back"]
+    began = time.perf_counter()
+    with ThreadPoolExecutor(4) as pool:
+        for number in range(400):
+            pool.submit(station.receive, float(number))
+    assert time.perf_counter() - began < 1
+values = [value for value, _ in station.log]
+assert values[:2] == [20.0, 20.0] and sorted(values[2:]) == list(range(400))
+times = [at for _, at in station.log]
+assert times == sorted(times) and all(at.utcoffset() == timedelta(0) for at in times)
+assert datetime.now(UTC) - times[0] < timedelta(seconds=30)
+print("pass")
+```
+
+## 4. A live page of a queue
+
+Write `Feed(read, every)`, an async context manager. `read` is an async
+function that asks a server how long its queue is. It can be slow, or raise.
+While the block runs, it is called every `every` seconds.
+
+`feed.watch()` is an async iterator, one for each client that has the page
+open. It gives a `(length, up)` tuple as soon as there is one, and then
+another each time that one of the two is different. `length` is the last that
+is known, or `None`. `up` is whether the latest call worked. A client that is
+slow to come back for the next gets the one that is true by then, and not
+those that it missed. The iterator ends when the block does.
+
+```python
+import asyncio
+from pathlib import Path
+
+from solution import Feed
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+
+async def main():
+    server = {"length": 3, "up": True, "asked": 0}
+
+    async def read():
+        server["asked"] += 1
+        if not server["up"]:
+            raise ConnectionError("no route")
+        return server["length"]
+
+    seen, slow = [], []
+
+    async def watch(into, pause):
+        async for state in feed.watch():
+            into.append(state)
+            await asyncio.sleep(pause)
+
+    async with Feed(read, every=0.02) as feed:
+        clients = [
+            asyncio.create_task(watch(seen, 0)),
+            asyncio.create_task(watch(slow, 0.45)),
+        ]
+        await asyncio.sleep(0.2)
+        assert seen == [(3, True)]
+        for length in range(4, 9):
+            server["length"] = length
+            await asyncio.sleep(0.1)
+        server["up"] = False
+        await asyncio.sleep(0.2)
+    await asyncio.wait_for(asyncio.gather(*clients), 2)
+    assert seen == [(length, True) for length in range(3, 9)] + [(8, False)]
+    assert slow[0] == (3, True) and slow[-1] == (8, False) and len(slow) <= 4
+    asked = server["asked"]
+    await asyncio.sleep(0.1)
+    assert asked == server["asked"], "it stops with the block"
+
+    server["up"] = False
+    async with Feed(read, every=0.02) as feed:
+        async for state in feed.watch():
+            assert state == (None, False)
+            break
+
+
+asyncio.run(asyncio.wait_for(main(), 20))
+print("pass")
+```
