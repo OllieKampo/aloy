@@ -25,7 +25,14 @@ from typing import (
 )
 
 from aloy.polling._callbacks import Caller, Subscription
-from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds, fetch_here
+from aloy.polling._clock import (
+    REAL_CLOCK,
+    SECOND,
+    Clock,
+    ahead,
+    check_seconds,
+    fetch_here,
+)
 from aloy.polling._reading import Reading, empty_reading, in_utc
 from aloy.polling._updates import Updates
 from aloy.polling._waits import Wait, check_max_age, check_timeout, refuse_to_block
@@ -699,7 +706,7 @@ class Source(Generic[_T]):  # noqa: UP046
             self._poller = poller
             # A value keeps its age when the source moves to another clock.
             held = self._held
-            later = clock.now() - held.clock.now()
+            later = ahead(clock, of=held.clock)
             self._held = held._replace(
                 clock=clock,
                 arrived=held.arrived + later,

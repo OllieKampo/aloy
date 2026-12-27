@@ -69,6 +69,11 @@ class RealClock:
 REAL_CLOCK = RealClock()
 
 
+def ahead(clock: Clock, of: Clock) -> int:
+    """Return by how many nanoseconds a clock is ahead of another."""
+    return 0 if clock is of else clock.now() - of.now()
+
+
 class Stepped(Protocol):
     """What a manual clock drives: some of a poller's sources."""
 
@@ -136,6 +141,21 @@ class Running(Protocol):
 
 # The fetch that runs here, if a poller started it.
 fetch_here: ContextVar[Running | None] = ContextVar("fetch_here", default=None)
+
+
+def start_thread(run: Callable[[], object], name: str) -> threading.Thread:
+    """Start a thread of a poller's, which runs in no fetch.
+
+    On some builds of Python a thread takes on the context of the code that
+    starts it, which can be a fetch, and would hold that for good.
+    """
+    thread = threading.Thread(target=run, name=name, daemon=True)
+    here = fetch_here.set(None)
+    try:
+        thread.start()
+    finally:
+        fetch_here.reset(here)
+    return thread
 
 
 class HandClock:

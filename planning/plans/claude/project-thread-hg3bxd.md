@@ -41,9 +41,9 @@ Proposed, where the design is silent:
 ## Commit points
 
 - [x] `fix(polling): keep one fetch in flight across restarts`
-- [ ] `feat(polling): add and remove a running poller's sources`
+- [x] `feat(polling): add and remove a running poller's sources`
 - [ ] `feat(polling): stop polling what nobody reads`
 
 ## Next step
 
-Write `poller.add`, for a poller that runs, with its test.
+Write `idle_timeout`, from its test on a manual clock.

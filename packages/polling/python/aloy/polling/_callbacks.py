@@ -17,7 +17,14 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, final
 
-from aloy.polling._clock import SECOND, Clock, HandClock, Sleeper, fetch_here
+from aloy.polling._clock import (
+    SECOND,
+    Clock,
+    HandClock,
+    Sleeper,
+    fetch_here,
+    start_thread,
+)
 from aloy.polling._reading import Reading, is_change
 
 if TYPE_CHECKING:
@@ -77,6 +84,9 @@ class Subscription(Generic[_T]):  # noqa: UP046
         self._waiting: deque[tuple[int, Reading[_T]]] = deque()
         # That of the reading that came last.
         self._status = "empty"
+        # What is calling back now. Once the source has moved to another poller
+        # there can be a second, which waits for this.
+        self._calling: Caller | None = None
         # It has lost a reading, and that is logged, since none last waited.
         self._behind = self._warned = False
 
@@ -116,32 +126,46 @@ class Subscription(Generic[_T]):  # noqa: UP046
             # The caller has been told of one reading fewer than have come.
             self._waiting.popleft()
             self._behind = True
-        elif caller is not None:
+        elif caller is not None and self._calling in (None, caller):
             caller.post(number, self)
 
     def _post(self, caller: Caller) -> None:
         """Have it called with what waits. The source's lock is held."""
-        for number, _ in self._waiting:
-            caller.post(number, self)
+        if self._calling in (None, caller):
+            for number, _ in self._waiting:
+                caller.post(number, self)
 
-    def _call(self) -> None:
+    def _call(self, caller: Caller) -> None:
         """Call back with the oldest reading that waits, if there is one."""
-        with self._source._lock:
-            if not self._waiting:
+        source = self._source
+        with source._lock:
+            # The last poller of a source still calls back for what had come,
+            # until the next does.
+            if not self._waiting or source._caller not in (None, caller):
                 return
+            self._calling = caller
             _, reading = self._waiting.popleft()
             warn = self._behind and not self._warned
             self._warned = self._behind
             if not self._waiting:
                 self._behind = self._warned = False
-        name = self._source.name
-        if warn:
-            log.warning(
-                "a callback of source %r is %d readings behind, so it loses the "
-                "oldest. Let it hand each reading on, as to a queue, and return",
-                name,
-                BACKLOG,
-            )
+        try:
+            if warn:
+                log.warning(
+                    "a callback of source %r is %d readings behind, so it loses the "
+                    "oldest. Let it hand each reading on, as to a queue, and return",
+                    source.name,
+                    BACKLOG,
+                )
+            self._run(reading)
+        finally:
+            with source._lock:
+                self._calling = None
+                if source._caller not in (None, caller):
+                    self._post(source._caller)
+
+    def _run(self, reading: Reading[_T]) -> None:
+        """Call back with a reading, if it is not to be left out."""
         last = self._last
         if self._changed and last is not None and not is_change(last, reading):
             return
@@ -156,7 +180,7 @@ class Subscription(Generic[_T]):  # noqa: UP046
                     "awaits. Iterate over source.updates() instead"
                 )
         except BaseException as error:
-            log.exception("a callback of source %r raised", name)
+            log.exception("a callback of source %r raised", self._source.name)
             # Ctrl-C and sys.exit() are meant for the program.
             on_main = threading.current_thread() is threading.main_thread()
             if on_main and isinstance(error, KeyboardInterrupt | SystemExit):
@@ -215,6 +239,14 @@ class Caller:
                 heapq.heappush(self.dues, (due, next(_arrivals), source))
                 self._begin_watch()
 
+    def forget(self, source: Source[Any]) -> None:
+        """Look at a source no longer. O(n) for n sources."""
+        with self.changed:
+            if source in self.expected:
+                self.expected.remove(source)
+                self.dues = [due for due in self.dues if due[2] is not source]
+                heapq.heapify(self.dues)
+
     def _begin_call(self) -> None:
         """See to it that ``call_next`` is called once more."""
         raise NotImplementedError
@@ -237,7 +269,7 @@ class Caller:
     def _call(self, call: Call, subscription: Subscription[Any]) -> None:
         fetch_here.set(call)
         try:
-            subscription._call()
+            subscription._call(self)
         finally:
             call.running = False
             self._end_call(call)
@@ -317,16 +349,11 @@ class ThreadCaller(Caller):
         if self.thread is not None:
             self.changed.notify()
         elif self.by_hand is None or self.waiting:
-            thread = threading.Thread(
-                target=self._work, name="aloy-polling-callbacks", daemon=True
-            )
             try:
-                thread.start()
+                self.thread = start_thread(self._work, "aloy-polling-callbacks")
             except RuntimeError:
                 # It is tried again for the next reading.
                 log.exception("could not start a thread, so callbacks may be late")
-            else:
-                self.thread = thread
 
     def _work(self) -> None:
         while self._wait():
