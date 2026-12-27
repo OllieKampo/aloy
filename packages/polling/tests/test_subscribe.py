@@ -128,6 +128,7 @@ async def test_a_callback_does_not_hear_of_a_fetch_that_is_dropped(
     source.subscribe(heard)
     async with world.polling(source):
         listener = Listener(world, source)
+        await world.heard(source, 1)
         await world.advance(1.0)
         source.push(-1)
         await world.advance(5.0)
@@ -206,11 +207,6 @@ async def test_a_subscription_that_is_closed_hears_no_more(world: World) -> None
             await world.advance(0)
         source.push(2)
         await world.advance(0)
-        # One that is closed before its turn is not called for what came.
-        late = source.subscribe(heard)
-        late.close()
-        late.close()
-        await world.advance(0)
         assert heard == [(1, 0.0, "fresh")]
         assert other == [(1, 0.0, "fresh"), (2, 0.0, "fresh")]
         subscription.close()
@@ -225,6 +221,20 @@ async def test_a_subscription_that_is_closed_hears_no_more(world: World) -> None
         await world.advance(0)
         assert len(heard) == 1
     assert len(source._subscribers) == 1
+
+
+@four_ways
+async def test_one_that_is_closed_before_its_turn_is_not_called(world: World) -> None:
+    source: Source[int] = Source()
+    heard = Heard()
+    first = source.subscribe(lambda _: (first.close(), second.close()))
+    second = source.subscribe(heard)
+    async with world.polling(source):
+        source.push(1)
+        source.push(2)
+        await world.advance(0)
+    assert heard == []
+    assert not source._subscribers
 
 
 @four_ways
@@ -364,11 +374,13 @@ def test_a_value_turns_stale_in_real_time(program: str) -> None:
     quiet: Source[int] = Source(fresh_for=0.05)
     busy: Source[int] = Source(fresh_for=0.05)
     told: list[tuple[str, float]] = []
+    began: list[float] = []
     quiet.subscribe(lambda reading: told.append((reading.status, time.monotonic())))
     busy.subscribe(lambda reading: told.append((f"busy {reading.status}", 0.0)))
 
     async def main() -> None:
         async with Poller(quiet, busy):
+            began.append(time.monotonic())
             quiet.push(1)
             while len([status for status, _ in told if "busy" not in status]) < 2:
                 busy.push(1)
@@ -376,6 +388,7 @@ def test_a_value_turns_stale_in_real_time(program: str) -> None:
 
     def run() -> None:
         with Poller(quiet, busy):
+            began.append(time.monotonic())
             quiet.push(1)
             while len([status for status, _ in told if "busy" not in status]) < 2:
                 busy.push(1)
@@ -385,9 +398,9 @@ def test_a_value_turns_stale_in_real_time(program: str) -> None:
         asyncio.run(asyncio.wait_for(main(), LIMIT))
     else:
         run()
-    (first, began), (second, ended) = [each for each in told if "busy" not in each[0]]
+    (first, _), (second, ended) = [each for each in told if "busy" not in each[0]]
     assert (first, second) == ("fresh", "stale")
-    assert 0.045 < ended - began < LIMIT
+    assert 0.05 <= ended - began[0] < LIMIT
 
 
 @four_ways
