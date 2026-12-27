@@ -377,12 +377,12 @@ def test_a_value_turns_stale_in_real_time(program: str) -> None:
     busy: Source[int] = Source(fresh_for=0.05)
     told: list[tuple[str, float]] = []
     began: list[float] = []
-    quiet.subscribe(lambda reading: told.append((reading.status, time.monotonic())))
+    quiet.subscribe(lambda reading: told.append((reading.status, time.perf_counter())))
     busy.subscribe(lambda reading: told.append((f"busy {reading.status}", 0.0)))
 
     async def main() -> None:
         async with Poller(quiet, busy):
-            began.append(time.monotonic())
+            began.append(time.perf_counter())
             quiet.push(1)
             while len([status for status, _ in told if "busy" not in status]) < 2:
                 busy.push(1)
@@ -390,7 +390,7 @@ def test_a_value_turns_stale_in_real_time(program: str) -> None:
 
     def run() -> None:
         with Poller(quiet, busy):
-            began.append(time.monotonic())
+            began.append(time.perf_counter())
             quiet.push(1)
             while len([status for status, _ in told if "busy" not in status]) < 2:
                 busy.push(1)

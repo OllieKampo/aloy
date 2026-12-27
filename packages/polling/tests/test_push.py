@@ -247,6 +247,20 @@ def test_values_with_one_time_are_all_stored() -> None:
         assert source.latest().value == value
 
 
+def test_an_older_value_is_dropped_though_the_date_is_coarse(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On Windows it can stand still for 16 ms, before Python 3.13.
+    source: Source[int] = Source()
+    with Poller(source, clock=clock):
+        date = wall(clock)
+        monkeypatch.setattr(clock._hand, "wall", lambda: date)
+        source.push(1)
+        clock.advance(0.01)
+        source.push(2, at=date - timedelta(milliseconds=1))
+        assert source.latest().value == 1
+
+
 def test_a_clock_that_is_set_back_hides_no_value(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
