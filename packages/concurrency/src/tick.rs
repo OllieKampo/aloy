@@ -38,6 +38,30 @@ fn monotonic(py: Python<'_>) -> PyResult<f64> {
         .extract()
 }
 
+/// Reads Python's clock and then ours, with nearly no time in between. Returns
+/// how long that was too, in seconds.
+///
+/// A thread that is paused in between would take the pause for a difference
+/// between the clocks, so it reads them again.
+fn both_clocks(py: Python<'_>) -> PyResult<(f64, Instant, f64)> {
+    const CLOSE: f64 = 2e-5;
+    const TRIES: usize = 5;
+    let mut best: Option<(f64, Instant, f64)> = None;
+    for _ in 0..TRIES {
+        let before = Instant::now();
+        let shown = monotonic(py)?;
+        let ours = Instant::now();
+        let between = (ours - before).as_secs_f64();
+        if between < CLOSE {
+            return Ok((shown, ours, between));
+        }
+        if best.is_none_or(|(_, _, shortest)| between < shortest) {
+            best = Some((shown, ours, between));
+        }
+    }
+    Ok(best.expect("it has tried at least once"))
+}
+
 /// A channel that receives on a timer. The private compiled class behind
 /// `aloy.concurrency.tick`.
 ///
@@ -54,11 +78,12 @@ pub struct Ticks {
 impl Ticks {
     /// When a tick was due, by Python's clock.
     pub(crate) fn time(&self, py: Python<'_>, tick: u64) -> PyResult<f64> {
-        let began = monotonic(py)? - self.start.elapsed().as_secs_f64();
+        let (shown, ours, between) = both_clocks(py)?;
+        let began = shown - (ours - self.start).as_secs_f64();
         let mut known = f64::from_bits(self.began.load(Ordering::Relaxed));
         // On Windows, the clock of Python 3.12 is not the one that the ticks
         // go by. The two part by a second a day.
-        if (began - known).abs() > APART {
+        if (began - known).abs() > APART + between {
             self.began.store(began.to_bits(), Ordering::Relaxed);
             known = began;
         }
@@ -88,12 +113,11 @@ impl Ticks {
     #[new]
     fn new(py: Python<'_>, interval: &Bound<'_, PyAny>) -> PyResult<PyClassInitializer<Self>> {
         let interval = interval_from(interval)?;
-        let began = AtomicU64::new(monotonic(py)?.to_bits());
-        let start = Instant::now();
+        let (began, start, _) = both_clocks(py)?;
         let ticks = Self {
             core: core::Ticks::new(start, interval),
             start,
-            began,
+            began: AtomicU64::new(began.to_bits()),
         };
         let empty = Channel::with(None, Overflow::Wait);
         Ok(PyClassInitializer::from(empty).add_subclass(ticks))

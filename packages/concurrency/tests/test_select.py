@@ -148,10 +148,11 @@ def test_a_deadline_and_a_tick_end_a_wait() -> None:
     limit = CancelToken(timeout=0.02)
     assert select(quiet, limit) == (limit, None)
     assert time.perf_counter() - began >= 0.0199
+    before = time.monotonic()  # another clock than the one above, on Windows
     heartbeat = tick(0.01)
     source, due = select(quiet, heartbeat)
     assert source is heartbeat
-    assert due > began
+    assert due > before
 
 
 @pytest.mark.parametrize("timeout", [0, 0.0, 0.005])

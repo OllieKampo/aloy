@@ -8,8 +8,9 @@ import sys
 import time
 import weakref
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import timedelta
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -65,6 +66,45 @@ def test_the_times_follow_pythons_clock(monkeypatch: pytest.MonkeyPatch) -> None
     assert intervals_between(first, second, 0.001) >= 1
     ahead = 1000.0
     assert heartbeat.receive() - second == pytest.approx(1000, abs=LONG)
+
+
+def pausing_clock(pauses: Iterable[tuple[float, float]]) -> Callable[[], float]:
+    """Make a clock that stops its thread before and after it is read.
+
+    The system can do that to any thread at any time.
+    """
+    clock, left = time.monotonic, iter(pauses)
+
+    def read() -> float:
+        before, after = next(left, (0, 0))
+        time.sleep(before)
+        now = clock()
+        time.sleep(after)
+        return now
+
+    return read
+
+
+def test_a_pause_in_the_call_does_not_make_the_times_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = time.monotonic
+    monkeypatch.setattr(time, "monotonic", pausing_clock([(0, 0.04), (0.04, 0)]))
+    heartbeat = tick(0.003)
+    # Each is a little late to arrive, but not all of them by a whole pause.
+    assert min(-(heartbeat.receive() - clock()) for _ in range(10)) < 0.03
+
+
+def test_a_pause_in_a_receive_does_not_change_the_times(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    heartbeat = tick(0.003)
+    first = heartbeat.receive()
+    pauses = [(0, 0.07), (0.07, 0), (0, 0)] * 4
+    monkeypatch.setattr(time, "monotonic", pausing_clock(pauses))
+    times = [first, *[heartbeat.receive() for _ in range(5)]]
+    for earlier, later in pairwise(times):
+        assert intervals_between(earlier, later, 0.003) >= 1
 
 
 def test_a_wait_ends_with_an_error_if_no_tick_is_due() -> None:
