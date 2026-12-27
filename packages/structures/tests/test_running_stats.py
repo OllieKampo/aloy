@@ -1228,7 +1228,8 @@ def test_the_first_push_decides_how_a_time_window_is_timed(clock: Clock) -> None
             ValueError,
             match=f"^{call} needs a time for each value here, because the clock does "
             r"not time this summary: its values were pushed with times of their own, "
-            r"or it is a snapshot\(\); give every push a time" + again,
+            r"or it is a snapshot\(\), whose times are readings of time\.monotonic\(\)"
+            r"; give every push a time on the same scale" + again,
         ):
             push()
     assert by_caller.values() == array.array("d", [1.0])
@@ -2406,7 +2407,8 @@ def test_a_snapshot_of_a_clock_window_takes_pushes_with_times(clock: Clock) -> N
     with pytest.raises(
         ValueError,
         match=r"^push needs a time for each value here, because .* it is a "
-        r"snapshot\(\); give every push a time, or clear\(\) the summary",
+        r"snapshot\(\), whose times are readings of time\.monotonic\(\); give every "
+        r"push a time on the same scale, or clear\(\) the summary",
     ):
         taken.push(2.0)
     taken.push(2.0, time=1_004.0)

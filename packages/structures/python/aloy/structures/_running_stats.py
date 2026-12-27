@@ -168,8 +168,8 @@ class RunningStats(_core.RunningStats):
     again. A ``time`` that is a date or a timedelta, NumPy's included, raises
     ``TypeError``. The clock is looked up as ``time.monotonic`` at each call, so a
     test can put its own in its place. The snapshot of a window timed by the
-    clock is timed by the caller, so it takes a push only with a ``time``
-    and is not equal to the original.
+    clock is timed by the caller, so it takes a push only with a ``time``, on
+    the scale of ``time.monotonic()``, and is not equal to the original.
 
     A summary can be shared between threads, on free-threaded builds too:
     every call is atomic, reads included.

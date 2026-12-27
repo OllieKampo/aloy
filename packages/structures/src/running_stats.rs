@@ -135,7 +135,8 @@ fn mixed(call: &str, given: Option<&str>) -> PyErr {
         None => format!(
             "{call} needs a time for each value here, because the clock does not time this \
              summary: its values were pushed with times of their own, or it is a \
-             snapshot(); give every push a time"
+             snapshot(), whose times are readings of time.monotonic(); give every push a \
+             time on the same scale"
         ),
     };
     PyValueError::new_err(format!("{why}, or clear() the summary to start again"))
@@ -1547,8 +1548,8 @@ impl RunningStats {
     /// whatever the clock or another thread does meanwhile.
     ///
     /// The snapshot of a time window timed by the clock is timed by its
-    /// caller instead: it takes a push only with a time, and is not equal
-    /// to the original.
+    /// caller instead: it takes a push only with a time, on the scale of
+    /// time.monotonic(), and is not equal to the original.
     ///
     /// Cost: O(1), or O(n) for a window of n values.
     fn snapshot<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
