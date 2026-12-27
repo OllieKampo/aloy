@@ -29,10 +29,11 @@ varying between runs. A third of aloy's time in it goes on the caller's
 own dict, which costs both the same, and aloy's own calls in it are 1.9x
 to 2.0x faster. Every other workload clears 2x against both rivals.
 
-G5 is met for three modes, and 0.1.0 ships without the time window, as
+0.1.0 shipped with G5 met for three modes and without the time window, as
 agreed on 2026-12-22. The first-use tester passed every task without it, and
-adding it later breaks no caller, so it follows in a later 0.1 release. The
-[RunningStats roadmap](../roadmaps/running-stats.md) tracks it.
+adding it later breaks no Python caller. 0.1.2 brings the time window, which
+meets G5 too. The [RunningStats roadmap](../roadmaps/running-stats.md) has
+its phases.
 
 ## Not in this milestone
 
