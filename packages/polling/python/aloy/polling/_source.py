@@ -10,15 +10,22 @@ from asyncio import _get_running_loop
 from collections import deque
 from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
+from enum import Enum
 from typing import Any, Generic, NamedTuple, Protocol, TypeVar, final, overload
 
 from aloy.polling._clock import REAL_CLOCK, SECOND, Clock, check_seconds, fetch_here
-from aloy.polling._reading import Reading, empty_reading
+from aloy.polling._reading import Reading, empty_reading, in_utc
 from aloy.polling._waits import Wait, check_max_age, check_timeout, refuse_to_block
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
 _T = TypeVar("_T")
+_MICROSECOND = timedelta(microseconds=1)
+
+
+# When something was learned: the time on the source's clock, and how many
+# values had come by then, for what happens at one moment of a manual clock.
+Order = tuple[float, int]
 
 
 class Held(NamedTuple):
@@ -29,23 +36,46 @@ class Held(NamedTuple):
     at: datetime | None = None
     arrived: int = 0
     error: BaseException | None = None
+    # A fetch that began before this knows less than what is held.
+    order: Order = (-math.inf, 0)
+    # How many values have come.
+    number: int = 0
 
 
-# Told, by whoever holds the source's lock, of each fetch as it ends, and of
-# None as the poller stops. It returns whether it has heard enough.
+class Pushed(Enum):
+    """A push, and whether its value was stale when it came."""
+
+    FRESH = 1
+    STALE = 2
+
+
+# Told, by whoever holds the source's lock, of each fetch as it ends, of each
+# push, and of None as the poller stops. It returns whether it has heard enough.
 Ear = Callable[[object], bool]
 
 
 class Fetcher(Protocol):
     """What fetches a source while its poller runs."""
 
-    def ask(self, source: Source[Any], wait: Wait, seen: Held | None) -> Ear | None:
+    def ask(
+        self, source: Source[Any], wait: Wait, enough: Callable[[], bool] | None
+    ) -> Ear | None:
         """Fetch the source now, and wake the wait when that has ended.
 
-        A fetch that is running already will do for a caller that has seen
-        what the source held. With no ``seen``, the fetch must start from now.
-        Return what listens for the end, or None if no fetch can come.
+        With ``enough``, a fetch that is running already will do, and so will
+        any value for which it is true. Without, the fetch must start from
+        now. Return what listens for the end, or None if no fetch can come.
         """
+
+
+class NoFetcher:
+    """What a poller gives a source with no fetch function."""
+
+    def ask(
+        self, source: Source[Any], wait: Wait, enough: Callable[[], bool] | None
+    ) -> Ear | None:
+        """Say that no fetch can come."""
+        return None
 
 
 @final
@@ -98,6 +128,17 @@ class Source(Generic[_T]):  # noqa: UP046
     - ``name``: what errors and logs call the source, by default the
       function's name.
 
+    A value that arrives unasked, such as a sensor's message, is pushed in. A
+    source made with no ``fetch`` holds only such values. They stay fresh
+    unless ``fresh_for`` is given, which shows a sensor that has gone quiet:
+
+    >>> temperature: Source[float] = Source(name="temperature", fresh_for=5.0)
+    >>> with Poller(temperature, clock=clock):
+    ...     temperature.push(21.5)  # wherever the message is received
+    ...     clock.advance(6.0)
+    ...     temperature.latest().status
+    'stale'
+
     A caller that cannot use an old value asks for a new one, and waits for
     it. All who wait share one fetch:
 
@@ -122,23 +163,34 @@ class Source(Generic[_T]):  # noqa: UP046
       O(log n).
     - ``wait_for(predicate, *, timeout)``: the first one whose value makes
       ``predicate(value)`` true. It tests the stored value if that is fresh,
-      and then each new one as it comes, and asks for no fetch. O(1) for each.
+      and then each new one as it comes, but for a push that is stale
+      already. It asks for no fetch. O(1) for each.
     - ``get_async``, ``refresh_async`` and ``wait_for_async``: the same,
       awaited. Use them on a running event loop, where the other three raise
       ``RuntimeError``.
+    - ``push(value, *, at=None)``: store a value as the new reading. ``at`` is
+      when it was obtained, a ``datetime`` with a time zone, and by default
+      now. So a value that was saved keeps its age when it is pushed again.
+      O(1), and one more for each call that waits.
+
+    Newer never loses to older. A push whose ``at`` is before that of the
+    stored reading is ignored, and so is what comes of a fetch that began
+    before a push. A push ends no fetch and delays no poll.
 
     ``get`` and ``refresh`` return once the fetch has ended, or ``timeout``
-    seconds after the call, and the fetch then runs on for others. Neither
-    that nor a fetch that fails raises: they return the stored reading as it
-    stands, so check its ``status``, ``age`` and ``error``. They do so at
-    once if no fetch can come: no poller runs the source, or a blocking fetch
-    is stuck beyond its own ``timeout``. With ``timeout=0`` they ask for the
+    seconds after the call, and the fetch then runs on for others. A push
+    that is recent enough ends a ``get`` too. Neither a timeout nor a fetch
+    that fails raises: they return the stored reading as it stands, so check
+    its ``status``, ``age`` and ``error``. They do so at once if no fetch can
+    come: the source has none, no poller runs it, or a blocking fetch is
+    stuck beyond its own ``timeout``. With ``timeout=0`` they ask for the
     fetch and return what was stored. The next poll is due one interval after
     a fetch that a call asked for.
 
     ``wait_for`` promises a value that will do, so it raises ``TimeoutError``
     if none comes in ``timeout`` seconds, or before the poller stops. With
-    ``timeout=None`` it waits for as long as that takes.
+    ``timeout=None`` it waits for as long as that takes. It needs a running
+    poller unless the source has no ``fetch``.
 
     >>> with Poller(battery):  # in real time
     ...     battery.wait_for(lambda level: level > 80.0, timeout=5.0).value
@@ -159,8 +211,9 @@ class Source(Generic[_T]):  # noqa: UP046
     ...     charge()
     81.5
 
-    A source can be read from any thread, and one poller at a time can run
-    it. It belongs to its program, so it does not pickle or copy.
+    A source can be read, and pushed to, from any thread or task, and one
+    poller at a time can run it. It belongs to its program, so it does not
+    pickle or copy.
     """
 
     @overload
@@ -183,35 +236,62 @@ class Source(Generic[_T]):  # noqa: UP046
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None: ...
+    @overload
     def __init__(
         self,
-        fetch: Callable[[], Any],
+        fetch: None = None,
         *,
-        interval: float,
+        interval: None = None,
+        timeout: None = None,
+        fresh_for: float | None = None,
+        name: str | None = None,
+    ) -> None: ...
+    def __init__(
+        self,
+        fetch: Callable[[], Any] | None = None,
+        *,
+        interval: float | None = None,
         timeout: float | None = None,
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None:
-        if not callable(fetch):
+        # None for a source whose values are all pushed.
+        self._fetch: Any = fetch
+        self._interval = self._timeout = math.inf
+        if fetch is None:
+            if interval is not None or timeout is not None:
+                raise TypeError(
+                    "interval and timeout are for a source that fetches, and this "
+                    "one has no fetch function. Pass the function and not its "
+                    "result, as in Source(read_battery, interval=10.0), or leave "
+                    "both out for a source whose values are pushed"
+                )
+        elif not callable(fetch):
             raise TypeError(
                 f"fetch must be a function, but was {fetch!r}. Pass the function "
                 "and not its result, as in Source(read_battery, interval=10.0)"
             )
-        self._fetch = fetch
-        self._interval = _seconds("interval", interval)
-        self._timeout = self._interval
-        if timeout is not None:
-            self._timeout = _seconds("timeout", timeout)
+        elif interval is None:
+            raise TypeError(
+                "a source that fetches needs an interval, the seconds from one poll "
+                "to the next, as in Source(read_battery, interval=10.0)"
+            )
+        else:
+            self._interval = self._timeout = _seconds("interval", interval)
+            if timeout is not None:
+                self._timeout = _seconds("timeout", timeout)
         self._fresh_for = 2 * self._interval
         if fresh_for is not None:
             self._fresh_for = _seconds("fresh_for", fresh_for, limit=math.inf)
-        self._name = _name_of(fetch) if name is None else name
-        self._is_async = _is_async(fetch)
+        if name is None:
+            name = "pushed" if fetch is None else _name_of(fetch)
+        self._name = name
+        self._is_async = fetch is not None and _is_async(fetch)
         self._held = Held(REAL_CLOCK)
         # Held to change what the source holds or who runs it, never to read.
         self._lock = threading.Lock()
         self._poller: object | None = None
-        # What fetches it, from when the poller starts until it is to stop.
+        # What fetches it, from when its poller starts until that is to stop.
         self._fetcher: Fetcher | None = None
         # A dict, for its order.
         self._ears: dict[Ear, None] = {}
@@ -232,10 +312,9 @@ class Source(Generic[_T]):  # noqa: UP046
         if _get_running_loop() is not None:
             refuse_to_block("source.get")
         self._check(self.get, max_age, timeout)
-        seen = self._held
-        reading = self._read(seen)
+        reading = self.latest()
         if not _is_recent(reading, max_age):
-            with self._asking(timeout, seen) as wait:
+            with self._asking(timeout, self._enough(max_age)) as wait:
                 if timeout != 0:
                     wait.block()
                     reading = self.latest()
@@ -246,10 +325,9 @@ class Source(Generic[_T]):  # noqa: UP046
     ) -> Reading[_T]:
         """Do as ``get`` does, without blocking the event loop."""
         self._check(self.get_async, max_age, timeout)
-        seen = self._held
-        reading = self._read(seen)
+        reading = self.latest()
         if not _is_recent(reading, max_age):
-            with self._asking(timeout, seen) as wait:
+            with self._asking(timeout, self._enough(max_age)) as wait:
                 if timeout != 0:
                     await wait.pause()
                     reading = self.latest()
@@ -301,6 +379,40 @@ class Source(Generic[_T]):  # noqa: UP046
                     raise self._too_late(timeout)
             return reading
 
+    def push(self, value: _T, *, at: datetime | None = None) -> None:
+        """Store a value that arrived unasked as the new reading."""
+        if inspect.isawaitable(value):
+            if inspect.iscoroutine(value):
+                value.close()
+            raise TypeError(
+                f"source {self._name!r} was pushed an awaitable, {value!r}, which "
+                "is not a value yet. Push what comes of it, as in "
+                "source.push(await client.read())"
+            )
+        if at is not None:
+            at = in_utc(at)
+        with self._lock:
+            held = self._held
+            clock = held.clock
+            now, wall = clock.now(), clock.wall()
+            number = held.number + 1
+            order: Order = (now, number)
+            arrived = now
+            if at is None or at >= wall:
+                at = wall
+            else:
+                arrived -= (wall - at) // _MICROSECOND * 1000
+                order = (arrived, -1)
+                # By both clocks, since the system's can be set back.
+                if held.at is not None and at < held.at and arrived < held.arrived:
+                    return
+            # The error of a fetch that began since then is still news.
+            error = held.error if order < held.order else None
+            order = max(order, held.order)
+            held = Held(clock, value, at, arrived, error, order, number)
+            is_fresh = (now - arrived) / SECOND < self._fresh_for
+            self._change(held, Pushed.FRESH if is_fresh else Pushed.STALE)
+
     @contextmanager
     def _watching(
         self, predicate: Callable[[_T], object], timeout: float | None
@@ -312,33 +424,39 @@ class Source(Generic[_T]):  # noqa: UP046
                 "Pass one, as in source.wait_for(lambda t: t > 30.0, timeout=60.0)"
             )
         news: deque[Held] = deque()
-        last: datetime | None = None
-        fetched = True
+        count = 0
+        coming = True
 
         def hear(ended: object) -> bool:
-            nonlocal fetched, last
+            nonlocal coming, count
             if ended is None:
-                fetched = False
-            elif self._held.at is last:
-                return False  # The fetch failed.
+                coming = False
+            elif self._held.number == count:
+                return False  # The fetch gave no value.
             else:
-                last = self._held.at
+                count = self._held.number
+                if ended is Pushed.STALE:
+                    return False
                 news.append(self._held)
             wait.wake()
             return ended is None
 
         def first() -> Reading[_T] | None:
             """Return the next reading that came, if it will do."""
-            stopped = not fetched
+            stopped = not coming
             if news:
                 held = news.popleft()
                 if _is_true(wait.run(functools.partial(predicate, held.value))):
                     return self._read(held)
             if stopped and not news:
+                why = (
+                    "before its poller stopped"
+                    if self._fetch is None
+                    else "and none will come, since no poller is running it"
+                )
                 raise TimeoutError(
-                    f"no value of source {self._name!r} satisfied the predicate, and "
-                    "none will come, since no poller is running it. Wait inside the "
-                    "block of `with Poller(source):`"
+                    f"no value of source {self._name!r} satisfied the predicate, "
+                    f"{why}. Wait inside the block of `with Poller(source):`"
                 )
             # Asked between values too, since a predicate can be slower than they
             # come, and a wait would then never begin.
@@ -350,11 +468,11 @@ class Source(Generic[_T]):  # noqa: UP046
 
         with Wait(self._held.clock, timeout) as wait:
             with self._lock:
-                last = self._held.at
-                if self._read(self._held).status == "fresh":
+                count = self._held.number
+                if self.latest().status == "fresh":
                     news.append(self._held)
-                if self._fetcher is None:
-                    fetched = False
+                if self._fetcher is None and self._fetch is not None:
+                    coming = False
                 else:
                     self._ears[hear] = None
             try:
@@ -392,14 +510,27 @@ class Source(Generic[_T]):  # noqa: UP046
                 "with source.latest()"
             )
 
+    def _enough(self, max_age: float | None) -> Callable[[], bool]:
+        """Give what says whether ``get``, called now, can take what is held."""
+        if max_age is None:
+            return lambda: self.latest().status == "fresh"
+        # What comes after the call is new enough, however long the call waits.
+        oldest = self._held.clock.now() - max_age * SECOND
+
+        def enough() -> bool:
+            held = self._held
+            return held.at is not None and held.arrived >= oldest
+
+        return enough
+
     @contextmanager
     def _asking(
-        self, timeout: float | None, seen: Held | None = None
+        self, timeout: float | None, enough: Callable[[], bool] | None = None
     ) -> Iterator[Wait]:
         """Ask for a fetch, and give the wait for its end."""
         fetcher = self._fetcher
         with Wait(self._held.clock, timeout) as wait:
-            ear = None if fetcher is None else fetcher.ask(self, wait, seen)
+            ear = None if fetcher is None else fetcher.ask(self, wait, enough)
             if ear is None:
                 wait.wake()
             try:
@@ -421,6 +552,11 @@ class Source(Generic[_T]):  # noqa: UP046
         )
 
     def _why_empty(self, held: Held) -> str:
+        if self._fetch is None:
+            return (
+                f"nothing has been pushed to source {self._name!r} yet. "
+                "Give it a value with source.push(value)"
+            )
         if self._poller is None:
             return (
                 f"no poller is running source {self._name!r}. "
@@ -431,9 +567,8 @@ class Source(Generic[_T]):  # noqa: UP046
         return f"no fetch of source {self._name!r} has succeeded yet"
 
     def __repr__(self) -> str:
-        return (
-            f"<Source {self._name!r}, every {self._interval} s, {self.latest().status}>"
-        )
+        how = "pushed" if self._fetch is None else f"every {self._interval} s"
+        return f"<Source {self._name!r}, {how}, {self.latest().status}>"
 
     def __reduce__(self) -> str:
         raise TypeError(
@@ -454,17 +589,22 @@ class Source(Generic[_T]):  # noqa: UP046
             self._poller = poller
             # A value keeps its age when the source moves to another clock.
             held = self._held
-            age = held.clock.now() - held.arrived
-            self._held = held._replace(clock=clock, arrived=clock.now() - age)
+            later = clock.now() - held.clock.now()
+            self._held = held._replace(
+                clock=clock,
+                arrived=held.arrived + later,
+                order=(held.order[0] + later, held.order[1]),
+            )
 
     def _release(self) -> None:
         with self._lock:
             self._poller = None
 
-    def _change(self, held: Held, fetch: object) -> None:
-        """Store what came of a fetch. The caller holds the lock."""
+    def _change(self, held: Held, came_of: object) -> None:
+        """Store what came of a fetch, or of a push. The caller holds the lock."""
         self._held = held
-        self._tell(fetch)
+        if self._ears:
+            self._tell(came_of)
 
     def _part(self) -> None:
         """Release every call that waits, because the poller is to stop."""

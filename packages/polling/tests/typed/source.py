@@ -1,5 +1,6 @@
 """What a type checker makes of a source. mypy checks this file; nothing runs it."""
 
+from datetime import UTC, datetime
 from functools import partial
 from typing import assert_type
 
@@ -45,6 +46,13 @@ def uses() -> None:
     assert_type(blocking.wait_for(float.is_integer, timeout=1.0), Reading[float])
     blocking.wait_for(float.is_integer)  # type: ignore[call-arg]
     blocking.wait_for(str.isdigit, timeout=1.0)  # type: ignore[arg-type]
+
+    pushed: Source[float] = Source(name="temperature", fresh_for=5.0)
+    pushed.push(21.5, at=datetime.now(UTC))
+    pushed.push("21.5")  # type: ignore[arg-type]
+    assert_type(Source[int](), Source[int])
+    Source(interval=1.0)  # type: ignore[call-overload]
+    Source(read_level)  # type: ignore[call-overload]
 
     clock = ManualClock()
     with Poller(blocking, awaited, clock=clock) as poller:

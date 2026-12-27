@@ -66,8 +66,9 @@ class Reading(Generic[_T_co]):  # noqa: UP046
 
     Every member costs O(1).
 
-    - ``value``: from the latest fetch that succeeded. Every reader of a
-      source gets the same object, so copy it before changing it.
+    - ``value``: from the latest fetch that succeeded, or the latest push.
+      Every reader of a source gets the same object, so copy it before
+      changing it.
     - ``at``: when that value arrived, as a UTC ``datetime``, to store
       beside it.
     - ``age``: the seconds since then, when the reading was handed out. It is
@@ -137,15 +138,7 @@ class Reading(Generic[_T_co]):  # noqa: UP046
                 "a reading with a value needs at, the time the value was obtained, "
                 "such as at=datetime.now(UTC)"
             )
-        if not isinstance(at, datetime):
-            raise TypeError(
-                f"at must be a datetime, such as datetime.now(UTC), but was {at!r}"
-            )
-        if at.utcoffset() is None:
-            raise ValueError(
-                f"at must have a time zone, but was {at!r}. "
-                "Pass one in UTC, such as datetime.now(UTC)"
-            )
+        at = in_utc(at)
         check_seconds("age", age)
         if not 0.0 <= age < math.inf:
             raise ValueError(f"age must be 0 or more seconds, but was {age!r}")
@@ -153,7 +146,7 @@ class Reading(Generic[_T_co]):  # noqa: UP046
             raise ValueError(
                 f"status must be 'fresh' or 'stale' beside a value, but was {status!r}"
             )
-        self._value, self._at, self._age = value, at.astimezone(UTC), age
+        self._value, self._at, self._age = value, at, age
         self._status, self._error = status, error
 
     @property
@@ -247,6 +240,20 @@ def empty_reading(error: BaseException | None, why: str) -> Reading[Any]:
     reading: Reading[Any] = Reading(error=error)
     reading._why = why
     return reading
+
+
+def in_utc(at: datetime) -> datetime:
+    """Give the time that a value was obtained in UTC, or refuse it."""
+    if not isinstance(at, datetime):
+        raise TypeError(
+            f"at must be a datetime, such as datetime.now(UTC), but was {at!r}"
+        )
+    if at.utcoffset() is None:
+        raise ValueError(
+            f"at must have a time zone, but was {at!r}. "
+            "Pass one in UTC, such as datetime.now(UTC)"
+        )
+    return at.astimezone(UTC)
 
 
 def _comparable(part: object) -> object:

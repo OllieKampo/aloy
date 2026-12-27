@@ -14,7 +14,7 @@ from typing import Any, Self, final
 from aloy.polling._clock import REAL_CLOCK, Clock, fetch_here
 from aloy.polling._lanes import LoopLane, ThreadLane
 from aloy.polling._manual_clock import ManualClock
-from aloy.polling._source import Source
+from aloy.polling._source import NoFetcher, Source
 from aloy.polling._waits import Wait, check_timeout, refuse_to_block
 
 
@@ -35,7 +35,8 @@ class Poller:
     ...     battery.latest().age, load.latest().age
     (2.5, 0.5)
 
-    Every source is polled as the block starts, and then once each interval.
+    Every source is polled as the block starts, and then once each interval,
+    but for one with no fetch function, which only holds what is pushed.
     One poller runs both kinds of fetch, in either kind of program:
 
     - A blocking fetch, a plain ``def``, runs on one of the poller's own
@@ -97,6 +98,7 @@ class Poller:
                 "Leave it out to poll in real time"
             )
         self._sources = list(dict.fromkeys(sources))
+        self._unfetched = [each for each in self._sources if each._fetch is None]
         self._clock: Clock = REAL_CLOCK if clock is None else clock._hand
         self._lock = threading.Lock()
         self._running = False
@@ -211,7 +213,11 @@ class Poller:
         try:
             ranked = list(enumerate(self._sources))
             awaited = [each for each in ranked if each[1]._is_async]
-            blocking = [each for each in ranked if not each[1]._is_async]
+            blocking = [
+                each
+                for each in ranked
+                if each[1]._fetch is not None and not each[1]._is_async
+            ]
             if awaited:
                 self._loop = LoopLane(self._clock, awaited)
             if blocking:
@@ -220,6 +226,8 @@ class Poller:
             for lane in (self._loop, self._threads):
                 if lane is not None:
                     lane.serve()
+            for source in self._unfetched:
+                source._fetcher = NoFetcher()
             if self._threads is not None:
                 self._threads.open()
         except BaseException:
@@ -235,6 +243,8 @@ class Poller:
         atexit.unregister(self._stop)
         threads, self._threads = self._threads, None
         loop, self._loop = self._loop, None
+        for source in self._unfetched:
+            source._part()
         # Ctrl-C can cut short the wait for an async fetch to be cancelled. The
         # sources are free all the same.
         try:

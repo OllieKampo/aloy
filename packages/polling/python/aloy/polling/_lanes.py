@@ -28,7 +28,7 @@ from aloy.polling._clock import (
 )
 from aloy.polling._core import Schedule
 from aloy.polling._loop import polls
-from aloy.polling._source import Ear, Held, Source
+from aloy.polling._source import Ear, Held, Pushed, Source
 from aloy.polling._waits import Wait
 
 log = logging.getLogger("aloy.polling")
@@ -41,6 +41,8 @@ class Fetch:
         self.source = source
         self.clock = lane.clock
         self.running = True
+        # Whatever is pushed after this is newer than what it will give.
+        self.began = (self.clock.now(), source._held.number)
         # The source has this fetch's result, or will never have it.
         self.over = False
         # Its time is up and yet it runs on, holding its source up.
@@ -54,12 +56,19 @@ class Fetch:
     def succeed(self, value: Any) -> None:
         """Store the value, unless the fetch is over already."""
         self._settle(
-            lambda _: Held(self.clock, value, self.clock.wall(), self.clock.now())
+            lambda held: Held(
+                self.clock,
+                value,
+                self.clock.wall(),
+                self.clock.now(),
+                order=self.began,
+                number=held.number + 1,
+            )
         )
 
     def fail(self, error: BaseException) -> None:
         """Store the error beside the last value, unless the fetch is over."""
-        self._settle(lambda held: held._replace(error=error))
+        self._settle(lambda held: held._replace(error=error, order=self.began))
 
     def expire(self) -> bool:
         """End the fetch as failed, unless it is over, because its time is up."""
@@ -71,9 +80,9 @@ class Fetch:
         with source._lock:
             if self.over:
                 return False
-            self.over = self.expired = True
+            self.expired = True
             self.hangs = not self.cancels
-            source._change(source._held._replace(error=error), self)
+            self._store(lambda held: held._replace(error=error, order=self.began))
             return True
 
     def abandon(self) -> None:
@@ -84,8 +93,17 @@ class Fetch:
     def _settle(self, change: Callable[[Held], Held]) -> None:
         with self.source._lock:
             if not self.over:
-                self.over = True
-                self.source._change(change(self.source._held), self)
+                self._store(change)
+
+    def _store(self, change: Callable[[Held], Held]) -> None:
+        self.over = True
+        held = self.source._held
+        self.source._change(held if self.outdated else change(held), self)
+
+    @property
+    def outdated(self) -> bool:
+        """Whether a push has made what comes of this fetch old news."""
+        return self.began < self.source._held.order
 
 
 class Lane:
@@ -122,7 +140,9 @@ class Lane:
         for source in self.keys:
             source._fetcher = self
 
-    def ask(self, source: Source[Any], wait: Wait, seen: Held | None) -> Ear | None:
+    def ask(
+        self, source: Source[Any], wait: Wait, enough: Callable[[], bool] | None
+    ) -> Ear | None:
         """Fetch a source now, and wake the wait when that has ended.
 
         See ``Fetcher``. O(log n), and a caller that others came before adds
@@ -133,20 +153,26 @@ class Lane:
             if self.stopped or (fetch is not None and fetch.hangs):
                 return None
 
+            # The fetch that is running may have begun too soon for this call.
+            early = fetch is not None and (enough is None or fetch.outdated)
+
             def hear(ended: object) -> bool:
-                # A fetch that was running already began too soon, for a call
-                # that has seen nothing. If it hangs, no other will begin.
-                early = seen is None and ended is fetch
-                if early and fetch is not None and not fetch.hangs:
-                    return False
-                wait.wake()
-                return True
+                if isinstance(ended, Pushed):
+                    heard = enough is not None and enough()
+                elif early and fetch is not None and ended is fetch:
+                    # If it hangs, no other will begin.
+                    heard = fetch.hangs
+                else:
+                    heard = True
+                if heard:
+                    wait.wake()
+                return heard
 
             source._listen(hear)
-            if seen is not None and source._held is not seen:
-                # A fetch has ended since the caller looked.
+            if enough is not None and enough():
+                # A value has come since the caller looked.
                 wait.wake()
-            elif fetch is None or fetch.over or seen is None:
+            elif fetch is None or fetch.over or early:
                 self._want(source)
             return hear
 
