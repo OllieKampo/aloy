@@ -42,11 +42,11 @@ Agreed, where the design is silent:
 
 ## Commit points
 
-- [ ] `feat(concurrency): add CancelToken`
+- [x] `feat(concurrency): add CancelToken`
 - [ ] `feat(concurrency): add tick`
 - [ ] `feat(concurrency): add select`
 - [ ] `test(concurrency): race select and time ticks`
 
 ## Next step
 
-Write the token's core, `core/src/token.rs`.
+Write the tick's core, `core/src/tick.rs`, on `Sleeper::exact`.

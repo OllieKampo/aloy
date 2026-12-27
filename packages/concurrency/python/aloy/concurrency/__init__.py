@@ -8,7 +8,8 @@ example. The compiled module ``_core`` is private.
 True
 """
 
+from aloy.concurrency._cancel_token import CancelToken
 from aloy.concurrency._channel import Channel
 from aloy.concurrency._core import ChannelClosed, __version__
 
-__all__ = ["Channel", "ChannelClosed", "__version__"]
+__all__ = ["CancelToken", "Channel", "ChannelClosed", "__version__"]

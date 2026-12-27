@@ -135,7 +135,7 @@ source, value = select(results, token)         # one limit over many receives
 ```
 
 - **A token is set once and stays set.** There is no way to clear it, so nobody can miss it.
-- **A timeout makes it a deadline.** `remaining` counts down to 0.0, is 0.0 once the token is set, and is `None` for a token with no timeout. One token passed down through a request gives every step the time that is left.
+- **A timeout makes it a deadline.** `remaining` counts down to 0.0. It is 0.0 once the token is set, however that came about, and `None` while a token with no timeout is not. One token passed down through a request gives every step the time that is left.
 - **`wait` answers rather than raises.** `wait(timeout)` returns whether the token is set, as `threading.Event` does. `wait_async` is its twin.
 - **There is no `after`.** `CancelToken(timeout=...)` does its job, and unlike a channel that receives once, it can be waited on again.
 

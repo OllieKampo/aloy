@@ -1,3 +1,11 @@
+class aloy.concurrency.CancelToken(*, timeout=None)
+    def __new__(*args, **kwargs)
+    def __reduce__(self, /)
+    def __repr__(self, /)
+    def cancel(self, /)
+    cancelled: getset_descriptor
+    remaining: getset_descriptor
+    def wait(self, /, timeout=None)
 class aloy.concurrency.Channel(capacity=None, *, overflow='wait')
     def __bool__(self, /)
     def __class_getitem__(cls, item, /)

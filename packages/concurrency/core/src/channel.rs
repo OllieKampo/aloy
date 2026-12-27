@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::wait::{Line, Place, Rest, Sleeper};
+use crate::wait::{self, Attempt, Line, Place, Rest, WaitError};
 
 /// The room for values that an empty channel keeps. More than this is given
 /// back, or one burst would hold its memory for as long as the channel lives.
@@ -41,15 +41,6 @@ pub enum ReceiveError {
     Empty,
     /// The channel is closed and empty, so no value will come.
     Closed,
-}
-
-/// Why a call that waits came back without what it waited for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WaitError<E> {
-    /// The channel is closed and, for a receiver, empty.
-    Closed,
-    /// The caller's `sleep` ended the wait.
-    GaveUp(E),
 }
 
 #[repr(C)]
@@ -370,7 +361,7 @@ impl<T: Send> Channel<T> {
     /// Adds a value, waiting for room. Returns a value it dropped.
     ///
     /// `sleep` is called whenever the thread has to wait. It must call
-    /// [`Sleeper::sleep`], and returns an error to end the wait.
+    /// [`Rest::rest`], and returns an error to end the wait.
     ///
     /// # Errors
     ///
@@ -392,11 +383,12 @@ impl<T: Send> Channel<T> {
                 }
                 Err(SendError::Full(value)) => {
                     unsent = Some(value);
-                    Attempt::Wait
+                    Attempt::Wait(None)
                 }
             }
         };
-        wait(attempt, &|| self.may_send(), sleep, |place| {
+        let ready = || self.may_send();
+        wait::wait(attempt, &ready, wait::alone, sleep, |place| {
             self.leave_senders(place)
         })
     }
@@ -412,7 +404,8 @@ impl<T: Send> Channel<T> {
         sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     ) -> Result<T, WaitError<E>> {
         let attempt = |place: Option<&mut Place>| self.receive_or_wait(place).into();
-        wait(attempt, &|| self.may_receive(), sleep, |place| {
+        let ready = || self.may_receive();
+        wait::wait(attempt, &ready, wait::alone, sleep, |place| {
             self.leave_receivers(place)
         })
     }
@@ -429,7 +422,8 @@ impl<T: Send> Channel<T> {
         sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     ) -> Result<Vec<T>, WaitError<E>> {
         let attempt = |place: Option<&mut Place>| self.receive_many_or_wait(limit, place).into();
-        wait(attempt, &|| self.may_receive(), sleep, |place| {
+        let ready = || self.may_receive();
+        wait::wait(attempt, &ready, wait::alone, sleep, |place| {
             self.leave_receivers(place)
         })
     }
@@ -451,50 +445,12 @@ impl<T: Send> fmt::Debug for Channel<T> {
     }
 }
 
-/// What came of one try at a call that waits.
-enum Attempt<R> {
-    Done(R),
-    Closed,
-    /// The waiter has joined the line, if it has a place.
-    Wait,
-}
-
 impl<R> From<Result<R, ReceiveError>> for Attempt<R> {
     fn from(result: Result<R, ReceiveError>) -> Self {
         match result {
             Ok(taken) => Self::Done(taken),
             Err(ReceiveError::Closed) => Self::Closed,
-            Err(ReceiveError::Empty) => Self::Wait,
-        }
-    }
-}
-
-/// Tries until an attempt is done, sleeping in between.
-fn wait<R, E>(
-    mut attempt: impl FnMut(Option<&mut Place>) -> Attempt<R>,
-    ready: &(dyn Fn() -> bool + Sync),
-    mut sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
-    leave: impl FnOnce(&mut Place),
-) -> Result<R, WaitError<E>> {
-    // Most calls need not wait, so the first try makes no place in line.
-    match attempt(None) {
-        Attempt::Done(result) => return Ok(result),
-        Attempt::Closed => return Err(WaitError::Closed),
-        Attempt::Wait => {}
-    }
-    sleep(Rest::Spin(ready)).map_err(WaitError::GaveUp)?;
-    let sleeper = Arc::new(Sleeper::new());
-    let mut place = Place::new(sleeper.clone());
-    loop {
-        sleeper.reset();
-        match attempt(Some(&mut place)) {
-            Attempt::Done(result) => return Ok(result),
-            Attempt::Closed => return Err(WaitError::Closed),
-            Attempt::Wait => {}
-        }
-        if let Err(reason) = sleep(Rest::Sleep(&sleeper)) {
-            leave(&mut place);
-            return Err(WaitError::GaveUp(reason));
+            Err(ReceiveError::Empty) => Self::Wait(None),
         }
     }
 }

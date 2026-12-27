@@ -5,10 +5,27 @@ from typing import Any, Final, Literal, Never, Self, overload
 
 from typing_extensions import disjoint_base
 
-__all__ = ["Channel", "ChannelClosed", "__core_version__", "__version__"]
+__all__ = [
+    "CancelToken",
+    "Channel",
+    "ChannelClosed",
+    "__core_version__",
+    "__version__",
+]
 
 __version__: Final[str]
 __core_version__: Final[str]
+
+@disjoint_base
+class CancelToken:
+    def __new__(cls, *, timeout: float | None = None) -> Self: ...
+    def cancel(self) -> None: ...
+    @property
+    def cancelled(self) -> bool: ...
+    @property
+    def remaining(self) -> float | None: ...
+    def wait(self, timeout: float | None = None) -> bool: ...
+    def __reduce__(self) -> Never: ...
 
 class ChannelClosed(RuntimeError): ...
 
