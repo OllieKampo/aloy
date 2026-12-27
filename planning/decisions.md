@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-27 · In polling, a `subscribe` callback hears every reading, and `updates()` skips to the newest. A callback that falls 1,000 readings behind loses the oldest, and the log says so. Leaving the poller's block first runs the callbacks for readings that had arrived. A source with no fetch needs no poller, except to run callbacks. A fetch that began before a push is out of date, so its value or its error is dropped, and so is a push whose `at` is older than the reading held.
+  Why: a history or a saved copy must not miss a value because two came at once, while a client that is streamed to wants the latest. A bounded queue keeps a slow callback from filling the memory. Values that are pushed arrive whether or not anything polls. An error from before a good value says nothing about it.
+
 2026-12-25 · In polling, `wait_for` raises its `TimeoutError` as soon as the poller stops, or at once if none is running and the stored reading will not do, with a message that says so. `wait_until_ready` returns `False` in the same cases. A fetch that waits for its own source raises an error. On a manual clock, time stands still while a read call is not waiting, and a value that arrives just as a call's time runs out is in time. With `timeout=0`, `get` and `refresh` ask for a fetch and return what was stored before it.
   Why: no value can come once nothing fetches, so a wait to the end would only hide the mistake. A fetch that waited for itself would hang until its timeout. A test whose result depended on how fast its threads ran would fail now and then.
 

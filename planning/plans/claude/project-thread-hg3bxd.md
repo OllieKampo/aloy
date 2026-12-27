@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-27
 
 **Goal:** [every read call](../../roadmaps/polling-reads.md), phase 2
 
@@ -14,7 +14,7 @@ reading: `push`, sources with no fetch, `subscribe` and `updates`.
 - **In:** those four, on threads and asyncio.
 - **Out:** the idle timeout (phase 3), expiry (G4), `pushed` (G6).
 
-Proposed, where the design is silent:
+Agreed, where the design was silent:
 
 - `subscribe` hears every reading, and `updates` skips to the newest. A
   callback 1,000 readings behind loses the oldest, and the log says so.
