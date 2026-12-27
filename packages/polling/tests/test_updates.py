@@ -11,7 +11,7 @@ import pytest
 
 from aloy.polling import ManualClock, Poller, Reading, Source
 
-from .worlds import HOUR, LIMIT, World, four_ways
+from .worlds import HOUR, LIMIT, World, four_ways, wait_until
 
 
 @pytest.fixture
@@ -429,6 +429,8 @@ def test_streams_see_the_last_of_what_many_threads_push(program: str) -> None:
     with ThreadPoolExecutor(6) as pool:
         with Poller(source):
             watchers = [pool.submit(asyncio.run, watch()) for _ in range(3)]
+            # One that starts once the poller has stopped waits for more.
+            wait_until(lambda: len(source._ears) == 3)
             for pusher in [pool.submit(push, name) for name in range(3)]:
                 pusher.result(LIMIT)
         last = source.latest().value
