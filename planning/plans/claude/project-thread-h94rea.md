@@ -43,10 +43,10 @@ Agreed, where the design is silent:
 ## Commit points
 
 - [x] `feat(concurrency): add CancelToken`
-- [ ] `feat(concurrency): add tick`
+- [x] `feat(concurrency): add tick`
 - [ ] `feat(concurrency): add select`
 - [ ] `test(concurrency): race select and time ticks`
 
 ## Next step
 
-Write the tick's core, `core/src/tick.rs`, on `Sleeper::exact`.
+Write `core/src/select.rs` over channels, ticks and tokens, with its model test.

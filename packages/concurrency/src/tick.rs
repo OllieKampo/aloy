@@ -1,0 +1,150 @@
+//! The binding for the channel that `tick` makes.
+
+use std::time::{Duration, Instant};
+
+use aloy_concurrency_core::channel::Overflow;
+use aloy_concurrency_core::tick as core;
+use aloy_concurrency_core::wait::WaitError;
+use pyo3::exceptions::{PyTimeoutError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+
+use crate::channel::{Channel, ChannelClosed, limit_from};
+use crate::waiting::{LONGEST, Stop, describe, seconds_from, sleep, timeout_from};
+
+/// Reads the `interval` of a tick, in seconds.
+fn interval_from(object: &Bound<'_, PyAny>) -> PyResult<f64> {
+    let fix = "it is the time from one tick to the next, as in tick(1.0)";
+    let interval = seconds_from("interval", object, fix)?;
+    if !(core::SHORTEST.as_secs_f64()..=LONGEST).contains(&interval) {
+        return Err(PyValueError::new_err(format!(
+            "interval must be from 1e-6 to 1e9 seconds, but got {}; {fix}",
+            describe(object)
+        )));
+    }
+    Ok(interval)
+}
+
+/// A channel that receives on a timer. The private compiled class behind
+/// `aloy.concurrency.tick`.
+///
+/// It overrides every call that has to do with values. The channel that it
+/// extends stays empty.
+#[pyclass(frozen, subclass, extends = Channel, module = "aloy.concurrency._core")]
+pub struct Ticks {
+    pub(crate) core: core::Ticks,
+    /// Python's clock at the start, from which the ticks count.
+    began: f64,
+}
+
+impl Ticks {
+    /// When a tick was due, by Python's clock.
+    pub(crate) fn time(&self, tick: u64) -> f64 {
+        self.began + self.core.offset(tick)
+    }
+
+    fn receive_within(&self, py: Python<'_>, timeout: Option<Duration>) -> PyResult<f64> {
+        match self.core.receive_with(sleep(py, timeout)) {
+            Ok(tick) => Ok(self.time(tick)),
+            Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
+            Err(WaitError::GaveUp(Stop::TimedOut)) => Err(PyTimeoutError::new_err(format!(
+                "no tick was due within timeout={} seconds; catch TimeoutError, or give a \
+                 timeout longer than the interval of {} seconds",
+                timeout.unwrap_or_default().as_secs_f64(),
+                self.core.interval()
+            ))),
+            Err(WaitError::Closed) => Err(ChannelClosed::new_err(
+                "the tick is closed, so no more will come; receive with `for due in tick`, \
+                 which ends here, or catch ChannelClosed",
+            )),
+        }
+    }
+}
+
+#[pymethods]
+impl Ticks {
+    #[new]
+    fn new(py: Python<'_>, interval: &Bound<'_, PyAny>) -> PyResult<PyClassInitializer<Self>> {
+        let interval = interval_from(interval)?;
+        let began = py.import("time")?.call_method0("monotonic")?.extract()?;
+        let core = core::Ticks::new(Instant::now(), interval);
+        let empty = Channel::with(None, Overflow::Wait);
+        Ok(PyClassInitializer::from(empty).add_subclass(Self { core, began }))
+    }
+
+    /// Refuse the value: a tick receives from the clock alone.
+    #[pyo3(signature = (value, *, timeout = None))]
+    fn send(&self, value: &Bound<'_, PyAny>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        let _ = timeout;
+        Err(PyTypeError::new_err(format!(
+            "a tick cannot be sent to, but got {}; it receives from the clock alone, so make \
+             a Channel() for values of your own, also to stand in for a tick in a test",
+            describe(value)
+        )))
+    }
+
+    /// Take the latest tick, waiting until one is due.
+    ///
+    /// timeout is in seconds. Raises TimeoutError once it has passed, and
+    /// ChannelClosed if the tick is closed.
+    ///
+    /// Cost: O(1).
+    #[pyo3(signature = (*, timeout = None))]
+    fn receive(&self, py: Python<'_>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<f64> {
+        self.receive_within(py, timeout_from(timeout)?)
+    }
+
+    /// Take the latest tick as a list of one, waiting until one is due.
+    ///
+    /// timeout is in seconds. Raises TimeoutError once it has passed, and
+    /// ChannelClosed if the tick is closed.
+    ///
+    /// Cost: O(1).
+    #[pyo3(signature = (limit, *, timeout = None))]
+    fn receive_many(
+        &self,
+        py: Python<'_>,
+        limit: &Bound<'_, PyAny>,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Vec<f64>> {
+        limit_from(limit)?;
+        Ok(vec![self.receive_within(py, timeout_from(timeout)?)?])
+    }
+
+    /// End the tick. Closing twice does no harm.
+    ///
+    /// Cost: O(k) for k threads that wait.
+    fn close(&self) {
+        self.core.close();
+    }
+
+    /// Whether the tick has been closed.
+    ///
+    /// Cost: O(1).
+    #[getter]
+    fn closed(&self) -> bool {
+        self.core.is_closed()
+    }
+
+    fn __len__(&self) -> usize {
+        self.core.is_due(Instant::now()).into()
+    }
+
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<f64>> {
+        // A loop in C, such as that of `list(tick)`, never looks itself.
+        py.check_signals()?;
+        match self.core.receive_with(sleep(py, None)) {
+            Ok(tick) => Ok(Some(self.time(tick))),
+            Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        let closed = if self.core.is_closed() {
+            ", closed"
+        } else {
+            ""
+        };
+        format!("<Channel: a tick every {} s{closed}>", self.core.interval())
+    }
+}

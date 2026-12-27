@@ -294,9 +294,9 @@ pub(crate) fn wait<P, R, E>(
     }
 }
 
-/// Makes a sleeper that stands in one line.
-pub(crate) fn alone() -> (Arc<Sleeper>, Place) {
-    let sleeper = Arc::new(Sleeper::new());
+/// Makes a place in line for a sleeper that stands in no other.
+pub(crate) fn alone(sleeper: Sleeper) -> (Arc<Sleeper>, Place) {
+    let sleeper = Arc::new(sleeper);
     let place = Place::new(sleeper.clone());
     (sleeper, place)
 }
@@ -364,6 +364,40 @@ mod tests {
         assert_eq!(count(None, usize::MAX), SPINS);
         assert_eq!(count(Some(now + Duration::from_secs(60)), 3), 3);
         assert_eq!(count(Some(now), usize::MAX), 1);
+    }
+
+    #[test]
+    fn a_sleep_ends_when_something_is_due_and_not_before() {
+        for sleeper in [Sleeper::new(), Sleeper::exact()] {
+            let due = Instant::now() + Duration::from_millis(30);
+            let later = Some(due + Duration::from_secs(20));
+            assert_eq!(
+                sleeper.sleep(Some(due), later, || Ok::<_, ()>(true)),
+                Ok(true)
+            );
+            assert!(Instant::now() >= due);
+            // The deadline comes first here, and ends the sleep with nothing.
+            let soon = Some(Instant::now() + Duration::from_millis(1));
+            assert_eq!(sleeper.sleep(later, soon, || Ok::<_, ()>(true)), Ok(false));
+        }
+    }
+
+    #[test]
+    fn a_wake_up_ends_an_exact_sleep() {
+        let later = Instant::now() + Duration::from_secs(20);
+        for due in [Some(later), None] {
+            let sleeper = Arc::new(Sleeper::exact());
+            thread::scope(|scope| {
+                let waker = sleeper.clone();
+                scope.spawn(move || {
+                    thread::sleep(Duration::from_millis(5));
+                    assert!(waker.wake());
+                });
+                let ended = sleeper.sleep(due, None, || Ok::<_, ()>(true));
+                assert_eq!(ended, Ok(true));
+            });
+            assert!(Instant::now() < later);
+        }
     }
 
     #[test]

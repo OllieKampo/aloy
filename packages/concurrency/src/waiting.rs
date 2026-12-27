@@ -6,9 +6,9 @@ use aloy_concurrency_core::wait::Rest;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
-/// The longest `timeout`, some 31 years, as in `aloy-polling`. A longer one
-/// is more likely to be a mistake, such as nanoseconds, than a wait.
-const LONGEST: f64 = 1e9;
+/// The longest `timeout` or `interval`, some 31 years, as in `aloy-polling`. A
+/// longer one is more likely to be a mistake, such as nanoseconds, than a wait.
+pub(crate) const LONGEST: f64 = 1e9;
 
 /// Quotes a value in an error message, with its type.
 pub(crate) fn describe(object: &Bound<'_, PyAny>) -> String {
@@ -23,27 +23,32 @@ pub(crate) fn describe(object: &Bound<'_, PyAny>) -> String {
     }
 }
 
+/// Reads a number of seconds. The caller checks its range.
+pub(crate) fn seconds_from(name: &str, object: &Bound<'_, PyAny>, fix: &str) -> PyResult<f64> {
+    match object.extract::<f64>() {
+        Ok(seconds) => Ok(seconds),
+        // An int too large for a float is out of range whatever its sign.
+        Err(error) if error.is_instance_of::<PyOverflowError>(object.py()) => Ok(f64::INFINITY),
+        Err(_) => {
+            let fix = if object.hasattr("total_seconds")? {
+                "pass its total_seconds()"
+            } else {
+                fix
+            };
+            Err(PyTypeError::new_err(format!(
+                "{name} must be a number of seconds, such as 2.5, but got {}; {fix}",
+                describe(object)
+            )))
+        }
+    }
+}
+
 /// Reads a `timeout` in seconds.
 pub(crate) fn timeout_from(object: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Duration>> {
     let Some(object) = object else {
         return Ok(None);
     };
-    let seconds = match object.extract::<f64>() {
-        Ok(seconds) => seconds,
-        // An int too large for a float is out of range whatever its sign.
-        Err(error) if error.is_instance_of::<PyOverflowError>(object.py()) => f64::INFINITY,
-        Err(_) => {
-            let fix = if object.hasattr("total_seconds")? {
-                "pass its total_seconds()"
-            } else {
-                "leave it out to wait without a limit"
-            };
-            return Err(PyTypeError::new_err(format!(
-                "timeout must be a number of seconds, such as 2.5, but got {}; {fix}",
-                describe(object)
-            )));
-        }
-    };
+    let seconds = seconds_from("timeout", object, "leave it out to wait without a limit")?;
     if !(0.0..=LONGEST).contains(&seconds) {
         return Err(PyValueError::new_err(format!(
             "timeout must be from 0 to 1e9 seconds, but got {}; clamp a computed one with \

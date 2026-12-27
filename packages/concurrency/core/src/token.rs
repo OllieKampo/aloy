@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::wait::{self, Attempt, Line, Place, Rest, WaitError};
+use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError};
 
 /// A flag that wakes every waiter once it is set.
 ///
@@ -111,9 +111,13 @@ impl Token {
             }
         };
         let ready = || self.is_set();
-        match wait::wait(attempt, &ready, wait::alone, sleep, |place| {
-            self.leave(place)
-        }) {
+        match wait::wait(
+            attempt,
+            &ready,
+            || wait::alone(Sleeper::new()),
+            sleep,
+            |place| self.leave(place),
+        ) {
             Err(WaitError::GaveUp(reason)) => Err(reason),
             Ok(()) | Err(WaitError::Closed) => Ok(()),
         }

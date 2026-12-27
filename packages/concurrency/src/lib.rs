@@ -6,6 +6,7 @@
 
 mod cancel_token;
 mod channel;
+mod tick;
 mod waiting;
 
 use pyo3::prelude::*;
@@ -15,6 +16,7 @@ use pyo3::prelude::*;
 fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<cancel_token::CancelToken>()?;
     module.add_class::<channel::Channel>()?;
+    module.add_class::<tick::Ticks>()?;
     module.add(
         "ChannelClosed",
         module.py().get_type::<channel::ChannelClosed>(),

@@ -70,6 +70,12 @@ fn count_from(name: &str, object: &Bound<'_, PyAny>, fix: &str) -> PyResult<NonZ
     })
 }
 
+/// Reads the `limit` of `receive_many`.
+pub(crate) fn limit_from(object: &Bound<'_, PyAny>) -> PyResult<NonZeroUsize> {
+    let fix = "it is the most values to take at once, as in receive_many(100)";
+    count_from("limit", object, fix)
+}
+
 fn overflow_from(object: &Bound<'_, PyAny>) -> PyResult<Overflow> {
     let invalid = || {
         format!(
@@ -132,10 +138,16 @@ fn hold(value: &Bound<'_, PyAny>) -> Py<PyAny> {
 /// `aloy.concurrency.Channel`.
 #[pyclass(frozen, subclass, weakref, module = "aloy.concurrency._core")]
 pub struct Channel {
-    core: core::Channel<Py<PyAny>>,
+    pub(crate) core: core::Channel<Py<PyAny>>,
 }
 
 impl Channel {
+    pub(crate) fn with(capacity: Option<NonZeroUsize>, overflow: Overflow) -> Self {
+        Self {
+            core: core::Channel::new(capacity, overflow),
+        }
+    }
+
     /// The error of a receive that found nothing.
     fn nothing(&self, error: WaitError<Stop>, timeout: Option<Duration>) -> PyErr {
         match error {
@@ -178,9 +190,7 @@ impl Channel {
                  never full; pass capacity=1 to keep only the newest value",
             ));
         }
-        Ok(Self {
-            core: core::Channel::new(capacity, overflow),
-        })
+        Ok(Self::with(capacity, overflow))
     }
 
     /// Add a value, waiting while the channel is full.
@@ -244,8 +254,7 @@ impl Channel {
         limit: &Bound<'_, PyAny>,
         timeout: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Vec<Py<PyAny>>> {
-        let fix = "it is the most values to take at once, as in receive_many(100)";
-        let limit = count_from("limit", limit, fix)?;
+        let limit = limit_from(limit)?;
         let timeout = timeout_from(timeout)?;
         self.core
             .receive_many_with(limit, sleep(py, timeout))

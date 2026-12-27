@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::wait::{self, Attempt, Line, Place, Rest, WaitError};
+use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError};
 
 /// The room for values that an empty channel keeps. More than this is given
 /// back, or one burst would hold its memory for as long as the channel lives.
@@ -388,9 +388,13 @@ impl<T: Send> Channel<T> {
             }
         };
         let ready = || self.may_send();
-        wait::wait(attempt, &ready, wait::alone, sleep, |place| {
-            self.leave_senders(place)
-        })
+        wait::wait(
+            attempt,
+            &ready,
+            || wait::alone(Sleeper::new()),
+            sleep,
+            |place| self.leave_senders(place),
+        )
     }
 
     /// Takes the oldest value, waiting for one. `sleep` is as for
@@ -405,9 +409,13 @@ impl<T: Send> Channel<T> {
     ) -> Result<T, WaitError<E>> {
         let attempt = |place: Option<&mut Place>| self.receive_or_wait(place).into();
         let ready = || self.may_receive();
-        wait::wait(attempt, &ready, wait::alone, sleep, |place| {
-            self.leave_receivers(place)
-        })
+        wait::wait(
+            attempt,
+            &ready,
+            || wait::alone(Sleeper::new()),
+            sleep,
+            |place| self.leave_receivers(place),
+        )
     }
 
     /// Waits for one value, then takes whatever else is there, up to `limit`
@@ -423,9 +431,13 @@ impl<T: Send> Channel<T> {
     ) -> Result<Vec<T>, WaitError<E>> {
         let attempt = |place: Option<&mut Place>| self.receive_many_or_wait(limit, place).into();
         let ready = || self.may_receive();
-        wait::wait(attempt, &ready, wait::alone, sleep, |place| {
-            self.leave_receivers(place)
-        })
+        wait::wait(
+            attempt,
+            &ready,
+            || wait::alone(Sleeper::new()),
+            sleep,
+            |place| self.leave_receivers(place),
+        )
     }
 }
 

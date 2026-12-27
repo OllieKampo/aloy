@@ -9,6 +9,7 @@ __all__ = [
     "CancelToken",
     "Channel",
     "ChannelClosed",
+    "Ticks",
     "__core_version__",
     "__version__",
 ]
@@ -52,3 +53,7 @@ class Channel[T]:
     def __next__(self) -> T: ...
     def __reduce__(self) -> Never: ...
     def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
+
+@disjoint_base
+class Ticks(Channel[float]):
+    def __new__(cls, interval: float) -> Self: ...
