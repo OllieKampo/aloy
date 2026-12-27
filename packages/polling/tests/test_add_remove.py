@@ -9,8 +9,13 @@ import weakref
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
-from aloy.polling import ManualClock, Poller, Reading, Source
+from aloy.polling import ManualClock, Poller, Reading, Source, _callbacks
+from aloy.polling._callbacks import Caller
+from aloy.polling._clock import REAL_CLOCK
+from aloy.polling._source import Held
 
 from .worlds import HOUR, LIMIT, World, four_ways, wait_until
 
@@ -351,6 +356,189 @@ async def test_a_callback_hears_what_came_before_the_removal(world: World) -> No
         assert heard == [1, 2, 3, 4]
 
 
+@four_ways
+async def test_callbacks_keep_their_order_as_a_source_comes_back(world: World) -> None:
+    source: Source[int] = Source()
+    other: Source[int] = Source()
+    heard: list[int] = []
+    for each in (source, other):
+        each.subscribe(lambda reading: heard.append(reading.value))
+    async with world.polling(source, other) as poller:
+        for value in range(4):
+            (other if value % 2 else source).push(value)
+        poller.remove(source)
+        poller.add(source)
+        await world.advance(0)
+        assert heard == [0, 1, 2, 3]
+        source.push(4)
+        poller.remove(source)
+        poller.add(source)
+        poller.remove(source)
+        # No poller runs it as this comes, so it waits for the next.
+        source.push(5)
+        await world.advance(0)
+        assert heard == [0, 1, 2, 3, 4]
+
+
+class Stepped(Caller):
+    """Calls back when a test says so, and not on a thread or an event loop."""
+
+    def _begin_call(self) -> None:
+        pass
+
+    def _begin_watch(self) -> None:
+        pass
+
+
+KEYS = st.integers(0, 1)
+
+
+@settings(max_examples=400, deadline=None)
+@given(
+    st.lists(
+        st.one_of(
+            st.tuples(st.just("push"), KEYS, st.just(0)),
+            st.tuples(st.just("take"), KEYS, KEYS),
+            st.tuples(st.just("drop"), KEYS, st.just(0)),
+            st.tuples(st.just("call"), KEYS, st.just(0)),
+            st.tuples(st.just("return"), st.just(0), st.just(0)),
+        ),
+        max_size=60,
+    )
+)
+def test_the_callbacks_of_sources_that_move_match_a_model(
+    steps: list[tuple[str, int, int]],
+) -> None:
+    sources: list[Source[int]] = [Source() for _ in range(2)]
+    callers = [Stepped(REAL_CLOCK) for _ in range(2)]
+    # For each source: what waits, up to where its last caller is to call, and
+    # which caller that is. The values count up, in the order they are pushed.
+    waiting: list[list[int]] = [[] for _ in sources]
+    told = [-1] * 2
+    last = [-1] * 2
+    pushed = 0
+    # The callers that are calling, and the sources whose callback that runs.
+    calling: list[int] = []
+    running: list[int] = []
+    expected: int | None = None
+    # A callback cannot raise what a test sees, so it notes what is wrong.
+    wrong: list[object] = []
+    left = iter(steps)
+
+    def hear(key: int, value: int) -> None:
+        nonlocal expected
+        if value != expected or key in running:
+            wrong.append((key, value, expected, list(running)))
+        expected = None
+        waiting[key].remove(value)
+        running.append(key)
+        # The callback does what comes next, up to where it is to return.
+        for step in left:
+            if step[0] == "return":
+                break
+            do(*step)
+        running.remove(key)
+
+    def call(caller: int) -> None:
+        nonlocal expected
+        ready = [
+            waiting[key][0]
+            for key in range(2)
+            if last[key] == caller and key not in running
+            if waiting[key] and waiting[key][0] <= told[key]
+        ]
+        expected = min(ready, default=None)
+        is_one = expected is not None
+        calling.append(caller)
+        # A turn that is void calls nothing, and the next is taken.
+        while callers[caller].waiting and (expected is not None) == is_one:
+            callers[caller].call_next()
+        if expected is not None:
+            wrong.append(("not called", expected))
+            expected = None
+        calling.remove(caller)
+
+    def do(what: str, key: int, caller: int) -> None:
+        nonlocal pushed
+        source = sources[key]
+        if what == "push":
+            waiting[key].append(pushed)
+            if source._caller is not None:
+                told[key] = pushed
+            source.push(pushed)
+            pushed += 1
+        elif what == "take":
+            source._detach()
+            source._attach(callers[caller])
+            last[key] = caller
+            told[key] = max([told[key], *waiting[key]])
+        elif what == "drop":
+            source._detach()
+        elif what == "call" and key not in calling:
+            call(key)
+
+    for key, source in enumerate(sources):
+        source.subscribe(lambda reading, key=key: hear(key, reading.value))
+        do("take", key, 0)
+    for step in left:
+        do(*step)
+    for key in range(2):
+        do("take", key, 0)
+    while any(waiting) and not wrong:
+        do("call", 0, 0)
+    assert not wrong
+
+
+def test_what_comes_while_no_poller_runs_waits_though_more_is_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_callbacks, "BACKLOG", 2)
+    source: Source[int] = Source()
+    heard: list[int] = []
+    source.subscribe(lambda reading: heard.append(reading.value))
+    caller = Stepped(REAL_CLOCK)
+    source._attach(caller)
+    source.push(0)
+    source._detach()
+    for value in (1, 2):
+        source.push(value)
+    # The one that this turn was for is lost.
+    caller.call_next()
+    assert heard == []
+    source._attach(caller)
+    while caller.waiting:
+        caller.call_next()
+    assert heard == [1, 2]
+
+
+def test_a_poller_that_has_stopped_calls_nothing_back() -> None:
+    source: Source[int] = Source()
+    begun, go = threading.Event(), threading.Event()
+    heard: list[int] = []
+
+    def hear(reading: Reading[int]) -> None:
+        heard.append(reading.value)
+        begun.set()
+        assert go.wait(LIMIT)
+
+    source.subscribe(hear)
+    with Poller(source) as first:
+        source.push(0)
+        assert begun.wait(LIMIT)
+        first.remove(source)
+        with Poller(source) as second:
+            source.push(1)
+            kept = second._caller
+        # The second could not call back while the first did.
+        go.set()
+    time.sleep(0.02)
+    assert kept is not None
+    assert heard == [0]
+    with Poller(source):
+        pass
+    assert heard == [0, 1]
+
+
 def test_a_callback_is_called_once_at_a_time_by_all_the_pollers_it_has() -> None:
     source: Source[int] = Source()
     heard: list[int] = []
@@ -565,6 +753,31 @@ def test_a_poller_that_does_not_run_is_not_ready() -> None:
     with Poller(source, clock=clock):
         # Another one runs it, and this has nothing to wait for.
         assert not Poller(source).wait_until_ready(None)
+
+
+def test_values_can_come_while_a_wait_for_all_looks_for_them() -> None:
+    sources: list[Source[int]] = [Source() for _ in range(5)]
+    looks = 0
+
+    class Late(Held):
+        """What a source holds that gets its value just as the wait ends."""
+
+        @property
+        def at(self) -> Any:  # type: ignore[override]
+            nonlocal looks
+            looks += 1
+            if looks <= len(sources):
+                # The wait begins.
+                return None
+            source = next(each for each in sources if each._held is self)
+            source._held = Held(*self)
+            source.push(1)
+            return source._held.at
+
+    with Poller(*sources) as poller:
+        for source in sources:
+            source._held = Late(*source._held)
+        assert poller.wait_until_ready(0)
 
 
 def test_any_number_of_threads_can_add_and_remove() -> None:

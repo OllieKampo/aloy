@@ -295,6 +295,25 @@ async def test_a_slow_fetch_counts_from_when_its_caller_leaves(world: World) -> 
         assert upstream.calls == [0.0, 5.0, 11.0]
 
 
+def test_a_refresh_is_a_read_while_a_fetch_hangs() -> None:
+    clock = ManualClock()
+    calls: list[float] = []
+
+    def fetch() -> None:
+        calls.append(clock._hand.now() / 1e9)
+        if len(calls) == 1:
+            clock.sleep(20.5)
+
+    source = Source(fetch, interval=1.0, timeout=1.0, idle_timeout=5.0)
+    with Poller(source, clock=clock):
+        for _ in range(20):
+            clock.advance(1.0)
+            # It returns at once, since no fetch can come.
+            source.refresh()
+        clock.advance(4.0)
+    assert calls == [0.0, 21.0, 22.0, 23.0, 24.0]
+
+
 @four_ways
 async def test_a_source_starts_awake_each_time(world: World) -> None:
     upstream = world.upstream()

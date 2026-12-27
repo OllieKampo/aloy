@@ -628,7 +628,8 @@ async def test_a_poller_that_stops_ends_wait_for(world: World) -> None:
     assert str(stopped.value) == str(none.value)
     assert str(none.value) == (
         "no value of source 'arm' satisfied the predicate, and none will come, since "
-        "no poller is running it. Wait inside the block of `with Poller(source):`"
+        "no poller is running it. Wait while a poller runs it, as inside the block "
+        "of `with Poller(source):`"
     )
 
 

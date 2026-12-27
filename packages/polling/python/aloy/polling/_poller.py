@@ -87,9 +87,10 @@ class Poller:
       begins at once. A source that it has already is left as it is. O(log n).
     - ``remove(source)``: run a source no longer, or raise ``KeyError`` if the
       poller does not have it. Calls that wait for the source return as they
-      do when the poller stops. A fetch that is running is not waited for: a
-      blocking one is left to end, an async one is cancelled, and what comes
-      of it is ignored. O(n).
+      do when the poller stops, and its ``updates()`` end. A fetch that is
+      running is not waited for: a blocking one is left to end, an async one is
+      cancelled, and what comes of it is ignored. Callbacks stay subscribed,
+      and are called again once a poller runs the source. O(n).
     - Starting costs O(n) for n sources, and each poll O(log n).
 
     Any thread or task can add and remove, as can a fetch or a callback. So
@@ -246,7 +247,10 @@ class Poller:
         empty = set(sources)
 
         def is_ready() -> bool:
-            return not any(source._held.at is None for source in empty)
+            # Others may still be taking from the set.
+            return all(
+                each not in empty or each._held.at is not None for each in sources
+            )
 
         with Wait(self._clock, timeout) as wait:
 

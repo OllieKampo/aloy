@@ -259,10 +259,11 @@ class Source(Generic[_T]):  # noqa: UP046
       new value, an error, or a value that has turned stale. If several come
       before it is asked for the next, it gives only the newest. With
       ``changed=True`` it leaves out a reading whose value, by ``==``, error
-      and status are those of the one before. It ends when the poller stops,
-      and at once if the source has a ``fetch`` that no poller runs. With no
-      ``fetch``, one that is made after that waits for the next push. It is
-      also an async context manager, which closes it. O(1) for each reading.
+      and status are those of the one before. It ends when the poller stops
+      or removes the source, and at once if the source has a ``fetch`` that no
+      poller runs. With no ``fetch``, one that is made after that waits for the
+      next push. It is also an async context manager, which closes it. O(1) for
+      each reading.
     - ``subscribe(callback, *, changed=False)``: call ``callback(reading)`` for
       the stored reading and then for each that comes, as with ``updates`` but
       for every one, as it was when it came. The poller calls back on a thread
@@ -290,9 +291,9 @@ class Source(Generic[_T]):  # noqa: UP046
     a fetch that a call asked for.
 
     ``wait_for`` promises a value that will do, so it raises ``TimeoutError``
-    if none comes in ``timeout`` seconds, or before the poller stops. With
-    ``timeout=None`` it waits for as long as that takes. It needs a running
-    poller unless the source has no ``fetch``.
+    if none comes in ``timeout`` seconds, or before the poller stops or removes
+    the source. With ``timeout=None`` it waits for as long as that takes. It
+    needs a running poller unless the source has no ``fetch``.
 
     >>> with Poller(battery):  # in real time
     ...     battery.wait_for(lambda level: level > 80.0, timeout=5.0).value
@@ -605,13 +606,14 @@ class Source(Generic[_T]):  # noqa: UP046
                     return self._read(held)
             if stopped and not news:
                 why = (
-                    "before its poller stopped"
+                    "before its poller stopped or removed it"
                     if self._fetch is None
                     else "and none will come, since no poller is running it"
                 )
                 raise TimeoutError(
                     f"no value of source {self._name!r} satisfied the predicate, "
-                    f"{why}. Wait inside the block of `with Poller(source):`"
+                    f"{why}. Wait while a poller runs it, as inside the block of "
+                    "`with Poller(source):`"
                 )
             # Asked between values too, since a predicate can be slower than they
             # come, and a wait would then never begin.
@@ -692,7 +694,9 @@ class Source(Generic[_T]):  # noqa: UP046
             try:
                 yield wait
             finally:
-                if ear is not None:
+                if ear is None:
+                    self._touch()
+                else:
                     self._ignore(ear)
 
     def _peek(self) -> Reading[_T]:
@@ -796,7 +800,7 @@ class Source(Generic[_T]):  # noqa: UP046
         with self._lock:
             self._caller = caller
             for subscription in self._subscribers:
-                subscription._post(caller)
+                subscription._move(caller)
             if self._subscribers and self._held.at is not None:
                 self._expect_stale(caller)
 
