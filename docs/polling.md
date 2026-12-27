@@ -415,7 +415,7 @@ report = Source(fetch_report, interval=5.0, idle_timeout=10.0)
 - **Any read counts as access.** `latest`, `get` and `snapshot` each reset the countdown, and reading a derived source counts for its inputs. `health()` does not count, so monitoring cannot keep a source awake.
 - **A subscription is standing demand.** A source with an open subscription stays awake until the subscription is closed. The countdown starts then.
 - **So is a call that waits.** A source is awake for as long as `get`, `refresh`, `wait_for` or `wait_until_ready` waits for it, or a wait longer than the idle timeout would never end.
-- **A push is not a read,** and neither is a fetch that looks at its own source's last value. Either would keep a source awake that nobody uses.
+- **A push is not a read,** and neither is a fetch that looks at its own source's last value. Either would keep a source awake that nobody uses. `wait_until_ready` reads only the sources that have no value yet, so a readiness probe that calls it does not keep the rest awake.
 - **A read wakes a sleeping source.** `latest()` returns the stored reading with its true age and starts a fetch without blocking. `get(max_age=..., timeout=...)` waits for that fetch, up to its timeout.
 - **Waking never polls faster than the interval.** A source sleeps from the first poll that it misses. One that is read after its countdown has ended and before that poll was due keeps its rate, as if it had been awake all along.
 - **A source starts awake.** Starting the poller, or adding the source to one that runs, counts as an access, so `wait_until_ready` works and the first client has data.
