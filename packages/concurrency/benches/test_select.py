@@ -12,8 +12,8 @@ value on one queue, and looks at the name.
 - ready: one thread sends a value and receives it again, from one of several
   channels. It shows what each further source costs a select.
 
-The gate is ``queue.Queue``: twice its speed in every merge, with the GIL and
-without it.
+The gate is ``queue.Queue``: twice its speed in every merge on Linux, with the
+GIL and without it.
 """
 
 from __future__ import annotations

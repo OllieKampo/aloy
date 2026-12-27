@@ -2,7 +2,8 @@
 
     uv run python packages/concurrency/benches/tick_lateness.py [seconds]
 
-Leave the machine idle meanwhile. Each time is from the moment a tick was due
+Leave the machine idle meanwhile, and give one that has just started some
+minutes to settle. Each time is from the moment a tick was due
 to the first line that runs once it has been received. The busy loop never
 sleeps, so what it is late by is the machine's own doing.
 """
@@ -23,11 +24,15 @@ def aloy(count: int) -> Iterator[float]:
     began = time.perf_counter()
     heartbeat = tick(INTERVAL)
     first = heartbeat.receive()
-    yield time.perf_counter() - (began + INTERVAL)
+    now = time.perf_counter()
+    # If this thread was held up, the first to arrive is not the first that was
+    # due.
+    start = began + INTERVAL * max(1, (now - began) // INTERVAL)
+    yield now - start
     for _ in range(count - 1):
         due = heartbeat.receive()
         now = time.perf_counter()
-        yield now - (began + INTERVAL + due - first)
+        yield now - (start + due - first)
 
 
 def sleeping(sleep: Callable[[float], object]) -> Callable[[int], Iterator[float]]:

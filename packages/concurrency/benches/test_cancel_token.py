@@ -10,8 +10,8 @@
 - ask: a loop asks whether a token is set, as a worker does between jobs.
 - make: a token is made, as for each request with a deadline.
 
-The gate is ``threading.Event``: twice its speed with answers, with the GIL and
-without it. The rest are reported whatever they show. An event has no deadline
+The gate is ``threading.Event``: twice its speed with answers on Linux, with the
+GIL and without it. The rest are reported whatever they show. An event has no deadline
 and cannot be given to a ``select``.
 """
 
