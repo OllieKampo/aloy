@@ -1,0 +1,66 @@
+# Temporary: times ticks on GitHub's ARM Macs as their load settles. It goes
+# before this branch's pull request opens.
+name: Trial
+
+on:
+  push:
+    branches: [claude/project-thread-h94rea]
+    paths: [.github/workflows/trial.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: Mac (${{ matrix.copy }})
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheels-macos-latest
+          path: wheels
+          run-id: 52137358460
+          github-token: ${{ github.token }}
+      - name: Install the wheels
+        run: |
+          for python in 3.12 3.14+gil 3.14t; do
+            uv venv -q --python $python ../$python
+            uv pip install -q --python ../$python/bin/python --no-index --find-links wheels --only-binary :all: aloy-concurrency
+            uv pip install -q --python ../$python/bin/python pytest pytest-benchmark aiologic
+          done
+      - name: Time the ticks as the machine settles
+        run: |
+          for round in 1 2 3 4 5; do
+            for python in 3.12 3.14+gil 3.14t; do
+              echo "LOAD $(uptime | sed 's/.*averages*: //')"
+              ../$python/bin/python packages/concurrency/benches/tick_lateness.py 6 | grep -E "tick|busy" | sed "s/^/TICKS $python /"
+            done
+          done
+      - name: Race the tokens and select
+        if: matrix.copy == 1
+        run: |
+          for python in 3.14+gil 3.14t; do
+            ../$python/bin/python -m pytest -q -c pyproject.toml packages/concurrency/benches/test_select.py packages/concurrency/benches/test_cancel_token.py --benchmark-only --benchmark-json=../race.json > /dev/null
+            python3 - $python <<'PY'
+          import json, sys
+          runs = {}
+          for run in json.load(open("../race.json"))["benchmarks"]:
+              runs.setdefault(run["group"], {})[run["params"].get("rival", run["params"].get("sources"))] = run["stats"]["median"]
+          for group, medians in runs.items():
+              first = medians.get("aloy") or medians[1]
+              rivals = "  ".join(f"{name} {time / first:.2f}x" for name, time in medians.items())
+              print(f"RESULT {sys.argv[1]} {group}: {first * 1e3:.1f} ms  {rivals}")
+          PY
+          done
