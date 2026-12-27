@@ -3,7 +3,8 @@
     uv run python packages/concurrency/benches/tick_lateness.py [seconds]
 
 Leave the machine idle meanwhile. Each time is from the moment a tick was due
-to the first line that runs once it has been received.
+to the first line that runs once it has been received. The busy loop never
+sleeps, so what it is late by is the machine's own doing.
 """
 
 import platform
@@ -40,10 +41,17 @@ def sleeping(sleep: Callable[[float], object]) -> Callable[[int], Iterator[float
     return late
 
 
+def spin(seconds: float) -> None:
+    end = time.perf_counter() + seconds
+    while time.perf_counter() < end:
+        pass
+
+
 RIVALS: dict[str, Callable[[int], Iterator[float]]] = {
     "tick": aloy,
     "time.sleep": sleeping(time.sleep),
     "Event.wait": sleeping(threading.Event().wait),
+    "busy loop": sleeping(spin),
 }
 
 
