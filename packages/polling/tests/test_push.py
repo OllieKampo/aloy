@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 
 from aloy.polling import EmptyReadingError, ManualClock, Poller, Source
 
-from .worlds import HOUR, LIMIT, World, four_ways, time_of
+from .worlds import HOUR, LIMIT, World, four_ways, time_of, wait_until
 
 
 @pytest.fixture
@@ -491,7 +491,10 @@ def test_pushes_from_many_threads_are_never_undone() -> None:
     def read() -> int:
         seen: dict[Any, int] = {}
         last = datetime.min.replace(tzinfo=UTC)
-        while not stop.is_set():
+        ending = False
+        while not ending:
+            # Once more after the last push, for a thread that starts late.
+            ending = stop.is_set()
             reading = source.latest()
             if reading.status == "empty":
                 continue
@@ -506,6 +509,7 @@ def test_pushes_from_many_threads_are_never_undone() -> None:
         waits = pool.submit(
             source.wait_for, lambda value: value[1] == 299, timeout=LIMIT
         )
+        wait_until(lambda: bool(source._ears))
         pushers = [pool.submit(push, name) for name in range(3)]
         for pusher in pushers:
             pusher.result(LIMIT)
