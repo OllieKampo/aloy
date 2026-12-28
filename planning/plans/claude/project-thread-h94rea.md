@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-h94rea`
 
-**Status:** Draft
+**Status:** Agreed 28 December 2026
 
 **Goal:** [Concurrency 0.1](../../milestones/concurrency-0.1.md), G4
 
@@ -32,4 +32,4 @@ Threads and tasks share a counter, an object or a large structure safely. `Atomi
 
 ## Next step
 
-Agree the plan with Oliver, then write the atomics.
+Write the atomics.
