@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-h94rea`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-28
 
 **Goal:** [aloy-concurrency 0.1](../../milestones/concurrency-0.1.md), G3
 
@@ -15,7 +15,7 @@ and tasks share channels, ticks and tokens.
   `select_async`, `wait_async`, and an error for blocking an event loop.
 - **Out:** `RWLock` (G4). Event loops other than asyncio and uvloop.
 
-To agree, where the design is silent:
+Agreed, where the design is silent:
 
 - A task that never has to wait still lets others run now and then. A busy
   sender froze the loop otherwise.
