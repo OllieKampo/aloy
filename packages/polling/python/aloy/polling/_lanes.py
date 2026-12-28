@@ -129,6 +129,10 @@ class Fetch:
 
     def _settle(self, change: Callable[[Held], Held]) -> None:
         with self.source._lock:
+            # The function has returned, so a poller that takes the source from
+            # now on can call it, though this thread has yet to clear up.
+            if self.source._running is self:
+                self.source._running = None
             if not self.over:
                 self._store(change)
 
