@@ -8,7 +8,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -55,16 +55,41 @@ thread_local! {
     static RAISED: RefCell<Option<PyErr>> = const { RefCell::new(None) };
 }
 
+/// How many threads have something in `RAISED`. Every call asks whether it has,
+/// so to find that nobody does is to cost next to nothing.
+static THREADS_RAISED: AtomicUsize = AtomicUsize::new(0);
+
+/// Keeps an error for [`raised`] to find, unless there is one already.
+fn keep_raised(error: PyErr) {
+    RAISED.with(|raised| {
+        let mut raised = raised.borrow_mut();
+        if raised.is_none() {
+            *raised = Some(error);
+            THREADS_RAISED.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+}
+
 /// Fails if a signal's handler has raised while this thread woke a task, as it
 /// does for Ctrl-C. Waking a task runs asyncio's own Python code, and Python
 /// can run a handler anywhere in that. The task is woken all the same.
 ///
 /// So this follows each call that can wake a task.
+#[inline]
 pub(crate) fn raised() -> PyResult<()> {
-    RAISED.with(|raised| match raised.borrow_mut().take() {
-        Some(error) => Err(error),
-        None => Ok(()),
-    })
+    if THREADS_RAISED.load(Ordering::Relaxed) == 0 {
+        return Ok(());
+    }
+    take_raised().map_or(Ok(()), Err)
+}
+
+#[cold]
+fn take_raised() -> Option<PyErr> {
+    let error = RAISED.take();
+    if error.is_some() {
+        THREADS_RAISED.fetch_sub(1, Ordering::Relaxed);
+    }
+    error
 }
 
 /// How long the tasks of an event loop can go on receiving, with a value there
@@ -239,24 +264,14 @@ impl Pending {
         let Some(_call) = CallToPython::begin() else {
             return false;
         };
-        let mut first = None;
         // A signal's handler can raise halfway through. Then it tries again,
         // since only the first of its calls has an effect.
         for _ in 0..3 {
             match Self::try_run_soon(slf) {
-                Ok(running) => {
-                    RAISED.with(|raised| {
-                        let mut raised = raised.borrow_mut();
-                        if raised.is_none() {
-                            *raised = first;
-                        }
-                    });
-                    return running;
-                }
-                Err(error) => first = first.or(Some(error)),
+                Ok(running) => return running,
+                Err(error) => keep_raised(error),
             }
         }
-        RAISED.set(first);
         false
     }
 

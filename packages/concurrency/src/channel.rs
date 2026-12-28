@@ -153,14 +153,15 @@ impl Channel {
 
     /// Passes on what was received. If a signal's handler has raised while a
     /// sender was woken, the values go back instead, so that none is lost.
-    pub(crate) fn keep<R>(&self, received: PyResult<R>) -> PyResult<R>
+    #[inline]
+    pub(crate) fn keep<R>(&self, received: R) -> PyResult<R>
     where
         R: IntoIterator<Item = Py<PyAny>, IntoIter: DoubleEndedIterator>,
     {
         let Err(error) = raised() else {
-            return received;
+            return Ok(received);
         };
-        self.core.give_back(received.into_iter().flatten());
+        self.core.give_back(received.into_iter());
         // Another signal, if there was one, is no more to be told than this.
         let _ = raised();
         Err(error)
@@ -200,6 +201,9 @@ fn no_value(timeout: Duration) -> PyErr {
 
 /// The error of a receive that found nothing.
 fn nothing(error: WaitError<Stop>, timeout: Option<Duration>) -> PyErr {
+    if let Err(error) = raised() {
+        return error;
+    }
     match error {
         WaitError::GaveUp(Stop::Raised(error)) => error,
         WaitError::GaveUp(Stop::TimedOut) => no_value(timeout.unwrap_or_default()),
@@ -226,10 +230,10 @@ impl Call for Receiving {
         let waiter = waker.map(|waker| Waiter { place, waker });
         let received = if let Some(limit) = self.limit {
             let received = channel.core.receive_many_or_wait(limit, waiter);
-            received.map(|values| channel.keep(Ok(values))?.into_py_any(py))
+            received.map(|values| channel.keep(values)?.into_py_any(py))
         } else {
             let received = channel.core.receive_or_wait(waiter);
-            received.map(|value| channel.keep(Ok([value])).map(|[value]| value))
+            received.map(|value| channel.keep([value]).map(|[value]| value))
         };
         match received {
             Ok(value) => Ok(Look::Found(value?)),
@@ -361,9 +365,10 @@ impl Channel {
         let timeout = timeout_from(timeout)?;
         may_block(py, "receive", timeout)?;
         let received = self.core.receive_with(sleep(py, timeout));
-        let received = received.map_err(|error| nothing(error, timeout));
-        self.keep(received.map(|value| [value]))
-            .map(|[value]| value)
+        match received {
+            Ok(value) => self.keep([value]).map(|[value]| value),
+            Err(error) => Err(nothing(error, timeout)),
+        }
     }
 
     /// Take up to limit values as a list, waiting only for the first.
@@ -384,7 +389,10 @@ impl Channel {
         let timeout = timeout_from(timeout)?;
         may_block(py, "receive_many", timeout)?;
         let received = self.core.receive_many_with(limit, sleep(py, timeout));
-        self.keep(received.map_err(|error| nothing(error, timeout)))
+        match received {
+            Ok(values) => self.keep(values),
+            Err(error) => Err(nothing(error, timeout)),
+        }
     }
 
     // The calls below are for asyncio. Each returns its result, or a `Pending`
@@ -472,7 +480,7 @@ impl Channel {
         py.check_signals()?;
         may_loop(py)?;
         match self.core.receive_with(sleep(py, None)) {
-            Ok(value) => self.keep(Ok([value])).map(|[value]| Some(value)),
+            Ok(value) => self.keep([value]).map(|[value]| Some(value)),
             Err(WaitError::Closed) => Ok(None),
             Err(error) => Err(nothing(error, None)),
         }

@@ -180,7 +180,7 @@ fn result<'py>(
     let source = sources.get_item(index)?;
     let value = match received {
         Received::Value(value) => {
-            let [value] = source.cast::<Channel>()?.get().keep(Ok([value]))?;
+            let [value] = source.cast::<Channel>()?.get().keep([value])?;
             value.into_bound(py)
         }
         Received::Tick(tick) => {
