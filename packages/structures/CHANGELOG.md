@@ -5,6 +5,8 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 
 ## Unreleased
 
+## 0.1.2 - 2026-12-27
+
 ### Added
 
 - `RunningStats(duration=s)`, a summary of the last s seconds of a stream, however many values that is. `push(value)` times each value by the clock, so a stream that stops empties itself, and `push(value, time=t)` or `push_many(values, times=ts)` gives values times of their own, such as a log's.

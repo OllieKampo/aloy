@@ -11,7 +11,7 @@ name.
 
 ```toml
 [dependencies]
-aloy = "0.1"
+aloy = "0.2"
 ```
 
 ```rust
