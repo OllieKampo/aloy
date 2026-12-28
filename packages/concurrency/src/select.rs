@@ -16,7 +16,7 @@ use crate::cancel_token::CancelToken;
 use crate::channel::{Channel, ChannelClosed};
 use crate::task::{Call, Look, begin, raised};
 use crate::tick::Ticks;
-use crate::waiting::{Stop, describe, may_block, sleep, timeout_from};
+use crate::waiting::{Stop, describe, sleep, timeout_from};
 
 /// Receive from whichever channel is ready first, waiting until one is.
 ///
@@ -71,8 +71,8 @@ pub fn select<'py>(
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let timeout = timeout_from(timeout)?;
     let found = sources_from("select", sources)?;
-    may_block(py, "select", timeout)?;
-    match core::select_with(&found, sleep(py, timeout)) {
+    let sleep = sleep(py, Some("select"), timeout, true)?;
+    match core::select_with(&found, sleep) {
         Ok((index, received)) => result(sources, index, received),
         Err(error) => {
             raised()?;

@@ -502,7 +502,7 @@ impl Pending {
     }
 
     /// Has the task run with a `CancelledError`. Returns false if it has been
-    /// woken, since it must then look first.
+    /// woken already, as a future that is done does. The task then sees to it.
     #[pyo3(signature = (msg = None))]
     fn cancel(slf: &Bound<'_, Self>, msg: Option<Py<PyAny>>) -> PyResult<bool> {
         let mut state = slf.get().lock();

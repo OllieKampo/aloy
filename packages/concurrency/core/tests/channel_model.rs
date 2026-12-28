@@ -169,6 +169,10 @@ proptest! {
                 }
             }
             prop_assert_eq!((channel.len(), channel.is_closed()), (model.len(), closed));
+            let has_value = (!closed || !model.is_empty()).then_some(!model.is_empty());
+            prop_assert_eq!(channel.has_value(), has_value);
+            let full = !closed && overflow == Overflow::Wait && capacity == Some(model.len());
+            prop_assert_eq!(channel.has_room(), !full);
         }
     }
 

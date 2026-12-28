@@ -148,11 +148,20 @@ impl<T: Send> Channel<T> {
 
     /// Whether a value is waiting, or `None` once no more will come. It is
     /// never wrong about what this thread did, or was told of.
-    pub(crate) fn has_value(&self) -> Option<bool> {
+    pub fn has_value(&self) -> Option<bool> {
         match self.shared.glance.load(Ordering::Relaxed) {
             ENDED => None,
             count => Some(count > 0),
         }
+    }
+
+    /// Whether a send would end at once, also because the channel is closed. It
+    /// is as sure as [`has_value`](Self::has_value).
+    pub fn has_room(&self) -> bool {
+        let count = self.shared.glance.load(Ordering::Relaxed);
+        count >= ENDED
+            || self.overflow == Overflow::DropOldest
+            || self.capacity.is_none_or(|capacity| count < capacity.get())
     }
 
     pub(crate) fn chosen(&self) -> &Turn {

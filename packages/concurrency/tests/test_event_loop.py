@@ -1,6 +1,7 @@
 """Blocking calls on a thread that runs an event loop, which are an error."""
 
 import asyncio
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -9,7 +10,7 @@ import pytest
 from aloy.concurrency import CancelToken, Channel, select, tick
 
 from .tasks import on_asyncio, on_each_loop
-from .threads import finish, start
+from .threads import LONG, finish, start
 
 type Call = Callable[..., object]
 
@@ -59,6 +60,31 @@ def test_a_call_that_can_block_the_event_loop_names_its_twin(
 
     run(main())
     calls[name]()
+
+
+def test_a_call_that_has_to_wait_is_refused_at_once() -> None:
+    async def main() -> None:
+        empty: Channel[int] = Channel()
+        full: Channel[int] = Channel(capacity=1)
+        full.send(1, timeout=0)
+        stop = CancelToken()
+        for call in (
+            empty.receive,
+            lambda: empty.receive_many(3),
+            lambda: next(empty),
+            lambda: full.send(2),
+            stop.wait,
+            lambda: select(empty, stop),
+            tick(LONG).receive,
+        ):
+            began = time.perf_counter()
+            with pytest.raises(RuntimeError, match="can block this thread"):
+                call()
+            # It waits for no more than the few looks that it takes first.
+            assert time.perf_counter() - began < LONG / 2
+        assert full.receive(timeout=0) == 1
+
+    on_asyncio(main())
 
 
 def test_a_call_that_never_waits_is_allowed() -> None:

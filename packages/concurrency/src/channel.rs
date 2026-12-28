@@ -21,7 +21,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyGenericAlias, PyString, PyType};
 
 use crate::task::{Call, Look, begin, raised, visit_tasks};
-use crate::waiting::{Stop, describe, may_block, may_loop, sleep, timeout_from};
+use crate::waiting::{Stop, describe, sleep, timeout_from};
 
 pyo3::create_exception!(
     aloy.concurrency,
@@ -165,6 +165,11 @@ impl Channel {
         // Another signal, if there was one, is no more to be told than this.
         let _ = raised();
         Err(error)
+    }
+
+    /// Whether a receive is sure not to wait.
+    fn may_receive(&self) -> bool {
+        self.core.has_value() != Some(false)
     }
 
     fn no_room(&self, timeout: Duration) -> PyErr {
@@ -339,10 +344,14 @@ impl Channel {
         timeout: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let timeout = timeout_from(timeout)?;
-        if self.core.capacity().is_some() && self.core.overflow() == Overflow::Wait {
-            may_block(py, "send", timeout)?;
-        }
-        let sent = self.core.send_with(hold(value), sleep(py, timeout));
+        let can_wait = self.core.capacity().is_some() && self.core.overflow() == Overflow::Wait;
+        let limit = if can_wait {
+            timeout
+        } else {
+            Some(Duration::ZERO)
+        };
+        let sleep = sleep(py, Some("send"), limit, self.core.has_room())?;
+        let sent = self.core.send_with(hold(value), sleep);
         raised()?;
         match sent {
             Ok(_dropped) => Ok(()),
@@ -363,8 +372,8 @@ impl Channel {
     #[pyo3(signature = (*, timeout = None))]
     fn receive(&self, py: Python<'_>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
         let timeout = timeout_from(timeout)?;
-        may_block(py, "receive", timeout)?;
-        let received = self.core.receive_with(sleep(py, timeout));
+        let sleep = sleep(py, Some("receive"), timeout, self.may_receive())?;
+        let received = self.core.receive_with(sleep);
         match received {
             Ok(value) => self.keep([value]).map(|[value]| value),
             Err(error) => Err(nothing(error, timeout)),
@@ -387,8 +396,8 @@ impl Channel {
     ) -> PyResult<Vec<Py<PyAny>>> {
         let limit = limit_from(limit)?;
         let timeout = timeout_from(timeout)?;
-        may_block(py, "receive_many", timeout)?;
-        let received = self.core.receive_many_with(limit, sleep(py, timeout));
+        let sleep = sleep(py, Some("receive_many"), timeout, self.may_receive())?;
+        let received = self.core.receive_many_with(limit, sleep);
         match received {
             Ok(values) => self.keep(values),
             Err(error) => Err(nothing(error, timeout)),
@@ -478,8 +487,8 @@ impl Channel {
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         // A loop in C, such as that of `list(channel)`, never looks itself.
         py.check_signals()?;
-        may_loop(py)?;
-        match self.core.receive_with(sleep(py, None)) {
+        let sleep = sleep(py, None, None, self.may_receive())?;
+        match self.core.receive_with(sleep) {
             Ok(value) => self.keep([value]).map(|[value]| Some(value)),
             Err(WaitError::Closed) => Ok(None),
             Err(error) => Err(nothing(error, None)),
