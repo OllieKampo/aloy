@@ -17,8 +17,8 @@ and tasks share channels, ticks and tokens.
 
 To agree, where the design is silent:
 
-- A task that never has to wait still lets others run, about once in 1,000
-  values. A busy sender froze the loop otherwise.
+- A task that never has to wait still lets others run now and then. A busy
+  sender froze the loop otherwise.
 - On a task, ticks are as late as asyncio's timers: up to 16 ms on Windows.
   Better would take a hidden thread.
 
