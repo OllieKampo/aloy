@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use crate::alarm::Alarm;
+
 /// Something that waits and can be woken, such as a thread or a task.
 pub trait Wake: Send + Sync {
     /// Wakes the waiter. Returns false if it was awake already or can no
@@ -32,6 +34,11 @@ impl Place {
             waiter,
             ticket: None,
         }
+    }
+
+    /// Whether it stands in the line, or did until it was woken.
+    pub(crate) fn has_joined(&self) -> bool {
+        self.ticket.is_some()
     }
 }
 
@@ -103,6 +110,8 @@ const CHECK_EVERY: Duration = Duration::from_millis(50);
 pub struct Sleeper {
     woken: AtomicBool,
     thread: Thread,
+    /// What ends a sleep on time, for a sleeper that is exact.
+    alarm: Option<Alarm>,
 }
 
 impl Sleeper {
@@ -112,6 +121,18 @@ impl Sleeper {
         Self {
             woken: AtomicBool::new(false),
             thread: thread::current(),
+            alarm: None,
+        }
+    }
+
+    /// Makes a sleeper for the current thread that wakes on time for what it
+    /// has due. A plain one may be late, by as much as 16 ms on Windows and
+    /// 70 on macOS.
+    #[must_use]
+    pub fn exact() -> Self {
+        Self {
+            alarm: Alarm::new(),
+            ..Self::new()
         }
     }
 
@@ -125,8 +146,8 @@ impl Sleeper {
         self.woken.load(Ordering::Acquire)
     }
 
-    /// Sleeps until woken, or until the deadline if there is one. Returns
-    /// whether it was woken.
+    /// Sleeps until woken, until something is due, or until the deadline.
+    /// Returns false for the deadline alone.
     ///
     /// While the thread sleeps it calls `check` every 50 ms, until that
     /// returns false. Python can be interrupted only by a call that asks.
@@ -136,6 +157,7 @@ impl Sleeper {
     /// The error that `check` returned, which ends the sleep.
     pub fn sleep<E>(
         &self,
+        due: Option<Instant>,
         until: Option<Instant>,
         mut check: impl FnMut() -> Result<bool, E>,
     ) -> Result<bool, E> {
@@ -148,6 +170,9 @@ impl Sleeper {
                 return Ok(true);
             }
             let now = Instant::now();
+            if due.is_some_and(|due| due <= now) {
+                return Ok(true);
+            }
             // Before the deadline, since a system may end a sleep late enough
             // to miss both.
             if next_check.is_some_and(|due| due <= now) {
@@ -157,9 +182,11 @@ impl Sleeper {
             if until.is_some_and(|until| until <= now) {
                 return Ok(false);
             }
-            match until.into_iter().chain(next_check).min() {
-                Some(end) => thread::park_timeout(end - now),
-                None => thread::park(),
+            let end = [due, until, next_check].into_iter().flatten().min();
+            match (&self.alarm, due, end) {
+                (Some(alarm), Some(due), Some(end)) => alarm.sleep(end - now, due - now),
+                (_, _, Some(end)) => thread::park_timeout(end - now),
+                (_, _, None) => thread::park(),
             }
         }
     }
@@ -169,8 +196,8 @@ impl Sleeper {
 pub enum Rest<'a> {
     /// It has joined no line yet. It is told whether to look again.
     Spin(&'a (dyn Fn() -> bool + Sync)),
-    /// It stands in line, and sleeps until it is woken.
-    Sleep(&'a Sleeper),
+    /// It stands in line, and sleeps until it is woken or something is due.
+    Sleep(&'a Sleeper, Option<Instant>),
 }
 
 impl Rest<'_> {
@@ -198,7 +225,7 @@ impl Rest<'_> {
                 }
                 Ok(true)
             }
-            Self::Sleep(sleeper) => sleeper.sleep(until, check),
+            Self::Sleep(sleeper, due) => sleeper.sleep(*due, until, check),
         }
     }
 }
@@ -214,9 +241,69 @@ impl Wake for Sleeper {
         let first = !self.woken.swap(true, Ordering::AcqRel);
         if first {
             self.thread.unpark();
+            if let Some(alarm) = &self.alarm {
+                alarm.ring();
+            }
         }
         first
     }
+}
+
+/// Why a call that waits came back without what it waited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitError<E> {
+    /// The channel is closed and, for a receiver, empty. For `select`, every
+    /// channel is.
+    Closed,
+    /// The caller's `sleep` ended the wait.
+    GaveUp(E),
+}
+
+/// What came of one try at a call that waits.
+pub(crate) enum Attempt<R> {
+    Done(R),
+    Closed,
+    /// The waiter stands in line, if it has a place. It is to look again at
+    /// the given time, even if nobody wakes it.
+    Wait(Option<Instant>),
+}
+
+/// Tries until an attempt is done, resting in between. `stand` makes the
+/// sleeper and its place in line, or its places.
+pub(crate) fn wait<P, R, E>(
+    mut attempt: impl FnMut(Option<&mut P>) -> Attempt<R>,
+    ready: &(dyn Fn() -> bool + Sync),
+    stand: impl FnOnce() -> (Arc<Sleeper>, P),
+    mut sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
+    leave: impl FnOnce(&mut P),
+) -> Result<R, WaitError<E>> {
+    // Most calls need not wait, so the first try makes no place in line.
+    match attempt(None) {
+        Attempt::Done(result) => return Ok(result),
+        Attempt::Closed => return Err(WaitError::Closed),
+        Attempt::Wait(_) => {}
+    }
+    sleep(Rest::Spin(ready)).map_err(WaitError::GaveUp)?;
+    let (sleeper, mut place) = stand();
+    loop {
+        sleeper.reset();
+        let due = match attempt(Some(&mut place)) {
+            Attempt::Done(result) => return Ok(result),
+            Attempt::Closed => return Err(WaitError::Closed),
+            Attempt::Wait(due) => due,
+        };
+        if let Err(reason) = sleep(Rest::Sleep(&sleeper, due)) {
+            leave(&mut place);
+            return Err(WaitError::GaveUp(reason));
+        }
+    }
+}
+
+/// Makes a place in line for a sleeper that stands in no other.
+pub(crate) fn alone(sleeper: Sleeper) -> (Arc<Sleeper>, Place) {
+    let sleeper = Arc::new(sleeper);
+    let place = Place::new(sleeper.clone());
+    (sleeper, place)
 }
 
 #[cfg(test)]
@@ -260,10 +347,10 @@ mod tests {
         let sleeper = Sleeper::new();
         assert!(sleeper.wake());
         assert!(!sleeper.wake());
-        assert_eq!(sleeper.sleep(None, || Ok::<_, ()>(true)), Ok(true));
+        assert_eq!(sleeper.sleep(None, None, || Ok::<_, ()>(true)), Ok(true));
         sleeper.reset();
         let soon = Some(Instant::now() + Duration::from_millis(1));
-        assert_eq!(sleeper.sleep(soon, || Ok::<_, ()>(true)), Ok(false));
+        assert_eq!(sleeper.sleep(None, soon, || Ok::<_, ()>(true)), Ok(false));
         assert!(sleeper.wake());
     }
 
@@ -285,15 +372,49 @@ mod tests {
     }
 
     #[test]
+    fn a_sleep_ends_when_something_is_due_and_not_before() {
+        for sleeper in [Sleeper::new(), Sleeper::exact()] {
+            let due = Instant::now() + Duration::from_millis(30);
+            let later = Some(due + Duration::from_secs(20));
+            assert_eq!(
+                sleeper.sleep(Some(due), later, || Ok::<_, ()>(true)),
+                Ok(true)
+            );
+            assert!(Instant::now() >= due);
+            // The deadline comes first here, and ends the sleep with nothing.
+            let soon = Some(Instant::now() + Duration::from_millis(1));
+            assert_eq!(sleeper.sleep(later, soon, || Ok::<_, ()>(true)), Ok(false));
+        }
+    }
+
+    #[test]
+    fn a_wake_up_ends_an_exact_sleep() {
+        let later = Instant::now() + Duration::from_secs(20);
+        for due in [Some(later), None] {
+            let sleeper = Arc::new(Sleeper::exact());
+            thread::scope(|scope| {
+                let waker = sleeper.clone();
+                scope.spawn(move || {
+                    thread::sleep(Duration::from_millis(5));
+                    assert!(waker.wake());
+                });
+                let ended = sleeper.sleep(due, None, || Ok::<_, ()>(true));
+                assert_eq!(ended, Ok(true));
+            });
+            assert!(Instant::now() < later);
+        }
+    }
+
+    #[test]
     fn a_check_can_end_a_sleep_or_ask_not_to_be_called_again() {
         let sleeper = Sleeper::new();
         assert_eq!(
-            sleeper.sleep(None, || Err("interrupted")),
+            sleeper.sleep(None, None, || Err("interrupted")),
             Err("interrupted")
         );
         let mut checks = 0;
         let later = Some(Instant::now() + 3 * CHECK_EVERY);
-        let woken = sleeper.sleep(later, || {
+        let woken = sleeper.sleep(None, later, || {
             checks += 1;
             Ok::<_, ()>(false)
         });

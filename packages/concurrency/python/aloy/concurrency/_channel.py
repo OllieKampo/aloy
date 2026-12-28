@@ -78,6 +78,9 @@ class Channel(_core.Channel[_T]):
     empty. A ``capacity`` or ``limit`` below 1, a negative ``timeout``, and
     ``overflow="drop_oldest"`` without a capacity raise ``ValueError``.
 
+    To wait on several channels at once, or on a channel and a stop signal,
+    use ``select``. For a channel that receives on a timer, use ``tick``.
+
     A channel is made to be shared between threads, on free-threaded builds
     too: every call is atomic. A call that waits blocks its thread, so do not
     make one from an asyncio task. Which of several waiting receivers takes

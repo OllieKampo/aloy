@@ -1,0 +1,109 @@
+//! What every call that waits shares: its `timeout`, and its sleep.
+
+use std::time::{Duration, Instant};
+
+use aloy_concurrency_core::wait::Rest;
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+
+/// The longest `timeout` or `interval`, some 31 years, as in `aloy-polling`. A
+/// longer one is more likely to be a mistake, such as nanoseconds, than a wait.
+pub(crate) const LONGEST: f64 = 1e9;
+
+/// Quotes a value in an error message, with its type.
+pub(crate) fn describe(object: &Bound<'_, PyAny>) -> String {
+    let text = object.repr().map_or_else(
+        |_| String::from("a value whose repr fails"),
+        |repr| repr.to_string_lossy().into_owned(),
+    );
+    let kind = object.get_type();
+    match kind.qualname() {
+        Ok(kind) => format!("{text} ({kind})"),
+        Err(_) => text,
+    }
+}
+
+/// Reads a number of seconds. The caller checks its range.
+pub(crate) fn seconds_from(name: &str, object: &Bound<'_, PyAny>, fix: &str) -> PyResult<f64> {
+    match object.extract::<f64>() {
+        Ok(seconds) => Ok(seconds),
+        // An int too large for a float is out of range whatever its sign.
+        Err(error) if error.is_instance_of::<PyOverflowError>(object.py()) => Ok(f64::INFINITY),
+        Err(_) => {
+            let fix = if object.hasattr("total_seconds")? {
+                "pass its total_seconds()"
+            } else {
+                fix
+            };
+            Err(PyTypeError::new_err(format!(
+                "{name} must be a number of seconds, such as 2.5, but got {}; {fix}",
+                describe(object)
+            )))
+        }
+    }
+}
+
+/// Reads a `timeout` in seconds.
+pub(crate) fn timeout_from(object: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Duration>> {
+    let Some(object) = object else {
+        return Ok(None);
+    };
+    let seconds = seconds_from("timeout", object, "leave it out to wait without a limit")?;
+    if !(0.0..=LONGEST).contains(&seconds) {
+        return Err(PyValueError::new_err(format!(
+            "timeout must be from 0 to 1e9 seconds, but got {}; clamp a computed one with \
+             max(timeout, 0), or leave it out to wait without a limit",
+            describe(object)
+        )));
+    }
+    Ok(Some(Duration::from_secs_f64(seconds)))
+}
+
+/// Why a wait ended with nothing.
+pub(crate) enum Stop {
+    TimedOut,
+    /// A signal's handler raised, as it does for Ctrl-C.
+    Raised(PyErr),
+}
+
+/// Runs the handlers of any signals that have come, which Python leaves to
+/// the main thread. Returns whether this is that thread.
+fn run_signal_handlers() -> Result<bool, Stop> {
+    // Once Python is exiting there are no more handlers to run.
+    Python::try_attach(|py| {
+        let threading = py.import("threading")?;
+        let main = threading.call_method0("main_thread")?.getattr("ident")?;
+        if !main.eq(threading.call_method0("get_ident")?)? {
+            return Ok(false);
+        }
+        py.check_signals()?;
+        Ok(true)
+    })
+    .unwrap_or(Ok(false))
+    .map_err(Stop::Raised)
+}
+
+/// Sleeps without the interpreter whenever the core has to wait.
+pub(crate) fn sleep(
+    py: Python<'_>,
+    timeout: Option<Duration>,
+) -> impl FnMut(Rest<'_>) -> Result<(), Stop> + use<'_> {
+    let mut until = None;
+    move |rest| {
+        // Letting go of the interpreter, even to look again, can mean a wait
+        // of several ms to have it back.
+        if timeout.is_some_and(|timeout| timeout.is_zero()) {
+            return Err(Stop::TimedOut);
+        }
+        // A thread that is woken often, and each time finds the value taken,
+        // never sleeps for long enough to be called on to look for these.
+        py.check_signals().map_err(Stop::Raised)?;
+        if until.is_none() {
+            until = timeout.map(|timeout| Instant::now() + timeout);
+        }
+        match py.detach(|| rest.rest(until, run_signal_handlers))? {
+            true => Ok(()),
+            false => Err(Stop::TimedOut),
+        }
+    }
+}

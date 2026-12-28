@@ -6,10 +6,10 @@
 //! and a value taken out in the middle of its count would look like garbage.
 
 use std::num::NonZeroUsize;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use aloy_concurrency_core::channel::{self as core, Overflow, WaitError};
-use aloy_concurrency_core::wait::Rest;
+use aloy_concurrency_core::channel::{self as core, Overflow};
+use aloy_concurrency_core::wait::WaitError;
 use pyo3::PyTraverseError;
 use pyo3::exceptions::{
     PyOverflowError, PyRuntimeError, PyTimeoutError, PyTypeError, PyValueError,
@@ -17,6 +17,8 @@ use pyo3::exceptions::{
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyGenericAlias, PyString, PyType};
+
+use crate::waiting::{Stop, describe, sleep, timeout_from};
 
 pyo3::create_exception!(
     aloy.concurrency,
@@ -38,23 +40,6 @@ the end needs no ``except``. Raising costs O(1).
 nobody is listening
 "
 );
-
-/// The longest `timeout`, some 31 years, as in `aloy-polling`. A longer one
-/// is more likely to be a mistake, such as nanoseconds, than a wait.
-const LONGEST: f64 = 1e9;
-
-/// Quotes a value in an error message, with its type.
-fn describe(object: &Bound<'_, PyAny>) -> String {
-    let text = object.repr().map_or_else(
-        |_| String::from("a value whose repr fails"),
-        |repr| repr.to_string_lossy().into_owned(),
-    );
-    let kind = object.get_type();
-    match kind.qualname() {
-        Ok(kind) => format!("{text} ({kind})"),
-        Err(_) => text,
-    }
-}
 
 /// Reads a count of at least 1. One larger than any channel is no limit.
 fn count_from(name: &str, object: &Bound<'_, PyAny>, fix: &str) -> PyResult<NonZeroUsize> {
@@ -85,6 +70,12 @@ fn count_from(name: &str, object: &Bound<'_, PyAny>, fix: &str) -> PyResult<NonZ
     })
 }
 
+/// Reads the `limit` of `receive_many`.
+pub(crate) fn limit_from(object: &Bound<'_, PyAny>) -> PyResult<NonZeroUsize> {
+    let fix = "it is the most values to take at once, as in receive_many(100)";
+    count_from("limit", object, fix)
+}
+
 fn overflow_from(object: &Bound<'_, PyAny>) -> PyResult<Overflow> {
     let invalid = || {
         format!(
@@ -102,37 +93,6 @@ fn overflow_from(object: &Bound<'_, PyAny>) -> PyResult<Overflow> {
         "drop_oldest" => Ok(Overflow::DropOldest),
         _ => Err(PyValueError::new_err(invalid())),
     }
-}
-
-/// Reads a `timeout` in seconds.
-fn timeout_from(object: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Duration>> {
-    let Some(object) = object else {
-        return Ok(None);
-    };
-    let seconds = match object.extract::<f64>() {
-        Ok(seconds) => seconds,
-        // An int too large for a float is out of range whatever its sign.
-        Err(error) if error.is_instance_of::<PyOverflowError>(object.py()) => f64::INFINITY,
-        Err(_) => {
-            let fix = if object.hasattr("total_seconds")? {
-                "pass its total_seconds()"
-            } else {
-                "leave it out to wait without a limit"
-            };
-            return Err(PyTypeError::new_err(format!(
-                "timeout must be a number of seconds, such as 2.5, but got {}; {fix}",
-                describe(object)
-            )));
-        }
-    };
-    if !(0.0..=LONGEST).contains(&seconds) {
-        return Err(PyValueError::new_err(format!(
-            "timeout must be from 0 to 1e9 seconds, but got {}; clamp a computed one with \
-             max(timeout, 0), or leave it out to wait without a limit",
-            describe(object)
-        )));
-    }
-    Ok(Some(Duration::from_secs_f64(seconds)))
 }
 
 /// Makes the channel's reference to a value.
@@ -174,63 +134,20 @@ fn hold(value: &Bound<'_, PyAny>) -> Py<PyAny> {
     }
 }
 
-/// Why a wait ended with nothing.
-enum Stop {
-    TimedOut,
-    /// A signal's handler raised, as it does for Ctrl-C.
-    Raised(PyErr),
-}
-
-/// Runs the handlers of any signals that have come, which Python leaves to
-/// the main thread. Returns whether this is that thread.
-fn run_signal_handlers() -> Result<bool, Stop> {
-    // Once Python is exiting there are no more handlers to run.
-    Python::try_attach(|py| {
-        let threading = py.import("threading")?;
-        let main = threading.call_method0("main_thread")?.getattr("ident")?;
-        if !main.eq(threading.call_method0("get_ident")?)? {
-            return Ok(false);
-        }
-        py.check_signals()?;
-        Ok(true)
-    })
-    .unwrap_or(Ok(false))
-    .map_err(Stop::Raised)
-}
-
-/// Sleeps without the interpreter whenever the core has to wait.
-fn sleep(
-    py: Python<'_>,
-    timeout: Option<Duration>,
-) -> impl FnMut(Rest<'_>) -> Result<(), Stop> + use<'_> {
-    let mut until = None;
-    move |rest| {
-        // Letting go of the interpreter, even to look again, can mean a wait
-        // of several ms to have it back.
-        if timeout.is_some_and(|timeout| timeout.is_zero()) {
-            return Err(Stop::TimedOut);
-        }
-        // A thread that is woken often, and each time finds the value taken,
-        // never sleeps for long enough to be called on to look for these.
-        py.check_signals().map_err(Stop::Raised)?;
-        if until.is_none() {
-            until = timeout.map(|timeout| Instant::now() + timeout);
-        }
-        match py.detach(|| rest.rest(until, run_signal_handlers))? {
-            true => Ok(()),
-            false => Err(Stop::TimedOut),
-        }
-    }
-}
-
 /// A queue between threads. The private compiled class behind
 /// `aloy.concurrency.Channel`.
 #[pyclass(frozen, subclass, weakref, module = "aloy.concurrency._core")]
 pub struct Channel {
-    core: core::Channel<Py<PyAny>>,
+    pub(crate) core: core::Channel<Py<PyAny>>,
 }
 
 impl Channel {
+    pub(crate) fn with(capacity: Option<NonZeroUsize>, overflow: Overflow) -> Self {
+        Self {
+            core: core::Channel::new(capacity, overflow),
+        }
+    }
+
     /// The error of a receive that found nothing.
     fn nothing(&self, error: WaitError<Stop>, timeout: Option<Duration>) -> PyErr {
         match error {
@@ -273,9 +190,7 @@ impl Channel {
                  never full; pass capacity=1 to keep only the newest value",
             ));
         }
-        Ok(Self {
-            core: core::Channel::new(capacity, overflow),
-        })
+        Ok(Self::with(capacity, overflow))
     }
 
     /// Add a value, waiting while the channel is full.
@@ -339,8 +254,7 @@ impl Channel {
         limit: &Bound<'_, PyAny>,
         timeout: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Vec<Py<PyAny>>> {
-        let fix = "it is the most values to take at once, as in receive_many(100)";
-        let limit = count_from("limit", limit, fix)?;
+        let limit = limit_from(limit)?;
         let timeout = timeout_from(timeout)?;
         self.core
             .receive_many_with(limit, sleep(py, timeout))
