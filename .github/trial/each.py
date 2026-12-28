@@ -27,6 +27,8 @@ def run(*command, limit=240):
 
 
 versions = ["3.12", "3.13", "3.14+gil", "3.14t", "3.15+gil", "3.15t"]
+if races == "only":
+    versions = versions[2:]
 if order == "backwards":
     versions.reverse()
 for version in versions:
@@ -52,7 +54,7 @@ for version in versions:
             "from aloy.concurrency import _core; import pathlib; print(pathlib.Path(_core.__file__).name)",
         )
         pytest = [python, "-m", "pytest", "-c", root / "pyproject.toml", "-p", "no:cacheprovider"]
-        for _ in range(3):
+        for _ in range(3 if races != "only" else 0):
             code, text = run(
                 *pytest,
                 "-v",
@@ -72,7 +74,7 @@ for version in versions:
             if code:
                 failed = True
                 print(text[-12000:], flush=True)
-        if races == "test" or version not in ("3.14+gil", "3.14t", "3.15t"):
+        if races == "test" or version not in ("3.14+gil", "3.14t", "3.15+gil", "3.15t"):
             continue
         code, text = run(*install, "cereggii", "readerwriterlock", "aiorwlock")
         if code:

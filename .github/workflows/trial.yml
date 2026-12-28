@@ -27,14 +27,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-latest, order: forwards, copy: 1}
-          - {os: macos-15, order: backwards, copy: 1}
-          - {os: macos-15-intel, order: forwards, copy: 1}
-          - {os: ubuntu-latest, order: forwards, copy: 1}
-          - {os: ubuntu-latest, order: forwards, copy: 2}
-          - {os: ubuntu-latest, order: forwards, copy: 3}
-          - {os: ubuntu-24.04-arm, order: forwards, copy: 1}
-          - {os: windows-latest, order: forwards, copy: 1}
+          - {os: macos-latest, order: forwards, copy: 1, races: race}
+          - {os: macos-15, order: backwards, copy: 1, races: race}
+          - {os: macos-15-intel, order: forwards, copy: 1, races: race}
+          - {os: ubuntu-latest, order: forwards, copy: 1, races: race}
+          - {os: ubuntu-latest, order: forwards, copy: 2, races: only}
+          - {os: ubuntu-latest, order: backwards, copy: 3, races: only}
+          - {os: ubuntu-latest, order: forwards, copy: 4, races: only}
+          - {os: ubuntu-latest, order: backwards, copy: 5, races: only}
+          - {os: ubuntu-24.04-arm, order: forwards, copy: 1, races: race}
+          - {os: windows-latest, order: forwards, copy: 1, races: race}
+          - {os: windows-latest, order: backwards, copy: 2, races: only}
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
@@ -43,7 +46,7 @@ jobs:
       - run: lscpu | grep 'Model name'
         if: runner.os == 'Linux'
       - name: Test each wheel on each Python, and race it
-        run: uv run --no-project python .github/trial/each.py ${{ matrix.order }} race
+        run: uv run --no-project python .github/trial/each.py ${{ matrix.order }} ${{ matrix.races }}
       - name: Test the musl wheels on Alpine
         if: runner.os == 'Linux' && matrix.copy == 1
         run: |
