@@ -11,6 +11,7 @@ The agreed design of `aloy-polling`, with the reasoning behind it. It is the ref
 | `Source` | A fetch function, `def` or `async def`, plus its policy: interval and jitter, timeout, the wait before a retry, how long a value stays fresh, an optional idle timeout, an optional cooldown and expiry, and an optional name used in health reports. A source with no fetch function holds pushed values |
 | `Reading` | An immutable result, fixed when it is handed out: the value, when it was obtained, its age, whether it is fresh, stale or empty, and the error from the latest fetch if that fetch failed |
 | `EmptyReadingError` | The `LookupError` raised by asking an empty reading for its value, its age or its time, or a snapshot that holds one for `oldest_age` or `skew` |
+| `Fetched` | What a fetch returns when its value was already some seconds old, as one from another service is |
 | `Poller` | Runs many sources, each at its own rate, on threads or on an event loop. A context manager that starts and stops them cleanly |
 | `SourceHealth`, `Health` | The state of one source, and of every source a poller runs, as fixed records |
 | `FetchEvent` | What a poller's `on_fetch` hook receives for each finished fetch |
@@ -96,7 +97,7 @@ A source's settings are in seconds, except `jitter`, which is a fraction of the 
 - **A failing source never polls slower than its interval.** An upstream in trouble sees the usual load and a few early retries, no more. Slowing down further while it fails belongs with rates that adapt, which are a candidate for later.
 - **Every fetch has a timeout.** `timeout` defaults to the interval, so a fetch that hangs is recorded as a failure by the time the next poll is due, and cannot stall its source for good. A fetch that needs longer than the interval says so with its own `timeout`.
 - **A reading is fresh for two intervals.** `fresh_for` defaults to twice the interval, so a reading turns stale once a poll has been missed. A push-only source has no interval, so its readings never turn stale unless it sets `fresh_for`.
-- **Age counts from arrival.** A reading's `at` and `age` are measured from when its value arrived: when its fetch finished, or when it was pushed. Which of two readings is newer is still decided by when their fetches started.
+- **Age counts from arrival.** A reading's `at` and `age` are measured from when its value arrived: when its fetch finished, or when it was pushed. A value that was already old by then [comes with its age](#values-that-come-with-an-age). Which of two readings is newer is still decided by when their fetches started.
 
 ## Sources declared on a class
 
@@ -229,6 +230,36 @@ with Poller(flags) as poller:
 - **`at` says when the value was obtained.** The reading's age is counted from that time, so a value saved an hour ago reads as an hour old, and as stale if that is past its freshness window. Without `at`, or with one that is still to come, a pushed value is new. One whose `at` is older than the reading the source holds is dropped.
 - **The first fetch replaces it.** A source starts awake and fetches at once. A seed never replaces a newer reading, since newer never loses to older.
 - **Saving is a few lines.** A subscriber writes each good reading's value and `at` to a file. The package ships no storage.
+
+## Values that come with an age
+
+A service that polls another service gets a value that was already some seconds old. Counted from its arrival, that value would look new, and the promise that a reading says how old its value is would end at the first service. A fetch that knows the age returns it with the value.
+
+```python
+async def fetch_fleet() -> Fetched[dict]:
+    reply = await client.get("http://fleet.internal/status")
+    reply.raise_for_status()
+    body = reply.json()                                       # what that service's reading held
+    return Fetched(body["value"], age=body["age"])
+
+
+fleet = Source(fetch_fleet, name="fleet", interval=1.0, fresh_for=5.0)
+```
+
+Three sources in a chain show the difference. A polls a device, B polls A and C polls B. The device stops answering, and A goes on serving its last good value, as it should. This is what each says 2.15 s later:
+
+| Source | Without the age | With it |
+| --- | --- | --- |
+| A | 2.15 s old, stale | 2.15 s old, stale |
+| B | 0.002 s old, fresh | 2.15 s old, stale |
+| C | 0.001 s old, fresh | 2.15 s old, stale |
+
+- **An age is sent, not a time.** It stays right when the clocks of the two machines disagree. HTTP's `Age` header is in seconds too.
+- **The age counts from the start of the fetch.** The time the reply took is added to it, as HTTP does, so a slow reply never makes a value look newer than it is.
+- **Such a source sets its own `fresh_for`.** The default, twice its own interval, leaves no room for the age that the value arrives with. A source polled every 0.1 s, over one polled every 0.4 s, was stale half the time by default.
+- **`push` takes an age too.** `push(value, age=2.1)` is for a stream from another service. `at` is for a time that this machine recorded, such as that of a saved value, and giving both raises `TypeError`.
+- **An age is 0 or more seconds.** Any other raises `ValueError`, and in a fetch that makes the fetch a failed one.
+- **Everything that uses an age uses this one.** That covers `at`, `status`, `max_age`, `expires_after` and the ages of derived readings.
 
 ## Collecting a history
 
@@ -663,25 +694,45 @@ asyncio.run(main())
 
 ## Patterns the package documentation shows
 
-Four common needs are met by the existing API, and the package documentation gives each a worked example.
+Six common needs are met by the existing API, and the package documentation gives each a worked example.
 
 - **One fetch, many values.** A device's state message often holds several values, such as battery, pose and faults. It is polled as one source and its parts are exposed with `@derived`, so there is one upstream call and each part carries the right age.
 - **An auth token.** A token that expires is itself a polled source. Other fetches in the group read it through `self.token.latest().value`.
 - **Storing readings.** A `Collector` is drained in batches into a database. Recipes cover SQLite, PostgreSQL and a time-series store.
 - **A job on a timer.** A function to run every so often, such as one that clears expired sessions, is a source whose value nobody reads: `Source(clear_sessions, interval=30.0)`. The poller starts and stops it with everything else, its health says whether the last run worked and how long it took, and `refresh()` runs it now. Each process that runs a poller runs the job, so a server with four worker processes runs it four times.
+- **An answer that has not changed.** An upstream that can say so, such as with HTTP's 304, is taken at its word: `if reply.status_code == 304: return flags.latest().value`. The value is kept and its age starts again. Reading the source inside its own fetch does not wait for anything.
+- **A limit on what a client is sent.** `updates()` skips to the newest reading, so `await asyncio.sleep(0.5)` at the end of the loop sends at most two readings a second, each the newest there is, and still sends the first change after a quiet spell at once. Sending only what has changed enough is an `if` in the same loop, against the last value sent.
 
 ## What it does not cover
 
 - **Keys that are read once.** A keyed source suits a key that is read repeatedly, such as a client watching one queue. A one-off lookup from an open-ended space, such as any user ID, would be polled after nobody wants it. That is a keyed cache with expiry and belongs to a caching library.
 - **State shared across processes.** Each process that starts a poller polls independently, which multiplies upstream load and lets workers briefly disagree. One free-threaded process with many threads avoids both. Sharing readings between processes needs an external store.
+- **Carrying messages between services.** HTTP, gRPC or a message broker does that, and finds the other service. A source fetches or is pushed what they bring.
 
 ## Candidates for later
 
 - **A name for a periodic job.** A call such as `every(30.0, clear_sessions)` would say what a job on a timer is more plainly than a source does. It is added only if the recipe for a job as a source reads badly.
 - **Rates that adapt.** A source that polls faster or slower as conditions change. It is hard to define well, and it would only be added in a form whose behaviour is fully visible: the current rate and the reason for it would have to be readable at any time.
-- **Conditional fetches.** A fetch that can answer "unchanged", such as an HTTP request that returns 304, and so renews a reading's age without sending the value again.
+- **Sending only what changed.** A service that polls another could name the version it holds and be sent only the keys of a mapping that changed since. It is the first candidate for 0.2, as [described below](#sending-only-what-changed).
 - **Long-term schedules.** Schedules tied to the wall clock, such as every day at 09:00. They would be a separate tool, and would have to offer something that job schedulers such as APScheduler do not.
 - **A `Recorder`.** A tool that batches readings and hands them to a write function the caller supplies, with a bounded buffer and retries. It is added only if the `Collector` recipes prove fiddly.
+
+### Sending only what changed
+
+The candidate is three names in plain Python that never open a connection. `Feed(source)` answers what has changed in the source's value since a version. `Changes` is one such answer, and carries the value's age. `Replica` applies each answer in turn, and gives a `Fetched` of the whole mapping, ready for a fetch to return.
+
+```python
+feed = Feed(fleet)                                  # in the service that has the data
+changes = feed.since(cursor)                        # the keys set and removed since then
+
+replica = Replica()                                 # in the service that wants it
+fetched = replica.apply(changes)                    # the whole mapping, with its age
+```
+
+- **The receiver asks by version.** A lost answer costs nothing, since the next request names the version the receiver really has. A receiver with no version, one too old, or one from before the sender restarted gets the whole mapping.
+- **It pays off for large collections that change in part.** In a prototype, 200 robots took 32 kB as JSON, 6.1 kB with gzip and 0.4 kB when only the 1% that had changed was sent. A small value, or one that changes throughout, gains nothing.
+- **Plain requests to a load-balanced service gain nothing either.** Each copy of the sender counts its own versions, so with three taking turns every answer was a whole one. A stream stays with one copy and is not affected. A design has to settle whether a version can be made from the content instead.
+- **It stays small.** Changes inside a value, and edits made in two places, are left out.
 
 ## Why it is designed this way
 
