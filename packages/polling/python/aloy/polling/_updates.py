@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import weakref
 from types import TracebackType
-from typing import TYPE_CHECKING, Generic, Self, TypeVar, final
+from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, final
 
 from aloy.polling._reading import Reading, is_change
 from aloy.polling._waits import Wait
@@ -62,6 +64,9 @@ class Updates(Generic[_T]):  # noqa: UP046
         # A task is waiting for the next, with this once it may be woken.
         self._busy = False
         self._wait: Wait | None = None
+        # What the source knows an open stream by.
+        self._key = object()
+        self._open()
 
     def __aiter__(self) -> Self:
         return self
@@ -79,7 +84,7 @@ class Updates(Generic[_T]):  # noqa: UP046
 
     async def aclose(self) -> None:
         """End the stream, also for a task that is waiting for its next reading."""
-        self._closed = True
+        self._close()
         if self._wait is not None:
             self._wait.wake()
 
@@ -115,6 +120,7 @@ class Updates(Generic[_T]):  # noqa: UP046
 
             self._wait = wait
             source._listen(hear)
+            self._open()
             try:
                 while not self._closed and source._held.clock is clock:
                     # Asked first, since a last reading may come before the end.
@@ -123,13 +129,28 @@ class Updates(Generic[_T]):  # noqa: UP046
                     if reading is not None:
                         return reading
                     if over:
-                        self._closed = True
+                        self._close()
                     else:
                         await wait.pause()
                 return None
             finally:
                 self._wait = None
                 source._ignore(hear)
+
+    def _open(self) -> None:
+        """Keep the source awake, unless this has ended."""
+        source, key = self._source, self._key
+        if source._idle_after is None or self._closed or self._is_over():
+            return
+        if key not in source._streams:
+            # One that is dropped is no longer open.
+            let_go = functools.partial(_let_go, source, key)
+            source._streams[key] = weakref.ref(self, let_go)
+        source._touch()
+
+    def _close(self) -> None:
+        self._closed = True
+        _let_go(self._source, self._key)
 
     def __repr__(self) -> str:
         state = "closed" if self._closed else "open"
@@ -159,3 +180,12 @@ class Updates(Generic[_T]):  # noqa: UP046
             return None
         self._last = reading
         return reading
+
+
+def _let_go(source: Source[Any], key: object, _: object = None) -> None:
+    """Keep a source awake no longer for a stream that is closed or dropped.
+
+    Python can call this at any moment, so it takes no lock.
+    """
+    if source._streams.pop(key, None) is not None:
+        source._leave()

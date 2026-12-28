@@ -2,7 +2,7 @@
 
 Data structures the Python standard library lacks, with Rust cores.
 
-> **Status: 0.1, the first release.**
+> **Status: 0.1, the first release series.**
 
 ## Use it when
 

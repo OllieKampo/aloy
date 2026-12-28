@@ -1,6 +1,6 @@
 [package]
 name = "aloy-structures"
-version = "0.1.1"
+version = "0.1.2"
 description = "Python bindings for aloy-structures-core."
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,7 @@ test = false
 doctest = false
 
 [dependencies]
-aloy-structures-core = { path = "core", version = "0.1.1" }
+aloy-structures-core = { path = "core", version = "0.2.0" }
 pyo3 = { workspace = true }
 
 [lints]

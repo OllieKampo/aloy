@@ -1562,7 +1562,9 @@ impl RunningStats {
     }
 
     /// The summary as a dict of plain numbers, which JSON can store and
-    /// RunningStats.from_state rebuilds.
+    /// RunningStats.from_state rebuilds. A window's holds its 'values', and
+    /// a time window's their 'times' beside them, both oldest first. A time
+    /// window that was never pushed to has only its 'duration'.
     ///
     /// Cost: O(1), or O(n) for a window of n values.
     fn state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {

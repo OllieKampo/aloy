@@ -13,9 +13,9 @@ decided, and the rest is Python.
 | --- | --- | --- | --- |
 | G1 | Rust or Python, and the wheel that follows | A tick-jitter benchmark of a prototype scheduler decides it. If Python holds, the package builds without maturin as one `py3-none-any` wheel, and `just wheels` and the release checks accept that as a whole release | Done |
 | G2 | `Source`, `Reading`, `Poller` and `ManualClock` | One test suite passes on threads, on asyncio and in both mixed modes, on GIL and free-threaded interpreters, with no real waits. A reading is fixed, pickles, and raises `EmptyReadingError` while empty | Done |
-| G3 | Every read call, pushed values and the idle timeout | Each guarantee in the design has a test: one fetch in flight, which no waiting caller can cancel, newer never loses to older, a failure is a reading, a closed subscription is no longer demand, stopping the poller releases every waiter, and a poller starts again and takes new sources while it runs | In progress |
+| G3 | Every read call, pushed values and the idle timeout | Each guarantee in the design has a test: one fetch in flight, which no waiting caller can cancel, newer never loses to older, a failure is a reading, a closed subscription is no longer demand, stopping the poller releases every waiter, and a poller starts again and takes new sources while it runs | Done |
 | G4 | Cooldown, expiry, health and the fetch hook | A flood of `refresh()` calls starts one fetch for each cooldown, an expired source reads as empty and is not ready, each health state has a test, and `on_fetch` sees every finished fetch | To do |
-| G5 | `derive`, `snapshot` and `Collector` | A derived reading carries the age and error of its inputs, and a collector's window respects both its limits | To do |
+| G5 | `Fetched`, `derive`, `snapshot` and `Collector` | In a chain of three sources, the last says how old the first one's value is. A derived reading carries the age and error of its inputs, and a collector's window respects both its limits | To do |
 | G6 | `SourceGroup`, with `polled`, `derived` and `pushed` | Two instances of one class have separate sources, and `open`, `close` and `max_concurrent` each have a test | To do |
 | G7 | Keyed sources | A family respects `max_keys` and its idle timeout. This goal moves to 0.2 if it complicates the scheduler | To do |
 | G8 | A scheduler that keeps time | A soak test shows no overlapping fetches and no drift, and each rule of the schedule has a test: a skipped poll, a restarted count, retries that double up to the interval, and the default `timeout` and `fresh_for` | To do |
@@ -25,8 +25,8 @@ decided, and the rest is Python.
 ## Not in this milestone
 
 - Database adapters. `Collector.drain()` and a recipe cover storage.
-- Rates that adapt, conditional fetches and schedules tied to the wall
-  clock. All three are candidates for later.
+- Rates that adapt, schedules tied to the wall clock, and sending another
+  service only what changed. All three are candidates for later.
 - Readings shared between processes, which needs an external store.
 - Streak thresholds on health and a callback for transitions.
   `consecutive_failures` and `subscribe(changed=True)` cover both.

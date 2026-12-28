@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import itertools
 import threading
 from asyncio import _get_running_loop
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
 from functools import partial
 from types import TracebackType
@@ -14,9 +15,9 @@ from typing import Any, Self, final
 
 from aloy.polling._callbacks import LoopCaller, ThreadCaller
 from aloy.polling._clock import REAL_CLOCK, Clock, fetch_here
-from aloy.polling._lanes import LoopLane, ThreadLane
+from aloy.polling._lanes import Lane, LoopLane, ThreadLane
 from aloy.polling._manual_clock import ManualClock
-from aloy.polling._source import NoFetcher, Source
+from aloy.polling._source import Ear, NoFetcher, Source
 from aloy.polling._waits import Wait, check_timeout, refuse_to_block
 
 
@@ -45,7 +46,8 @@ class Poller:
       threads. There are as many as there are fetches running at once, up to
       one for each such source and one more, so a fetch that hangs holds up
       no other source. Leaving the block does not wait for it: it is left to
-      end by itself, and its result is ignored.
+      end by itself, and its result is ignored. A poller that runs its source
+      next does not fetch that again until then.
     - An ``async def`` fetch runs on an event loop, as a task. ``async with``
       uses the loop that is running, and ``with`` a private one on a thread
       of its own. A client that belongs to one loop is therefore best made
@@ -77,10 +79,33 @@ class Poller:
       however old, and return ``True``, or ``False`` if one still has none
       after ``timeout`` seconds or when the poller stops. The ``latest()`` of
       that one says why in its ``error``. ``None`` waits for as long as it
-      takes. O(n) for n sources.
+      takes. A source that is added meanwhile is not waited for. O(n) for n
+      sources.
     - ``wait_until_ready_async(timeout)``: the same, awaited. Use it on a
       running event loop, where the other raises ``RuntimeError``.
+    - ``add(source)``: run a source as well. If the poller is running, that
+      begins at once. A source that it has already is left as it is. O(log n).
+    - ``remove(source)``: run a source no longer, or raise ``KeyError`` if the
+      poller does not have it. Calls that wait for the source return as they
+      do when the poller stops, and its ``updates()`` end. A fetch that is
+      running is not waited for: a blocking one is left to end, an async one is
+      cancelled, and what comes of it is ignored. Callbacks stay subscribed,
+      and are called again once a poller runs the source. O(n).
     - Starting costs O(n) for n sources, and each poll O(log n).
+
+    Any thread or task can add and remove, as can a fetch or a callback. So
+    one poller serves devices that come and go:
+
+    >>> with Poller(load, clock=clock) as poller:
+    ...     poller.add(battery)  # it connects
+    ...     clock.advance(3.0)
+    ...     poller.remove(battery)  # it is gone
+    ...     clock.advance(60.0)
+    ...     battery.latest().age, load.latest().age
+    (63.0, 0.0)
+
+    A poller that has stopped can start again, on threads or on any event
+    loop. Its sources keep what they hold meanwhile.
 
     What code asked for with ``source.subscribe`` is called back on one more
     thread, or on the loop of ``async with``. Leaving the block waits for the
@@ -94,21 +119,24 @@ class Poller:
 
     def __init__(self, *sources: Source[Any], clock: ManualClock | None = None) -> None:
         for source in sources:
-            if not isinstance(source, Source):
-                raise TypeError(
-                    f"a Poller runs Source objects, but was given {source!r}. Wrap "
-                    "a fetch function as Source(read_battery, interval=10.0)"
-                )
+            _check_source(source)
         if clock is not None and not isinstance(clock, ManualClock):
             raise TypeError(
                 f"clock must be a ManualClock, but was {clock!r}. "
                 "Leave it out to poll in real time"
             )
-        self._sources = list(dict.fromkeys(sources))
-        self._unfetched = [each for each in self._sources if each._fetch is None]
+        # Each has a rank, by which those that are due at one moment go first.
+        self._ranks = itertools.count()
+        self._sources = dict(zip(dict.fromkeys(sources), self._ranks, strict=False))
         self._clock: Clock = REAL_CLOCK if clock is None else clock._hand
+        # Held to change any of what follows, and never while a fetch or a
+        # callback is waited for, since either may add a source.
         self._lock = threading.Lock()
         self._running = False
+        # Those that it runs now, each with what fetches it. It takes others
+        # and gives them up until it is to stop.
+        self._run: dict[Source[Any], Lane | None] = {}
+        self._taking = False
         self._threads: ThreadLane | None = None
         self._loop: LoopLane | None = None
         self._caller: ThreadCaller | LoopCaller | None = None
@@ -117,12 +145,6 @@ class Poller:
 
     def __enter__(self) -> Self:
         self._start(ThreadCaller(self._clock))
-        try:
-            if self._loop is not None:
-                self._loop.open()
-        except BaseException:
-            self._stop()
-            raise
         return self
 
     def __exit__(
@@ -136,9 +158,9 @@ class Poller:
     async def __aenter__(self) -> Self:
         self._start(LoopCaller(self._clock, asyncio.get_running_loop()))
         try:
-            if self._loop is not None:
-                self._stay = self._loop.running()
-                await self._stay.__aenter__()
+            assert self._loop is not None
+            self._stay = self._loop.running()
+            await self._stay.__aenter__()
         except BaseException:
             self._stop()
             raise
@@ -151,6 +173,7 @@ class Poller:
         trace: TracebackType | None,
     ) -> None:
         stay, self._stay = self._stay, None
+        self._stop_taking()
         try:
             try:
                 if stay is not None:
@@ -162,26 +185,55 @@ class Poller:
         finally:
             self._stop()
 
+    def add(self, source: Source[Any]) -> None:
+        """Run a source as well, from now on if the poller is running."""
+        _check_source(source)
+        with self._lock:
+            if source in self._sources:
+                return
+            rank = next(self._ranks)
+            if self._taking:
+                source._claim(self, self._clock)
+                try:
+                    self._take(source, rank)
+                    self._open_lanes()
+                except BaseException:
+                    self._let_go(source)
+                    raise
+            self._sources[source] = rank
+
+    def remove(self, source: Source[Any]) -> None:
+        """Run a source no longer, without waiting for a fetch that is running."""
+        _check_source(source)
+        with self._lock:
+            if source not in self._sources:
+                raise KeyError(
+                    f"this poller has no source {source.name!r} to remove. It runs "
+                    "those that it was made with or given by poller.add(source)"
+                )
+            del self._sources[source]
+            if self._taking:
+                self._let_go(source)
+
     def wait_until_ready(self, timeout: float | None) -> bool:
         """Block until every source has a value, and return whether each does."""
         if _get_running_loop() is not None:
             refuse_to_block("poller.wait_until_ready")
-        with self._until_ready("wait_until_ready", timeout) as wait:
+        with self._until_ready("wait_until_ready", timeout) as (wait, is_ready):
             wait.block()
-            return self._is_ready()
+            return is_ready()
 
     async def wait_until_ready_async(self, timeout: float | None) -> bool:
         """Do as ``wait_until_ready`` does, without blocking the event loop."""
-        with self._until_ready("wait_until_ready_async", timeout) as wait:
+        with self._until_ready("wait_until_ready_async", timeout) as (wait, is_ready):
             await wait.pause()
-            return self._is_ready()
-
-    def _is_ready(self) -> bool:
-        return all(source._held.at is not None for source in self._sources)
+            return is_ready()
 
     @contextmanager
-    def _until_ready(self, call: str, timeout: float | None) -> Iterator[Wait]:
-        """Give a wait that ends once each source has a value, or none will."""
+    def _until_ready(
+        self, call: str, timeout: float | None
+    ) -> Iterator[tuple[Wait, Callable[[], bool]]]:
+        """Give a wait for each source to have a value, and what tells if so."""
         if timeout is not None:
             check_timeout(timeout)
         here = fetch_here.get()
@@ -190,68 +242,112 @@ class Poller:
                 f"a fetch of this poller called {call} on it, and would wait for "
                 "itself to end. Call it where the poller is started"
             )
-        empty = set(self._sources)
+        with self._lock:
+            sources = list(self._sources)
+        empty = set(sources)
+
+        def is_ready() -> bool:
+            # Others may still be taking from the set.
+            return all(
+                each not in empty or each._held.at is not None for each in sources
+            )
+
         with Wait(self._clock, timeout) as wait:
 
             def hear(source: Source[Any], ended: object) -> bool:
-                if ended is None:
-                    wait.wake()
-                elif source._held.at is None:
+                if ended is not None and source._held.at is None:
                     return False
+                if ended is None and source in self._sources:
+                    # The poller has stopped.
+                    wait.wake()
                 else:
                     empty.discard(source)
                     if not empty:
                         wait.wake()
                 return True
 
-            ears = {source: partial(hear, source) for source in self._sources}
+            ears: dict[Source[Any], Ear] = {}
             try:
-                for source, ear in ears.items():
+                for source in sources:
+                    ear: Ear = partial(hear, source)
                     with source._lock:
-                        # A source with a value, or with no poller, has no more
-                        # to tell than that.
-                        ended = source if source._fetcher is not None else None
-                        if not ear(ended):
+                        # A source with a value, or that the poller does not
+                        # run, has no more to tell than that.
+                        runs = source._poller is self and source._fetcher is not None
+                        if not ear(source if runs else None):
                             source._ears[ear] = None
+                            ears[source] = ear
                 if not empty:
                     wait.wake()
-                yield wait
+                for source in ears:
+                    source._touch()
+                yield wait, is_ready
             finally:
                 for source, ear in ears.items():
                     source._ignore(ear)
 
     def _start(self, caller: ThreadCaller | LoopCaller) -> None:
-        """Take the sources, and start the threads for the blocking ones."""
-        self._claim()
-        self._caller = caller
+        """Take the sources, and start what fetches them and calls back."""
+        with self._lock:
+            if self._running:
+                raise RuntimeError(
+                    "this poller is running already. Read its sources anywhere, add "
+                    "others with poller.add(source), or run them with a second Poller"
+                )
+            self._running = True
         try:
-            caller.open()
-            for source in self._sources:
-                source._attach(caller)
-            ranked = list(enumerate(self._sources))
-            awaited = [each for each in ranked if each[1]._is_async]
-            blocking = [
-                each
-                for each in ranked
-                if each[1]._fetch is not None and not each[1]._is_async
-            ]
-            if awaited:
-                self._loop = LoopLane(self._clock, awaited)
-            if blocking:
-                self._threads = ThreadLane(self._clock, blocking)
-            # Both, before any fetch starts, since it may ask for another.
-            for lane in (self._loop, self._threads):
-                if lane is not None:
-                    lane.serve()
-            for source in self._unfetched:
-                source._fetcher = NoFetcher()
-            if self._threads is not None:
-                self._threads.open()
+            with self._lock:
+                for source in self._sources:
+                    source._claim(self, self._clock)
+                    self._run[source] = None
+                self._caller = caller
+                caller.open()
+                if isinstance(caller, LoopCaller):
+                    # Even with no use for it yet: any thread may add a source.
+                    self._loop = LoopLane(self._clock)
+                # All, before any fetch starts, since it may ask for another.
+                for source, rank in self._sources.items():
+                    self._take(source, rank)
+                self._open_lanes()
+                self._taking = True
         except BaseException:
             self._stop()
             raise
         # For a program that ends without leaving the block.
         atexit.register(self._stop)
+
+    def _take(self, source: Source[Any], rank: int) -> None:
+        """Fetch a source that is claimed, and call back for it."""
+        assert self._caller is not None
+        source._attach(self._caller)
+        lane: Lane | None = None
+        if source._fetch is None:
+            source._fetcher = NoFetcher()
+        elif source._is_async:
+            lane = self._loop = self._loop or LoopLane(self._clock)
+        else:
+            lane = self._threads = self._threads or ThreadLane(self._clock)
+        self._run[source] = lane
+        if lane is not None:
+            lane.take(source, rank)
+
+    def _open_lanes(self) -> None:
+        """Start to fetch, on whichever threads are needed for the first time."""
+        if self._threads is not None:
+            self._threads.open()
+        if self._loop is not None and isinstance(self._caller, ThreadCaller):
+            self._loop.open()
+
+    def _let_go(self, source: Source[Any]) -> None:
+        """Undo ``_take``, and give up the source."""
+        lane = self._run.pop(source, None)
+        if lane is not None:
+            lane.drop(source)
+        source._part()
+        source._detach()
+        if self._caller is not None:
+            self._caller.forget(source)
+        source._release()
 
     def _stop(self) -> None:
         with self._lock:
@@ -270,16 +366,25 @@ class Poller:
                 elif caller is not None:
                     caller.abandon()
             finally:
-                for source in self._sources:
-                    source._release()
-                self._running = False
+                with self._lock:
+                    for source in self._run:
+                        source._release()
+                    self._run = {}
+                    self._running = False
+
+    def _stop_taking(self) -> None:
+        """Leave the sources as they are, whatever is added or removed."""
+        with self._lock:
+            self._taking = False
 
     def _stop_fetching(self) -> None:
         """Bring no more readings, and release every call that waits for one."""
+        self._stop_taking()
         threads, self._threads = self._threads, None
         loop, self._loop = self._loop, None
-        for source in self._unfetched:
-            source._part()
+        for source, lane in self._run.items():
+            if lane is None:
+                source._part()
         try:
             if threads is not None:
                 threads.close()
@@ -288,7 +393,7 @@ class Poller:
                 if loop is not None:
                     loop.close()
             finally:
-                for source in self._sources:
+                for source in self._run:
                     source._detach()
 
     def __repr__(self) -> str:
@@ -301,21 +406,10 @@ class Poller:
             "a Poller cannot be pickled or copied. Make one where it is needed"
         )
 
-    def _claim(self) -> None:
-        with self._lock:
-            if self._running:
-                raise RuntimeError(
-                    "this poller is running already. Read its sources anywhere, or "
-                    "run other sources with a second Poller"
-                )
-            self._running = True
-        claimed = []
-        try:
-            for source in self._sources:
-                source._claim(self, self._clock)
-                claimed.append(source)
-        except BaseException:
-            for source in claimed:
-                source._release()
-            self._running = False
-            raise
+
+def _check_source(source: object) -> None:
+    if not isinstance(source, Source):
+        raise TypeError(
+            f"a Poller runs Source objects, but was given {source!r}. Wrap a fetch "
+            "function as Source(read_battery, interval=10.0)"
+        )

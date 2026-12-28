@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "aloy"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "aloy-structures-core",
 ]
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "aloy-structures"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aloy-structures-core",
  "pyo3",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "aloy-structures-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "proptest",

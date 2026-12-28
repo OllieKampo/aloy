@@ -13,6 +13,8 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 - `Source.push`, which stores a value that arrives unasked, such as a sensor's message or a value saved by the last run. A source with no fetch function holds only such values. A pushed value never loses to an older one, whichever comes last.
 - `Source.updates`, an async iterator over a source's readings as they come, failures and values that turn stale included. A slow consumer gets the newest, and `changed=True` leaves out what says nothing new.
 - `Source.subscribe`, which calls back with every reading in order, on the poller's own thread or event loop.
+- `Poller.add` and `Poller.remove`, which change what a poller runs, also while it runs. One poller can so serve devices that connect and disconnect.
+- `Source(idle_timeout=...)`, which stops polling a source that nothing has read for that long, and starts again at the next read. An open subscription or a call that waits keeps it polled.
 - `Poller.wait_until_ready`, which waits until every source has a value, and its async twin.
 - `ManualClock`, on which a test runs hours of polls, timeouts included, with no real wait.
 - `Reading`, a value with its age, the time it arrived, its status and the error of the latest fetch. An empty one raises `EmptyReadingError`.

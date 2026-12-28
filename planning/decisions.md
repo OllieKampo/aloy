@@ -7,6 +7,18 @@ replaces and why; do not edit or argue an old one.
 2026-12-27 · In concurrency, `select` given only ticks and tokens keeps waiting, and does not raise `ChannelClosed`. A receiver that fell behind gets the latest tick to fall due, not the first it missed. `close()` ends a tick, and `send` on one raises `TypeError`.
   Why: `select(heartbeat, stop)` is the plainest loop on a timer that stops when told to. The time of a tick is of use only if it is recent. A loop over a tick on another thread needs an end.
 
+2026-12-27 · In polling, a source asleep under its idle timeout fetches at once when it is read only if it has missed a poll. A call that waits keeps its source awake, and a push, or a fetch that reads its own source, does not. A blocking fetch left running by a restart or by `remove` still counts as the source's one fetch in flight. `poller.remove` does not wait for a fetch.
+  Why: a source that a client reads now and then must not be polled more often than its interval. A wait longer than the idle timeout would otherwise hang. A bus or a device that takes one request at a time gets no second one because a program restarted its poller. A call that waited for a stuck fetch would hold up whoever removes a device that has gone.
+
+2026-12-27 · Aloy introduces itself as "Building blocks for Python and Rust", with "Data structures, algorithms and tools" as the second line. This replaces the wording in the entry of 2026-12-22 on packages with no compiled code. Rust still has to earn its place by a benchmark, and that rule stays in `docs/design.md`.
+  Why: the old line, "Small Python packages, with Rust where a benchmark earns it", was long, did not say what the packages are for and left out the crates.
+
+2026-12-27 · In polling 0.1, a fetch may return `Fetched(value, age=...)`, and `push` takes `age=` beside `at=`. The age counts from the start of the fetch. A source whose values come with an age has to set its own `fresh_for`.
+  Why: a source counted age from arrival, so data from another service looked new. In a chain of three sources, a value 2.15 s old read as 0.001 s old and fresh at the end. An age in seconds, unlike a time, does not need two machines' clocks to agree.
+
+2026-12-27 · Keeping data in sync between services belongs in `aloy-polling`, not in a package of its own, and aloy never carries the messages. Sending only what changed, by key and by version, is the first candidate for polling 0.2. A limit on what is sent and an "unchanged" answer are recipes with no API, so conditional fetches leave the list of candidates.
+  Why: it is the same job, a fresh local copy of remote state, and a separate package could not use `Source` or `Reading`. HTTP, gRPC and brokers already carry messages. `updates()` with a sleep already limits what is sent, and a fetch can already return what its source holds. Sending changes cut 32 kB to 0.4 kB when 1% of a collection changed, but it gains nothing on small values, so it can wait.
+
 2026-12-27 · In polling, what `subscribe` and `updates()` return has no public name in 0.1. `help()` on either describes it, and neither pickles nor copies.
   Why: code gets one from a call and closes it, and rarely has to write its type. A name can be added later with nothing broken, and cannot be taken back.
 
