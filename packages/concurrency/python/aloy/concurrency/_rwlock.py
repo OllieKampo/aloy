@@ -65,7 +65,8 @@ class RWLock(_core.RWLock):
     look again, since another may have written in between.
 
     A lock is let go at the latest once what ``read()`` or ``write()`` returned is
-    thrown away. So Ctrl-C leaves no ``RWLock`` held, whenever it comes.
+    thrown away. So Ctrl-C leaves no ``RWLock`` held, whenever it comes. In an
+    ``async with``, the error can keep the lock held until it has been dealt with.
 
     A lock is made to be shared between threads and tasks, on free-threaded
     builds too. It guards what a program agrees that it guards, and stops nobody

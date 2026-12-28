@@ -8,9 +8,11 @@ import sys
 import threading
 import weakref
 from collections.abc import Callable
+from decimal import Decimal
 from fractions import Fraction
 from functools import partial
 from typing import Any
+from unittest.mock import ANY
 
 import pytest
 from hypothesis import given
@@ -141,7 +143,8 @@ class TestAtomicInt:
         assert count != "1"
         assert count is not None and count != None  # noqa: E711
         assert {count: "found"}[count] == "found"
-        for number in (1, 1.0, True):
+        assert count == ANY
+        for number in (1, 1.0, True, Fraction(1), Decimal(1), 1j):
             with pytest.raises(TypeError, match=r"compare count\.value"):
                 count == number  # noqa: B015
             with pytest.raises(TypeError, match=r"compare count\.value"):

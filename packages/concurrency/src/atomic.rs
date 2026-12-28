@@ -158,22 +158,23 @@ impl AtomicInt {
     fn __richcmp__(
         slf: &Bound<'_, Self>,
         other: &Bound<'_, PyAny>,
-        op: CompareOp,
+        _op: CompareOp,
     ) -> PyResult<Py<PyAny>> {
+        static NUMBER: PyOnceLock<Py<PyType>> = PyOnceLock::new();
         let py = slf.py();
-        if other.is_instance_of::<PyInt>() || other.is_instance_of::<PyFloat>() {
+        if other.is_instance_of::<PyInt>()
+            || other.is_instance_of::<PyFloat>()
+            || other.is_instance(NUMBER.import(py, "numbers", "Number")?)?
+        {
             return Err(PyTypeError::new_err(format!(
                 "an AtomicInt holds a number and is not one, so it cannot be compared with {}; \
                  compare count.value",
                 describe(other)
             )));
         }
-        let equal = match op {
-            CompareOp::Eq => slf.is(other),
-            CompareOp::Ne => !slf.is(other),
-            _ => return Ok(py.NotImplemented()),
-        };
-        Ok(equal.into_pyobject(py)?.to_owned().into_any().unbind())
+        // The other object may have an answer of its own. If not, Python
+        // compares by identity.
+        Ok(py.NotImplemented())
     }
 
     fn __hash__(slf: &Bound<'_, Self>) -> usize {

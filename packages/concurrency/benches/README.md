@@ -221,7 +221,7 @@ of five machines and Windows of two, and Linux on ARM is one:
 | Update a reference | 204 / 0.5 / 0.5 | 194 / 0.5 / 0.7 | 186 / 0.4 / 0.4 | 202 / 0.4 / 0.6 | 384 / 0.5 / 0.4 | 420 / 0.6 / 0.5 | 263 / 0.6 / 0.5 | 280 / 0.6 / 0.6 |
 | Update a reference, 4 threads | 189 / 0.5 / 0.5 | 1,082 / 0.3 / 0.6 | 188 / 0.4 / 0.5 | 1,091 / 0.2 / 0.6 | 397 / 0.6 / 0.4 | 1,375 / 0.7 / 0.5 | 271 / 0.6 / 0.5 | 1,021 / 0.3 / 0.6 |
 
-- **Python 3.15 made its own lock faster.** With the GIL, a lock took 1.5 to 1.7
+- **Python 3.15 made its own lock faster.** With the GIL, a lock took 1.4 to 1.8
   times as long as `add` there, and 1.8 to 2.4 times without it. Before 3.15 it
   took 2.0 to 3.3 times. On one machine `with lock: count += 1` took 71 ns
   on 3.14 and 52 on 3.15, and `add` 30 and 31. Even `set.add(1)`, which has no
@@ -234,6 +234,10 @@ of five machines and Windows of two, and Linux on ARM is one:
 - **To replace the object is what pays for that.** An `update` takes about twice
   as long as one by hand under a lock. Four threads that do nothing else, without
   the GIL, often find that another was first and call `fn` again.
+- **Macs give the same picture.** On one ARM and one Intel Mac, a lock took 2.4
+  and 2.5 times as long as `add` with the GIL on 3.14, 1.75 and 1.8 times on 3.15,
+  and at least 2.1 times without the GIL. To read a reference with one thread it
+  took at least 3.5 times as long.
 
 ## RWLock
 
@@ -270,6 +274,8 @@ are readerwriterlock and `threading.Lock`. On a task they are aiorwlock and
 - **Turns keep both sides going.** Four threads wrote for 0.2 ms again and again,
   for 1.2 s, beside one that read. It got to read 1,868 times. With
   readerwriterlock's `RWLockWrite`, which puts writers first, it did so twice.
+- **Macs meet the gate too.** On one of each kind, a read with readerwriterlock
+  took 4.2 to 4.7 times as long on 3.14, and 2.1 to 2.6 times on 3.15.
 
 ## tick
 
