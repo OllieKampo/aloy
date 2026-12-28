@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-28 · In polling, a `cooldown` longer than the `interval` raises `ValueError`. The cooldown stays with the source when its poller starts again or when it moves to another. `expires_after` may be shorter than `fresh_for`, and a value then goes from fresh to empty. A pushed value that is already older than `expires_after` is ignored.
+  Why: a cooldown longer than the interval would quietly set the rate in its place. The upstream is the same whichever poller asks it. A default `fresh_for` of two intervals should not have to be set again to give a source an expiry, and a value too old to serve must not be served because it came late.
+
 2026-12-27 · In concurrency, `select` given only ticks and tokens keeps waiting, and does not raise `ChannelClosed`. A receiver that fell behind gets the latest tick to fall due, not the first it missed. `close()` ends a tick, and `send` on one raises `TypeError`.
   Why: `select(heartbeat, stop)` is the plainest loop on a timer that stops when told to. The time of a tick is of use only if it is recent. A loop over a tick on another thread needs an end.
 

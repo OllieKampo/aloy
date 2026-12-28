@@ -36,6 +36,10 @@ from aloy.polling._waits import Wait
 
 log = logging.getLogger("aloy.polling")
 
+# How much sooner a fetch can start than its cooldown says, in nanoseconds. A
+# schedule in seconds cannot tell a time that is far off to the last one.
+MOMENT = 1000
+
 
 class Fetch:
     """One run of a source's fetch function.
@@ -125,6 +129,10 @@ class Fetch:
 
     def _settle(self, change: Callable[[Held], Held]) -> None:
         with self.source._lock:
+            # The function has returned, so a poller that takes the source from
+            # now on can call it, though this thread has yet to clear up.
+            if self.source._running is self:
+                self.source._running = None
             if not self.over:
                 self._store(change)
 
@@ -222,9 +230,9 @@ class Lane:
                 if isinstance(ended, Pushed):
                     heard = enough is not None and enough()
                 elif fetch and ended is fetch and not fetch.will_do(enough):
-                    # The next will do. If this one hangs, there is none.
-                    heard = fetch.hangs
-                    fetch.again = not heard
+                    # The next will do, if there can be one, and in time.
+                    fetch.again = not fetch.hangs
+                    heard = fetch.hangs or wait.ends_before(source._cooled)
                 else:
                     heard = True
                 if heard:
@@ -242,6 +250,9 @@ class Lane:
                 wait.wake()
             elif not joins:
                 self._want(source)
+                if wait.ends_before(source._cooled):
+                    # Another fetch cannot come in time, so there is no waiting.
+                    wait.wake()
             return hear
 
     def wake(self, source: Source[Any]) -> None:
@@ -256,7 +267,7 @@ class Lane:
         That is a new fetch, or the end of the time of one that is running.
         """
         with self.lock:
-            _, entry = self.entries.get(key, (0, None))
+            rank, entry = self.entries.get(key, (0, None))
             if entry is None or self.stopped:
                 return None
             if isinstance(entry, Fetch):
@@ -273,7 +284,13 @@ class Lane:
                     entry._asleep = True
                     self.schedule.remove(key)
                     return None
+                if entry._cooled - self.clock.now() > MOMENT:
+                    # The last fetch began late, and this waits as long.
+                    self._drop(key)
+                    self._schedule(entry, rank, self.now())
+                    return None
                 entry._running = fetch = Fetch(entry, self)
+                entry._cooled = fetch.began[0] + entry._cooldown
             self.wanted.discard(entry)
             self._note(fetch)
             return fetch
@@ -319,7 +336,9 @@ class Lane:
             self.entries[fetch.deadline] = (-1, fetch)
 
     def _schedule(self, source: Source[Any], rank: int, due: float) -> int:
+        """Poll a source from then on, or from the end of its cooldown."""
         source._asleep = False
+        due = max(due, source._cooled / SECOND)
         key = self.schedule.add(source._interval, due)
         self.entries[key] = (rank, source)
         self.keys[source] = key
@@ -339,7 +358,7 @@ class Lane:
         self._drop(key)
         now = self.now()
         key = self._schedule(source, rank, now)
-        if self.driven:
+        if self.driven and source._cooled / SECOND <= now:
             # Not left for the clock, which may not be advanced meanwhile.
             self.schedule.start(key, now)
             self._start(key, now)

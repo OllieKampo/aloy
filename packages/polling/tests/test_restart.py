@@ -8,6 +8,7 @@ from collections.abc import Iterator
 import pytest
 
 from aloy.polling import ManualClock, Poller, Reading, Source
+from aloy.polling._lanes import Fetch, Lane
 
 from .worlds import HOUR, LIMIT, World, four_ways, wait_until
 
@@ -150,6 +151,29 @@ def test_a_push_outranks_the_error_of_a_fetch_left_running(stuck: Stuck) -> None
     with Poller(source):
         assert source.refresh().error is None
         assert source.latest().value == -1
+
+
+def test_a_fetch_that_has_given_its_value_holds_up_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    go, end = threading.Event(), Lane.end
+
+    def end_late(lane: Lane, fetch: Fetch) -> None:
+        # The thread of the first poller stops just before it has cleared up.
+        assert lane.by_hand is not None or go.wait(LIMIT)
+        end(lane, fetch)
+
+    monkeypatch.setattr(Lane, "end", end_late)
+    clock = ManualClock()
+    source = Source(lambda: 1, interval=10.0)
+    try:
+        with Poller(source) as poller:
+            assert poller.wait_until_ready(LIMIT)
+        with Poller(source, clock=clock):
+            clock.advance(3.0)
+            assert source.latest().age == 3.0
+    finally:
+        go.set()
 
 
 def test_a_fetch_left_running_is_not_overlapped_by_another_poller(

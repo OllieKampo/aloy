@@ -172,7 +172,7 @@ class Updates(Generic[_T]):  # noqa: UP046
         source, last = self._source, self._last
         held = source._held
         reading = source._read(held)
-        wait.end_at(source._turns_stale(held) if reading.status == "fresh" else None)
+        wait.end_at(source._changes_at(held, reading.status))
         if held.news == self._news and (last is None or reading.status == last.status):
             return None
         self._news = held.news

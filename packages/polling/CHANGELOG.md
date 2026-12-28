@@ -14,6 +14,8 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 - `Source.updates`, an async iterator over a source's readings as they come, failures and values that turn stale included. A slow consumer gets the newest, and `changed=True` leaves out what says nothing new.
 - `Source.subscribe`, which calls back with every reading in order, on the poller's own thread or event loop.
 - `Poller.add` and `Poller.remove`, which change what a poller runs, also while it runs. One poller can so serve devices that connect and disconnect.
+- `Source(cooldown=...)`, which keeps any two fetches of a source at least that far apart, however many callers ask for one. A call that cannot be served within its `timeout` returns at once.
+- `Source(expires_after=...)`, which drops a value once it is that old, so that no caller is served one that it must not trust any more. The source then reads as empty, with the error that says why nothing newer came, and subscribers and `updates()` hear of it.
 - `Source(idle_timeout=...)`, which stops polling a source that nothing has read for that long, and starts again at the next read. An open subscription or a call that waits keeps it polled.
 - `Poller.wait_until_ready`, which waits until every source has a value, and its async twin.
 - `ManualClock`, on which a test runs hours of polls, timeouts included, with no real wait.

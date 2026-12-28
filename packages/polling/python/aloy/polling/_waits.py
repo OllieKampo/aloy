@@ -76,6 +76,10 @@ class Wait:
         """Whether the time is up."""
         return self._until is not None and self._clock.now() >= self._until
 
+    def ends_before(self, then: int) -> bool:
+        """Return whether the time is up before that moment."""
+        return self._until is not None and self._until < then
+
     def end_at(self, until: int | None) -> None:
         """Set when the next wait is up, in the clock's nanoseconds."""
         self._until = until
