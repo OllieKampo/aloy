@@ -4,6 +4,12 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-28 · In concurrency, readers and writers of an `RWLock` take turns: a waiting writer holds back new readers, and after a writer the readers that wait go before the next. To ask for a lock that the thread or task holds raises `RuntimeError`, even to read twice. There is no way to turn a read lock into a write lock. An `AtomicInt` that is compared with a number raises `TypeError`, as `count += 1` does.
+  Why: writers first, as the design had it, starved readers in a trial. A second read works until a writer comes in between, and then hangs. Two readers who both waited to write would wait for each other. `count == 5` would always be false, and hide the missing `.value`.
+
+2026-12-28 · In concurrency, the object that an `AtomicRef` holds is in a slot of its Python class, and Rust replaces it there under a lock. Python reads a slot with no lock and no call.
+  Why: settings are read far more than they are replaced. Behind a lock in Rust, a read took three times as long, and with four threads and no GIL longer than behind a `threading.Lock`. To replace the object now takes twice as long as by hand under a lock, some 0.15 µs.
+
 2026-12-28 · In concurrency, a task whose calls find a value each time lets the other tasks run once about 10 ms have gone by. A call with `timeout=0` never does. A tick on a task is as late as asyncio's own timers, up to 16 ms on Windows. Whether a call may block an event loop is judged by the call, not by what the channel holds, so a plain loop over a closed channel is refused too.
   Why: a thread that sent without a pause froze every other task, and giving way costs 1%. A finer tick would take a hidden thread behind every event loop. A blocking call that fails only once the channel is empty passes its test and freezes the program later.
 

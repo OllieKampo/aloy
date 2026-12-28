@@ -30,8 +30,11 @@ class RWLock(_core.RWLock):
     >>> total()
     10
 
-    For a read that takes less than a few microseconds a ``threading.Lock`` is
-    faster, however many read. For settings, or anything else that is small
+    It pays when reads would hold each other up. With the GIL, that is when they
+    wait, as for a file, since only one thread runs Python at a time anyway. On a
+    free-threaded build, it is also when each takes more than about a
+    microsecond. For shorter reads, or if writes are common, a
+    ``threading.Lock`` is faster. For settings, or anything else that is small
     enough to copy, use an ``AtomicRef``, whose readers never wait.
 
     Calls and their cost:

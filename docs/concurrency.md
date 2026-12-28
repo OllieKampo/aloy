@@ -159,14 +159,33 @@ source, value = select(results, token)         # one limit over many receives
 - **A task that never has to wait still gives way.** A thread can send faster than a task receives, and each receive then ends at once. A task that loops over the channel would never let another run: in a trial, a timer beside it stood still for as long as the thread kept sending. So once the tasks of an event loop have gone on for some 10 ms without a wait, the next call lets the others have a turn first. If its values suddenly take longer to handle, that is up to eight values late. A call with `timeout=0` never does.
 - **One rule for `timeout`.** Every call that waits for a channel, a token or an `RWLock` takes one, in seconds, and raises `TimeoutError` at the limit. With none it waits for as long as it takes, and with 0 it does not wait. A negative one raises `ValueError`, as in `aloy-polling`. `CancelToken.wait` is the exception, since its return value says what happened.
 - **Ctrl-C ends a wait.** A call that blocks the main thread raises `KeyboardInterrupt` promptly, on every system.
+- **On Python 3.14, Ctrl-C can leave a lock held.** If it comes in the very moment that a `with` statement has taken a lock, that Python can skip giving it back. It does so for `threading.Lock` too, and Python 3.12 and 3.15 did not in 6,000 tries each. A program that goes on after a `KeyboardInterrupt` should not use the locks its main thread was taking.
 
 ## Shared state
 
-- **Atomics replace a lock around one number.** On free-threaded Python `count += 1` is not safe, and a lock around it is slow. `AtomicInt` holds a 64-bit integer. `add` returns the new value, and raises `OverflowError` and changes nothing if it would not fit.
-- **`value` is read-only.** `count.value += 1` would read and write in two steps and lose counts, so it raises an error that points to `add`. `set` returns the value it replaced, so a counter is read and reset in one step. `compare_and_set(expected, new)` changes the value only if nobody else has.
-- **`AtomicRef` compares by identity.** `compare_and_set` expects the very object that was read, not one that equals it. `update(fn)` replaces the object with `fn(object)`. It runs `fn` again if another thread got in first, so `fn` must have no side effects.
-- **Settings that are read often belong in an `AtomicRef`.** Readers take no lock, and a writer swaps in a changed copy. `RWLock` is for a structure too large to copy.
-- **`RWLock` prefers writers.** A waiting writer holds back new readers, so a stream of readers cannot starve it. The lock is not reentrant. Both sides take a timeout, and `read_async()` and `write_async()` are used with `async with`.
+| Call | What it does |
+| --- | --- |
+| `AtomicInt(value=0)`, `AtomicRef(value)` | Holds a 64-bit integer, or a reference to one object |
+| `value` | What it holds, to read only |
+| `add(delta)` | Adds to an `AtomicInt`, and returns the new value |
+| `set(value)` | Replaces the value, and returns the one it replaced |
+| `compare_and_set(expected, new)` | Replaces the value if it is `expected`, and returns whether it was |
+| `update(fn)` | Replaces the value with `fn(value)`, and returns the new one |
+| `RWLock()` | Makes a lock that nobody holds |
+| `with lock.read():`, `async with lock.read_async():` | Holds it beside other readers |
+| `with lock.write():`, `async with lock.write_async():` | Holds it alone |
+
+- **Atomics replace a lock around one value.** `count += 1` is not safe between threads, and a lock around it takes at least twice as long. `add` raises `OverflowError` and changes nothing if the sum does not fit in 64 bits.
+- **Every change returns a value of its own.** No other thread can come between the change and what it returns. So `add` hands out numbers, and `set(0)` reads a counter and resets it in one step.
+- **`value` is read-only.** `count.value += 1` would read and write in two steps and lose counts, so it raises an error that points to `add`.
+- **An `AtomicInt` is not a number.** `count += 1` and `count == 5` raise `TypeError` and name the right call. An atomic equals only itself, as any object that changes should, so a comparison with a number would always be false and hide a mistake.
+- **`AtomicRef` compares by identity.** `compare_and_set` expects the very object that was read, not one that equals it.
+- **`update` may run `fn` more than once.** It runs it again if another thread got in first, so `fn` must have no side effects. If `fn` raises, nothing changes.
+- **Settings that are read often belong in an `AtomicRef`.** Readers take no lock, and a writer swaps in a changed copy. The object is in a slot of a Python class, so to read it costs as much as any attribute. `RWLock` is for a structure too large to copy.
+- **Readers and writers take turns.** A waiting writer holds back new readers, so a stream of readers cannot starve it. Once a writer has finished, the readers that wait by then go before the next writer, so a stream of writers cannot starve them either. In a trial of 1.2 s beside four busy writers, a reader got in twice with readerwriterlock's writer-first lock, and 1,868 times with this one.
+- **A lock is taken once.** A thread or task that asks for a lock it holds gets a `RuntimeError`, even to read twice. A second read would work until a writer came in between, and then wait for itself for ever. There is no way to turn a read lock into a write lock for the same reason: two readers who both tried would wait for each other.
+- **A plain `Lock` is often faster.** An `RWLock` takes twice as long to take and give back, so it pays only when reads would hold each other up. With the GIL, that is when they wait, as for a file. Reads that only run Python take turns anyway. On a free-threaded build it is also when each takes more than about 1 µs. If one turn in 20 is a write, a `Lock` was twice as fast for reads of 0.1 µs, and the `RWLock` 2.6 times as fast for reads of 4 µs.
+- **None of them leaves its process.** A copy would no longer be shared, so to copy or pickle one raises `TypeError`.
 - **`ConcurrentMap` exists for compound steps.** A plain dict is already safe for single operations. This map has a dict's calls and adds two, which are easy to get wrong by hand. `update_value(key, fn, default=...)` replaces a value with `fn(value)`, and raises `KeyError` for a missing key with no default. `get_or_insert(key, make)` returns the value, and calls `make` for a missing key once, however many threads ask.
 - **A slow function holds up its own key alone.** While `fn` or `make` runs, other changes to that key wait, and changes to other keys and all reads go on. If the function raises, the map is unchanged. The function may read the map but not change it, which raises `RuntimeError` where it would otherwise deadlock.
 - **The map has no async twins and no timeouts.** It waits only while another thread runs a function on the same key, so the functions should be short, and a task may use it as it uses a dict.

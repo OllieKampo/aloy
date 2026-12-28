@@ -79,8 +79,9 @@ class AtomicRef(_core.AtomicRef[_T]):
 
     Use it for something that is read often and replaced now and then, such as
     a program's settings, a routing table or a loaded model. A reader gets the
-    whole of the old object or the whole of the new one, and never waits while
-    a new one is made. For an object too large to copy, use an ``RWLock``.
+    whole of the old object or the whole of the new one, never waits while a
+    new one is made, and pays no more than for any attribute. For an object too
+    large to copy, use an ``RWLock``.
 
     >>> config = AtomicRef({"debug": False, "limit": 10})
     >>> config.value["limit"]
