@@ -106,7 +106,7 @@ with index.write():                                  # one writer, alone
 
 ## Waiting on several at once
 
-`select` waits on any number of channels and tokens, and returns `(source, value)`. For a token the value is `None`.
+`select` waits on any number of channels and tokens, and returns `(source, value)`. For a token the value is `None`. `select_async` is its twin for tasks, and the two share the order of choices described below.
 
 - **A set token always comes first.** A worker told to stop does so before it takes another job, however many are waiting.
 - **No channel is starved.** Among the channels that are ready, `select` takes from the one it has gone longest without choosing. A quiet channel is served within as many calls as there are channels, whatever the backlog beside it, and a test sees the same order every time. Each channel remembers when it was last chosen, so threads that select on the same channels share the order.
@@ -147,6 +147,7 @@ source, value = select(results, token)         # one limit over many receives
 - **Missed ticks are not saved up.** A receiver that falls behind gets one tick, not a backlog, and the next is due on schedule. The one it gets is the latest to fall due, not the first it missed, so its time is never older than one interval.
 - **Nothing runs behind it.** Whoever waits on a tick works out when it is due, so there is no thread to stop, and a tick that is no longer wanted is simply dropped. A tick cannot be sent to: `send` raises `TypeError`. `close()` ends it, and with it a loop over it on another thread.
 - **A tick wakes its receiver on time.** Windows ends most waits up to 16 ms late, and macOS 70 ms or more, to save power. A wait for a tick uses a finer timer on both, and so does a `select` that has one among its sources. A `timeout` and a token's deadline do not, since a limit that is a little late does no harm.
+- **On a task, a tick is as late as asyncio's own timers.** That is up to 2 ms on Linux, 4 on a Mac and 16 on Windows, as for `asyncio.sleep`. A finer wait would take a hidden thread behind every event loop, which a heartbeat does not need.
 - **A test passes its own channel.** Code that takes its heartbeat as an argument is given an ordinary `Channel` in a test, which sends when it likes. No fake clock is needed.
 - **A tick is a signal, not a job.** Work that needs a timeout, retries or health on a schedule belongs to `aloy-polling`.
 

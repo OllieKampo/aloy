@@ -1,6 +1,7 @@
 """What the tests of the asyncio calls share: event loops, and tasks."""
 
 import asyncio
+import signal
 import threading
 import time
 from collections.abc import Callable, Coroutine
@@ -65,3 +66,31 @@ def in_a_loop_of_its_own(main: Callable[[], Main]) -> threading.Thread:
     thread = threading.Thread(target=lambda: on_asyncio(main()), daemon=True)
     thread.start()
     return thread
+
+
+class Interrupted(Exception):
+    """What a signal's handler raises, as it does for Ctrl-C."""
+
+
+def interrupting(work: Callable[[], object]) -> int:
+    """Repeat work until it ends by itself, and interrupt it 0.1 ms after it begins.
+
+    It returns how often it did. Windows has no such timer.
+    """
+
+    def interrupt(*_: object) -> None:
+        raise Interrupted
+
+    interruptions = 0
+    before = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        while True:
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 1e-4)
+                work()
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                return interruptions
+            except Interrupted:
+                interruptions += 1
+    finally:
+        signal.signal(signal.SIGALRM, before)

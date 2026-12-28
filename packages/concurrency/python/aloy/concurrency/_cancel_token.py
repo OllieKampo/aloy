@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from aloy.concurrency import _core
+from aloy.concurrency._core import Pending
 
 
 class CancelToken(_core.CancelToken):
-    """A stop signal for any number of threads, with an optional time limit.
+    """A stop signal for threads and asyncio tasks, with an optional time limit.
 
     Use it to tell every worker to stop, or to give all the steps of a
     request one deadline. A value sent to a ``Channel`` reaches one receiver,
@@ -36,8 +37,8 @@ class CancelToken(_core.CancelToken):
 
     Calls and their cost:
 
-    - ``cancel()``: set the token, which wakes every thread that waits on it.
-      Setting it again does no harm. O(1) per thread that waits.
+    - ``cancel()``: set the token, which wakes every thread and task that
+      waits on it. Setting it again does no harm. O(1) for each of them.
     - ``token.cancelled``: whether it is set, by ``cancel()`` or by its
       timeout. O(1).
     - ``token.remaining``: the seconds left until its timeout sets it, such as
@@ -46,18 +47,30 @@ class CancelToken(_core.CancelToken):
     - ``wait(timeout=None)``: wait until the token is set, and return whether
       it is. With a ``timeout`` in seconds, the answer is ``False`` once that
       has passed. It does not raise ``TimeoutError``. O(1).
+    - ``await wait_async(timeout=None)``: the same in an asyncio task, while
+      other tasks run. O(1).
 
-    A token is set once and stays set. It cannot be cleared, so no thread can
-    miss it. A ``timeout`` that is negative, or longer than 1e9 seconds,
-    raises ``ValueError``. 0 makes a token that is set from the start.
+    A token is set once and stays set. It cannot be cleared, so nobody can miss
+    it. A ``timeout`` that is negative, or longer than 1e9 seconds, raises
+    ``ValueError``. 0 makes a token that is set from the start.
 
-    A token is made to be shared between threads, on free-threaded builds
-    too: every call is atomic. No thread runs behind a timeout, so a token
-    that is no longer wanted can simply be dropped. ``wait`` blocks its
-    thread, so do not call it from an asyncio task. A token stays in its
+    A token is made to be shared between threads and tasks, on free-threaded
+    builds too: every call is atomic. No thread runs behind a timeout, so a
+    token that is no longer wanted can simply be dropped. A token stays in its
     process: it cannot be copied or pickled, and it equals only itself.
     """
 
     # What a traceback, a repr or a help page names is the public path.
     __module__ = "aloy.concurrency"
     __slots__ = ()
+
+    async def wait_async(self, timeout: float | None = None) -> bool:
+        """Wait in an asyncio task until the token is set. Returns whether it is.
+
+        It is wait() for a task: other tasks run while this one waits. timeout
+        is in seconds, and the answer is False once it has passed.
+
+        Cost: O(1).
+        """
+        begun = self._begin_wait(timeout)
+        return await begun if type(begun) is Pending else begun

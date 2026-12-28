@@ -159,7 +159,7 @@ def test_a_closed_tick_gives_nothing_more_even_if_it_is_due() -> None:
     assert len(heartbeat) == 0
     assert list(heartbeat) == []
     with pytest.raises(
-        ChannelClosed, match=r"no more will come; receive with `for due"
+        ChannelClosed, match="no more will come; loop over the tick, which ends"
     ):
         heartbeat.receive(timeout=0)
 

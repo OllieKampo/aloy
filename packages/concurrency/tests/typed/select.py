@@ -2,7 +2,7 @@
 
 from typing import Any, assert_type
 
-from aloy.concurrency import CancelToken, Channel, select, tick
+from aloy.concurrency import CancelToken, Channel, select, select_async, tick
 
 
 def the_value_has_the_type_that_every_channel_shares(
@@ -46,3 +46,19 @@ def mismatches_are_refused(channel: Channel[str]) -> None:
     select(channel, 1.0)  # type: ignore[call-overload]
     _, value = select(channel)
     takes_a_number(value)  # type: ignore[arg-type]
+
+
+async def the_value_has_the_same_type_in_asyncio(
+    texts: Channel[str], numbers: Channel[int], stop: CancelToken
+) -> None:
+    source, text = await select_async(texts, stop, timeout=1)
+    assert_type(text, str)
+    if source is texts:
+        takes_text(text)
+    either, value = await select_async(texts, numbers, stop)
+    assert_type(value, Any)
+    if either is numbers:
+        takes_a_number(value)
+    _, due = await select_async(tick(1.0), stop)
+    assert_type(due, float)
+    await select_async([texts])  # type: ignore[call-overload]

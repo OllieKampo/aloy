@@ -22,6 +22,7 @@ fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<tick::Ticks>()?;
     module.add_class::<task::Pending>()?;
     module.add_function(wrap_pyfunction!(select::select, module)?)?;
+    module.add_function(wrap_pyfunction!(select::begin_select, module)?)?;
     module.add(
         "ChannelClosed",
         module.py().get_type::<channel::ChannelClosed>(),

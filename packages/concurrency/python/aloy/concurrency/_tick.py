@@ -43,20 +43,23 @@ def tick(interval: float) -> Channel[float]:
     - ``receive()`` and ``for due in heartbeat``: wait until the next tick is
       due. Each tick goes to one receiver. O(1).
     - ``receive_many(limit)``: gives a list of one tick. O(1).
+    - ``await receive_async()`` and ``async for due in heartbeat``: the same in
+      an asyncio task. It is as late as asyncio's own timers are, which on
+      Windows can be 16 ms. The wait of a thread is finer.
     - ``send(value)``: raises ``TypeError``, since a tick receives from the
       clock alone. In a test, pass a plain ``Channel`` in place of a tick, and
       send when you like.
     - ``close()``: ends it, and every loop over it, also on other threads. A
-      tick that is due by then is gone. O(1) per thread that waits.
+      tick that is due by then is gone. O(1) for each that waits.
     - ``len(heartbeat)``: 1 if a tick is due that nobody has received, or
       else 0. O(1).
 
     An ``interval`` that is not from 1e-6 to 1e9 seconds raises
     ``ValueError``.
 
-    A tick can be shared between threads, on free-threaded builds too. No
-    thread runs behind it: whoever waits sleeps until the next one is due. So
-    there is nothing to stop, and a tick that is no longer wanted can simply
-    be dropped.
+    A tick can be shared between threads and tasks, on free-threaded builds
+    too. No thread runs behind it: whoever waits sleeps until the next one is
+    due. So there is nothing to stop, and a tick that is no longer wanted can
+    simply be dropped.
     """
     return _Ticks(interval)

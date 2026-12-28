@@ -5,7 +5,6 @@ import contextlib
 import contextvars
 import gc
 import random
-import signal
 import subprocess
 import sys
 import threading
@@ -22,6 +21,7 @@ from aloy.concurrency import Channel, ChannelClosed
 from .tasks import (
     asleep,
     in_a_loop_of_its_own,
+    interrupting,
     on_asyncio,
     on_each_loop,
     turns,
@@ -30,6 +30,9 @@ from .tasks import (
 from .threads import LONG, finish, start, still_waits
 
 type Run = Callable[[Coroutine[Any, Any, object]], None]
+
+# Python can only warn of an error in a task that it throws away.
+pytestmark = pytest.mark.filterwarnings("error")
 
 
 # Both ways between threads and tasks.
@@ -558,23 +561,6 @@ def test_threads_and_tasks_whose_waits_are_cut_short_lose_and_repeat_nothing(
     assert sorted(received) == list(range(5 * each))
 
 
-class Interrupted(Exception):
-    pass
-
-
-def interrupting(work: Callable[[], object]) -> int:
-    """Repeat work until it ends by itself, interrupting it 0.1 ms after it begins."""
-    interruptions = 0
-    while True:
-        try:
-            signal.setitimer(signal.ITIMER_REAL, 1e-4)
-            work()
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            return interruptions
-        except Interrupted:
-            interruptions += 1
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no interval timer")
 def test_a_signal_that_comes_as_a_task_is_woken_loses_nothing() -> None:
     # Waking a task runs asyncio's Python code, where a handler can raise.
@@ -593,18 +579,11 @@ def test_a_signal_that_comes_as_a_task_is_woken_loses_nothing() -> None:
         async for value in outward:
             got_out.append(value)
 
-    def interrupt(*_: object) -> None:
-        raise Interrupted
-
     others = [in_a_loop_of_its_own(send), in_a_loop_of_its_own(receive)]
     values = iter(range(count))
-    before = signal.signal(signal.SIGALRM, interrupt)
-    try:
-        # Neither of these loops runs Python code between two calls.
-        assert interrupting(lambda: received.extend(inward)) > 10
-        sending = interrupting(lambda: deque(map(outward.send, values), maxlen=0))
-    finally:
-        signal.signal(signal.SIGALRM, before)
+    # Neither of these loops runs Python code between two calls.
+    assert interrupting(lambda: received.extend(inward)) > 10
+    sending = interrupting(lambda: deque(map(outward.send, values), maxlen=0))
     assert received == list(range(count))
     # The task has to be awake for all that were sent, or it sleeps on here.
     until = time.monotonic() + LONG

@@ -40,10 +40,10 @@ Agreed, where the design is silent:
 ## Commit points
 
 - [x] `feat(concurrency): add async twins to Channel`
-- [ ] `feat(concurrency): add select_async, and twins to tick and CancelToken`
+- [x] `feat(concurrency): add select_async, and twins to tick and CancelToken`
 - [ ] `feat(concurrency): refuse to block an event loop`
 - [ ] `test(concurrency): race threads against tasks`
 
 ## Next step
 
-Add `select_async` and the other twins to `src/`.
+Have `sleep` in `src/waiting.rs` refuse a running event loop.

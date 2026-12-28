@@ -299,12 +299,12 @@ impl Pending {
     }
 
     /// Ends the wait with nothing.
+    ///
+    /// It keeps what runs the task. That may be all that keeps a task which is
+    /// thrown away, and to end one here, in the middle of its own coroutine, is
+    /// an error.
     fn give_up(&self, py: Python<'_>) -> PyResult<()> {
-        let (call, asleep) = {
-            let mut state = self.lock();
-            (state.call.take(), state.asleep.take())
-        };
-        drop(asleep);
+        let call = self.lock().call.take();
         if let Some(mut call) = call {
             call.leave(py);
         }

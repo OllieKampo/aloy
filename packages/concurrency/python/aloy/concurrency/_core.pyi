@@ -19,6 +19,7 @@ __all__ = [
     "Ticks",
     "__core_version__",
     "__version__",
+    "begin_select",
     "select",
 ]
 
@@ -34,6 +35,7 @@ class CancelToken:
     @property
     def remaining(self) -> float | None: ...
     def wait(self, timeout: float | None = None) -> bool: ...
+    def _begin_wait(self, timeout: float | None) -> Pending[bool] | bool: ...
     def __reduce__(self) -> Never: ...
 
 class ChannelClosed(RuntimeError): ...
@@ -102,3 +104,9 @@ def select[T](
 def select(
     *sources: PublicChannel[Any] | PublicToken, timeout: float | None = None
 ) -> tuple[PublicChannel[Any] | PublicToken, Any]: ...
+def begin_select(
+    sources: tuple[PublicChannel[Any] | PublicToken, ...], timeout: float | None
+) -> (
+    Pending[tuple[PublicChannel[Any] | PublicToken, Any]]
+    | tuple[PublicChannel[Any] | PublicToken, Any]
+): ...
