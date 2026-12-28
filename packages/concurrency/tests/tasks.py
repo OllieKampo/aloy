@@ -2,6 +2,8 @@
 
 import _thread
 import asyncio
+import contextlib
+import gc
 import signal
 import sys
 import threading
@@ -84,41 +86,28 @@ def send_ctrl_c() -> None:
         signal.pthread_kill(ident, signal.SIGINT)
 
 
-def interrupting(work: Callable[[], object]) -> int:
-    """Repeat work until it ends by itself, and interrupt it 0.1 ms after it begins.
+def interrupt(work: Callable[[], object]) -> int:
+    """Interrupt work that never ends by itself 0.1 ms after it begins, 200 times.
 
-    It returns how often it did. Windows has no such timer.
+    It returns how often it did. Windows has no such timer, and a Mac's can be
+    2 ms late.
     """
-    working = True
 
-    def interrupt(*_: object) -> None:
-        # A Mac can deliver the signal after the timer is off.
-        if working:
-            raise Interrupted
+    def handler(*_: object) -> None:
+        raise Interrupted
 
-    interruptions = 0
-    before = signal.signal(signal.SIGALRM, interrupt)
+    before = signal.signal(signal.SIGALRM, handler)
+    # Python only reports an error that is raised in a finaliser. A signal that
+    # comes in one all the same comes again after a second.
+    gc.collect()
+    gc.disable()
     try:
-        while True:
-            try:
-                signal.setitimer(signal.ITIMER_REAL, 1e-4)
+        for _ in range(200):
+            with contextlib.suppress(Interrupted):
+                signal.setitimer(signal.ITIMER_REAL, 1e-4, 1)
                 work()
-                signal.setitimer(signal.ITIMER_REAL, 0)
-                working = False
-                return interruptions
-            except Interrupted:
-                interruptions += 1
     finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        gc.enable()
         signal.signal(signal.SIGALRM, before)
-
-
-def until_interrupted_often(race: Callable[[], int]) -> None:
-    """Repeat a race until it has been interrupted 20 times. It returns how often it was.
-
-    A Mac's timer can be 2 ms late, and a race without the GIL is over in 10.
-    """
-    until = time.monotonic() + LONG
-    interruptions = 0
-    while interruptions < 20:
-        assert time.monotonic() < until
-        interruptions += race()
+    return 200

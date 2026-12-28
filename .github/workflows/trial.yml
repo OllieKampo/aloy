@@ -1,4 +1,4 @@
-# Temporary: tests and races the release wheels on ARM Macs. It goes
+# Temporary: tests the release wheels on Macs. It goes
 # before this branch's pull request opens.
 name: Macs
 
@@ -29,6 +29,7 @@ jobs:
         include:
           - {os: macos-latest, order: forwards}
           - {os: macos-15, order: backwards}
+          - {os: macos-15-intel, order: forwards}
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
@@ -36,45 +37,3 @@ jobs:
         run: uv run --no-project python tools/wheels.py --areas concurrency
       - name: Test each wheel on each Python
         run: python3 .github/trial/each.py ${{ matrix.order }}
-
-  race:
-    name: Race (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.copy }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: macos-latest, python: 3.14t, copy: 1}
-          - {os: macos-15, python: 3.14t, copy: 2}
-    env:
-      UV_PYTHON: ${{ matrix.python }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-      - run: uv run --no-project python tools/wheels.py --areas concurrency --no-alpine
-      - run: lscpu | grep 'Model name'
-        if: runner.os == 'Linux'
-      - name: Install the wheel
-        run: |
-          uv venv ../race
-          export VIRTUAL_ENV=../race
-          uv pip install --no-index --find-links target/wheels --only-binary :all: aloy-concurrency
-          uv pip install pytest hypothesis pytest-benchmark aiologic janus culsans
-          uv run --active --no-project python -c "from aloy.concurrency import _core; print('MODULE', _core.__file__)"
-      - name: Race the queues
-        run: |
-          VIRTUAL_ENV=../race uv run --active --no-project \
-            pytest -q -c pyproject.toml packages/concurrency/benches --benchmark-only \
-            --benchmark-columns=min,median,max --benchmark-sort=name --benchmark-json=../race.json
-          VIRTUAL_ENV=../race uv run --active --no-project python - <<'PY'
-          import json
-          runs = {}
-          for run in json.load(open("../race.json"))["benchmarks"]:
-              runs.setdefault(run["group"], {})[run["params"].get("rival", run["params"].get("sources"))] = run["stats"]["median"]
-          for group, medians in runs.items():
-              first = medians.get("aloy") or medians[1]
-              rivals = "  ".join(f"{name} {time / first:.2f}x" for name, time in medians.items())
-              print(f"RESULT {group}: {first * 1e3:.1f} ms  {rivals}")
-          PY
-

@@ -126,6 +126,8 @@ for version in versions:
             flush=True,
         )
         failed |= code != 0
+        code, text = run(python, root / ".github/trial/tickcost.py")
+        print(version, code, text.strip()[-300:], flush=True)
         code, text = run(
             python, root / "packages/concurrency/benches/tick_lateness.py", 6
         )

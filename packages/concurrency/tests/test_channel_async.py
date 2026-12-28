@@ -12,6 +12,7 @@ import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Coroutine
+from itertools import count, islice
 from typing import Any
 
 import pytest
@@ -22,11 +23,10 @@ from .tasks import (
     Interrupted,
     asleep,
     in_a_loop_of_its_own,
-    interrupting,
+    interrupt,
     on_asyncio,
     on_each_loop,
     turns,
-    until_interrupted_often,
     woken,
 )
 from .threads import LONG, finish, start, still_waits
@@ -600,55 +600,56 @@ def test_threads_and_tasks_whose_waits_are_cut_short_lose_and_repeat_nothing(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no interval timer")
 def test_a_receive_that_is_interrupted_as_it_wakes_a_task_loses_nothing() -> None:
-    count = 5000
+    channel: Channel[int] = Channel(capacity=1)
+    numbers = count()
+    received: list[int] = []
+    enough = threading.Event()
 
-    def race() -> int:
-        channel: Channel[int] = Channel(capacity=1)
-        received: list[int] = []
+    async def send() -> None:
+        while not enough.is_set():
+            await channel.send_async(next(numbers))
+        channel.close()
 
-        async def send() -> None:
-            for value in range(count):
-                await channel.send_async(value)
-            channel.close()
-
-        sender = in_a_loop_of_its_own(send)
-        # This loop runs no Python code between two calls.
-        interruptions = interrupting(lambda: received.extend(channel))
-        finish([sender])
-        assert received == list(range(count))
-        return interruptions
-
-    until_interrupted_often(race)
+    sender = in_a_loop_of_its_own(send)
+    # This loop runs no Python code between two calls.
+    interrupt(lambda: received.extend(channel))
+    enough.set()
+    with pytest.raises(ChannelClosed):
+        while True:
+            received.append(channel.receive(timeout=LONG))
+    finish([sender])
+    assert received == list(range(next(numbers)))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no interval timer")
 def test_a_send_that_is_interrupted_as_it_wakes_a_task_loses_nothing() -> None:
-    count = 5000
+    channel: Channel[int] = Channel()
+    numbers = count()
+    received: list[int] = []
 
-    def race() -> int:
-        channel: Channel[int] = Channel()
-        received: list[int] = []
+    async def receive() -> None:
+        async for value in channel:
+            received.append(value)
 
-        async def receive() -> None:
-            async for value in channel:
-                received.append(value)
+    def send() -> None:
+        while True:
+            # The task has taken them all and sleeps, so the next wakes it.
+            if not len(channel):
+                deque(map(channel.send, islice(numbers, 5)), maxlen=0)
+            time.sleep(0)
 
-        receiver = in_a_loop_of_its_own(receive)
-        values = iter(range(count))
-        interruptions = interrupting(lambda: deque(map(channel.send, values), maxlen=0))
-        # The task has to be awake for all that were sent, or it sleeps on here.
-        until = time.monotonic() + LONG
-        while len(channel):
-            assert time.monotonic() < until
-            time.sleep(0.001)
-        channel.close()
-        finish([receiver])
-        # A send that was interrupted may or may not have sent its value.
-        assert received == sorted(set(received))
-        assert len(received) >= count - interruptions
-        return interruptions
-
-    until_interrupted_often(race)
+    receiver = in_a_loop_of_its_own(receive)
+    interruptions = interrupt(send)
+    # If a wake-up was lost, the task sleeps on beside these.
+    until = time.monotonic() + LONG
+    while len(channel):
+        assert time.monotonic() < until
+        time.sleep(0.001)
+    channel.close()
+    finish([receiver])
+    # A send that was interrupted may or may not have sent its value.
+    assert received == sorted(set(received))
+    assert len(received) >= next(numbers) - interruptions
 
 
 # A signal's handler can raise anywhere in asyncio's own Python code. These have

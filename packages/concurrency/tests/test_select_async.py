@@ -10,7 +10,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Coroutine
-from itertools import repeat
+from itertools import count, repeat
 from typing import Any
 
 import pytest
@@ -27,12 +27,11 @@ from aloy.concurrency import (
 from .tasks import (
     asleep,
     in_a_loop_of_its_own,
-    interrupting,
+    interrupt,
     on_asyncio,
     on_each_loop,
     send_ctrl_c,
     turns,
-    until_interrupted_often,
 )
 from .test_tick import intervals_between
 from .threads import LONG, finish, start, still_waits
@@ -416,31 +415,30 @@ def test_a_signals_handler_wakes_a_task(run: Run, sends: bool) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no interval timer")
 def test_a_select_that_is_interrupted_as_it_wakes_a_task_loses_nothing() -> None:
-    count = 3000
+    channel: Channel[int] = Channel(capacity=1)
     never = CancelToken()
+    numbers = count()
+    received: list[tuple[object, int]] = []
+    enough = threading.Event()
 
-    def race() -> int:
-        channel: Channel[int] = Channel(capacity=1)
-        received: list[tuple[object, int]] = []
+    async def send() -> None:
+        while not enough.is_set():
+            await channel.send_async(next(numbers))
+        channel.close()
 
-        async def send() -> None:
-            for value in range(count):
-                await channel.send_async(value)
-            channel.close()
+    def receive() -> None:
+        # No Python code runs between two calls, so a value that is not here is
+        # still in the channel.
+        received.extend(map(select, repeat(channel), repeat(never)))
 
-        def receive() -> None:
-            # No Python code runs between two calls, so a value that is not here
-            # is still in the channel.
-            with contextlib.suppress(ChannelClosed):
-                received.extend(map(select, repeat(channel), repeat(never)))
-
-        sender = in_a_loop_of_its_own(send)
-        interruptions = interrupting(receive)
-        finish([sender])
-        assert received == [(channel, value) for value in range(count)]
-        return interruptions
-
-    until_interrupted_often(race)
+    sender = in_a_loop_of_its_own(send)
+    interrupt(receive)
+    enough.set()
+    with pytest.raises(ChannelClosed):
+        while True:
+            received.append(select(channel, never, timeout=LONG))
+    finish([sender])
+    assert received == [(channel, value) for value in range(next(numbers))]
 
 
 @on_each_loop
