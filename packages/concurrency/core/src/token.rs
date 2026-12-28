@@ -2,10 +2,10 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError};
+use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError, Waiter, Wake};
 
 /// A flag that wakes every waiter once it is set.
 ///
@@ -71,18 +71,30 @@ impl Token {
 
     /// Whether it is set. If not, the waiter joins the line of those that are
     /// woken when it is, in the same step. Nobody wakes them at the deadline.
-    pub fn is_set_or_wait(&self, place: &mut Place) -> bool {
+    pub fn is_set_or_wait(&self, waiter: Waiter<'_>) -> bool {
         let mut waiters = self.waiters();
         if self.is_set() {
+            waiters.leave(waiter.place);
             return true;
         }
-        waiters.join(place);
+        waiters.join(waiter);
         false
     }
 
     /// Takes a waiter out of the line.
     pub fn leave(&self, place: &mut Place) {
         self.waiters().leave(place);
+    }
+
+    /// Calls `visit` with what wakes each waiter, under the lock.
+    pub fn for_each_waker(&self, mut visit: impl FnMut(&dyn Wake)) {
+        self.waiters().for_each(&mut visit);
+    }
+
+    /// Takes every waiter out of the line without waking it. It is for tearing
+    /// a token down.
+    pub fn forget_waiters(&self) -> Vec<Arc<dyn Wake>> {
+        self.waiters().all()
     }
 
     /// Waits until it is set. `sleep` is called whenever the thread has to
@@ -93,16 +105,10 @@ impl Token {
     ///
     /// The error that `sleep` returned.
     pub fn wait_with<E>(&self, sleep: impl FnMut(Rest<'_>) -> Result<(), E>) -> Result<(), E> {
-        let attempt = |place: Option<&mut Place>| {
-            let set = match place {
+        let attempt = |waiter: Option<Waiter<'_>>| {
+            let set = match waiter {
                 None => self.is_set(),
-                Some(place) => {
-                    let set = self.is_set_or_wait(place);
-                    if set {
-                        self.leave(place);
-                    }
-                    set
-                }
+                Some(waiter) => self.is_set_or_wait(waiter),
             };
             if set {
                 Attempt::Done(())
@@ -114,7 +120,7 @@ impl Token {
         match wait::wait(
             attempt,
             &ready,
-            || wait::alone(Sleeper::new()),
+            || (Sleeper::new(), Place::default()),
             sleep,
             |place| self.leave(place),
         ) {

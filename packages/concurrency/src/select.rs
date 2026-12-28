@@ -1,14 +1,20 @@
 //! The binding for `select`.
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use aloy_concurrency_core::channel::ReceiveError;
 use aloy_concurrency_core::select::{self as core, Received, Source};
-use aloy_concurrency_core::wait::WaitError;
+use aloy_concurrency_core::wait::{Place, WaitError, Waiter, Wake};
 use pyo3::exceptions::{PyTimeoutError, PyTypeError};
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyTuple};
-use pyo3::{Borrowed, IntoPyObjectExt};
+use pyo3::{Borrowed, IntoPyObjectExt, PyTraverseError};
 
 use crate::cancel_token::CancelToken;
 use crate::channel::{Channel, ChannelClosed};
+use crate::task::{Call, Look, begin, raised};
 use crate::tick::Ticks;
 use crate::waiting::{Stop, describe, sleep, timeout_from};
 
@@ -51,8 +57,9 @@ use crate::waiting::{Stop, describe, sleep, timeout_from};
 /// a list of channels, as in ``select(*channels)``.
 ///
 /// Any number of threads can select on the same channels, on free-threaded
-/// builds too, and each value goes to one of them. It blocks its thread, so do
-/// not call it from an asyncio task.
+/// builds too, and each value goes to one of them. In an asyncio task await
+/// ``select_async``, which can share the same channels. ``select`` would block
+/// the event loop, so it raises RuntimeError there, unless timeout is 0.
 ///
 /// Cost: O(n) for n sources.
 #[pyfunction]
@@ -63,43 +70,149 @@ pub fn select<'py>(
     timeout: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let timeout = timeout_from(timeout)?;
-    let found: Vec<_> = sources
-        .iter_borrowed()
-        .map(source_from)
-        .collect::<PyResult<_>>()?;
-    if found.is_empty() {
-        return Err(PyTypeError::new_err(
-            "select() needs at least one channel, tick or token to wait on, as in \
-             select(jobs, stop)",
-        ));
+    let found = sources_from("select", sources)?;
+    let sleep = sleep(py, Some("select"), timeout, true)?;
+    match core::select_with(&found, sleep) {
+        Ok((index, received)) => result(sources, index, received),
+        Err(error) => {
+            raised()?;
+            Err(match error {
+                WaitError::GaveUp(Stop::Raised(error)) => error,
+                WaitError::GaveUp(Stop::TimedOut) => nothing_ready(timeout.unwrap_or_default()),
+                WaitError::Closed => all_ended("select"),
+            })
+        }
     }
-    let (index, received) =
-        core::select_with(&found, sleep(py, timeout)).map_err(|error| match error {
-            WaitError::GaveUp(Stop::Raised(error)) => error,
-            WaitError::GaveUp(Stop::TimedOut) => PyTimeoutError::new_err(format!(
-                "nothing was ready within timeout={} seconds; catch TimeoutError, or give a \
-                 longer timeout",
-                timeout.unwrap_or_default().as_secs_f64()
-            )),
-            WaitError::Closed => ChannelClosed::new_err(
-                "every channel given to select() is closed and empty, so no value will come; \
-                 catch ChannelClosed to end the loop",
-            ),
-        })?;
+}
+
+/// `select` for asyncio. Returns the source and what it gave, or a `Pending` to
+/// await if it has to wait.
+#[pyfunction]
+#[pyo3(signature = (sources, timeout))]
+pub fn begin_select(
+    sources: &Bound<'_, PyTuple>,
+    timeout: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let timeout = timeout_from(timeout)?;
+    sources_from(ASYNC, sources)?;
+    let call = Selecting {
+        sources: sources.clone().unbind(),
+        places: Vec::new(),
+    };
+    begin(sources.py(), ASYNC, call, timeout)
+}
+
+/// What `select` is called in asyncio.
+const ASYNC: &str = "select_async";
+
+/// A task that waits on several sources.
+struct Selecting {
+    sources: Py<PyTuple>,
+    /// One for each source, made when it first has to wait.
+    places: Vec<Place>,
+}
+
+impl Call for Selecting {
+    fn look(
+        &mut self,
+        py: Python<'_>,
+        waker: Option<&dyn Fn() -> Arc<dyn Wake>>,
+    ) -> PyResult<Look> {
+        let sources = self.sources.bind(py);
+        let found = sources_from(ASYNC, sources)?;
+        if waker.is_some() && self.places.is_empty() {
+            self.places = core::places(found.len());
+        }
+        let place = self.places.as_mut_slice();
+        let waiter = waker.map(|waker| Waiter { place, waker });
+        match core::select_or_wait(&found, waiter) {
+            Ok((index, received)) => {
+                let result = result(sources, index, received)?;
+                result.into_py_any(py).map(Look::Found)
+            }
+            Err(ReceiveError::Empty) => Ok(Look::Nothing(core::due(&found))),
+            Err(ReceiveError::Closed) => {
+                raised()?;
+                Err(all_ended(ASYNC))
+            }
+        }
+    }
+
+    fn leave(&mut self, py: Python<'_>) {
+        // They were read when the call began, so they can be read again.
+        if let Ok(found) = sources_from(ASYNC, self.sources.bind(py)) {
+            core::leave(&found, &mut self.places);
+        }
+    }
+
+    fn time_out(&self, _py: Python<'_>, timeout: Duration) -> PyResult<Py<PyAny>> {
+        Err(nothing_ready(timeout))
+    }
+
+    fn visit(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.sources)
+    }
+}
+
+fn nothing_ready(timeout: Duration) -> PyErr {
+    PyTimeoutError::new_err(format!(
+        "nothing was ready within timeout={} seconds; catch TimeoutError, or give a longer \
+         timeout",
+        timeout.as_secs_f64()
+    ))
+}
+
+fn all_ended(name: &str) -> PyErr {
+    ChannelClosed::new_err(format!(
+        "every channel given to {name}() is closed and empty, so no value will come; catch \
+         ChannelClosed to end the loop"
+    ))
+}
+
+/// Makes the pair that `select` returns. If a signal's handler has raised while
+/// another waiter was woken, it fails with that.
+fn result<'py>(
+    sources: &Bound<'py, PyTuple>,
+    index: usize,
+    received: Received<Py<PyAny>>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let py = sources.py();
     let source = sources.get_item(index)?;
     let value = match received {
-        Received::Value(value) => value.into_bound(py),
-        Received::Tick(tick) => source
-            .cast::<Ticks>()?
-            .get()
-            .time(py, tick)?
-            .into_bound_py_any(py)?,
-        Received::Set => py.None().into_bound(py),
+        Received::Value(value) => {
+            let [value] = source.cast::<Channel>()?.get().keep([value])?;
+            value.into_bound(py)
+        }
+        Received::Tick(tick) => {
+            raised()?;
+            let time = source.cast::<Ticks>()?.get().time(py, tick)?;
+            time.into_bound_py_any(py)?
+        }
+        Received::Set => {
+            raised()?;
+            py.None().into_bound(py)
+        }
     };
     Ok((source, value))
 }
 
-fn source_from<'a>(object: Borrowed<'a, '_, PyAny>) -> PyResult<Source<'a, Py<PyAny>>> {
+fn sources_from<'a>(
+    name: &str,
+    sources: &'a Bound<'_, PyTuple>,
+) -> PyResult<Vec<Source<'a, Py<PyAny>>>> {
+    if sources.is_empty() {
+        return Err(PyTypeError::new_err(format!(
+            "{name}() needs at least one channel, tick or token to wait on, as in \
+             {name}(jobs, stop)"
+        )));
+    }
+    sources
+        .iter_borrowed()
+        .map(|source| source_from(name, source))
+        .collect()
+}
+
+fn source_from<'a>(name: &str, object: Borrowed<'a, '_, PyAny>) -> PyResult<Source<'a, Py<PyAny>>> {
     // A tick is a channel too, so it is looked for first.
     if let Ok(ticks) = object.cast::<Ticks>() {
         Ok(Source::Ticks(&ticks.get().core))
@@ -109,12 +222,12 @@ fn source_from<'a>(object: Borrowed<'a, '_, PyAny>) -> PyResult<Source<'a, Py<Py
         Ok(Source::Token(&token.get().core))
     } else {
         let fix = if object.is_instance_of::<PyList>() || object.is_instance_of::<PyTuple>() {
-            "unpack them, as in select(*channels)"
+            format!("unpack them, as in {name}(*channels)")
         } else {
-            "have whatever produces the values send them to a Channel"
+            String::from("have whatever produces the values send them to a Channel")
         };
         Err(PyTypeError::new_err(format!(
-            "select() waits on channels, ticks and tokens, but got {}; {fix}",
+            "{name}() waits on channels, ticks and tokens, but got {}; {fix}",
             describe(&object)
         )))
     }

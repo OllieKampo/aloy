@@ -6,10 +6,12 @@
 //! and a value taken out in the middle of its count would look like garbage.
 
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::time::Duration;
 
-use aloy_concurrency_core::channel::{self as core, Overflow};
-use aloy_concurrency_core::wait::WaitError;
+use aloy_concurrency_core::channel::{self as core, Overflow, ReceiveError, SendError};
+use aloy_concurrency_core::wait::{Place, WaitError, Waiter, Wake};
+use pyo3::IntoPyObjectExt;
 use pyo3::PyTraverseError;
 use pyo3::exceptions::{
     PyOverflowError, PyRuntimeError, PyTimeoutError, PyTypeError, PyValueError,
@@ -18,6 +20,7 @@ use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyGenericAlias, PyString, PyType};
 
+use crate::task::{Call, Look, begin, raised, visit_tasks};
 use crate::waiting::{Stop, describe, sleep, timeout_from};
 
 pyo3::create_exception!(
@@ -148,22 +151,156 @@ impl Channel {
         }
     }
 
-    /// The error of a receive that found nothing.
-    fn nothing(&self, error: WaitError<Stop>, timeout: Option<Duration>) -> PyErr {
-        match error {
-            WaitError::GaveUp(Stop::Raised(error)) => error,
-            WaitError::GaveUp(Stop::TimedOut) => {
-                let seconds = timeout.unwrap_or_default().as_secs_f64();
-                PyTimeoutError::new_err(format!(
-                    "the channel had no value within timeout={seconds} seconds; catch \
-                     TimeoutError, or give a longer timeout"
-                ))
-            }
-            WaitError::Closed => ChannelClosed::new_err(
-                "the channel is closed and empty, so no value will come; receive with \
-                 `for value in channel`, which ends here, or catch ChannelClosed",
-            ),
+    /// Passes on what was received. If a signal's handler has raised while a
+    /// sender was woken, the values go back instead, so that none is lost.
+    #[inline]
+    pub(crate) fn keep<R>(&self, received: R) -> PyResult<R>
+    where
+        R: IntoIterator<Item = Py<PyAny>, IntoIter: DoubleEndedIterator>,
+    {
+        let Err(error) = raised() else {
+            return Ok(received);
+        };
+        self.core.give_back(received.into_iter());
+        // Another signal, if there was one, is no more to be told than this.
+        let _ = raised();
+        Err(error)
+    }
+
+    /// Whether a receive is sure not to wait.
+    fn may_receive(&self) -> bool {
+        self.core.has_value() != Some(false)
+    }
+
+    fn no_room(&self, timeout: Duration) -> PyErr {
+        PyTimeoutError::new_err(format!(
+            "the channel had no room within timeout={} seconds, since its capacity of {} is \
+             taken up; catch TimeoutError to drop the value, or give a longer timeout",
+            timeout.as_secs_f64(),
+            self.core.capacity().map_or(0, NonZeroUsize::get)
+        ))
+    }
+}
+
+fn takes_no_more() -> PyErr {
+    ChannelClosed::new_err(
+        "the channel is closed, so it takes no more values; call close() only after the \
+         last send, or catch ChannelClosed",
+    )
+}
+
+fn has_ended() -> PyErr {
+    ChannelClosed::new_err(
+        "the channel is closed and empty, so no value will come; loop over the \
+         channel, which ends here, or catch ChannelClosed",
+    )
+}
+
+fn no_value(timeout: Duration) -> PyErr {
+    PyTimeoutError::new_err(format!(
+        "the channel had no value within timeout={} seconds; catch TimeoutError, or give a \
+         longer timeout",
+        timeout.as_secs_f64()
+    ))
+}
+
+/// The error of a receive that found nothing.
+fn nothing(error: WaitError<Stop>, timeout: Option<Duration>) -> PyErr {
+    if let Err(error) = raised() {
+        return error;
+    }
+    match error {
+        WaitError::GaveUp(Stop::Raised(error)) => error,
+        WaitError::GaveUp(Stop::TimedOut) => no_value(timeout.unwrap_or_default()),
+        WaitError::Closed => has_ended(),
+    }
+}
+
+/// A task that receives.
+struct Receiving {
+    channel: Py<Channel>,
+    place: Place,
+    /// The most values to take, for `receive_many_async`.
+    limit: Option<NonZeroUsize>,
+}
+
+impl Call for Receiving {
+    fn look(
+        &mut self,
+        py: Python<'_>,
+        waker: Option<&dyn Fn() -> Arc<dyn Wake>>,
+    ) -> PyResult<Look> {
+        let channel = self.channel.get();
+        let place = &mut self.place;
+        let waiter = waker.map(|waker| Waiter { place, waker });
+        let received = if let Some(limit) = self.limit {
+            let received = channel.core.receive_many_or_wait(limit, waiter);
+            received.map(|values| channel.keep(values)?.into_py_any(py))
+        } else {
+            let received = channel.core.receive_or_wait(waiter);
+            received.map(|value| channel.keep([value]).map(|[value]| value))
+        };
+        match received {
+            Ok(value) => Ok(Look::Found(value?)),
+            Err(ReceiveError::Empty) => Ok(Look::Nothing(None)),
+            Err(ReceiveError::Closed) => Err(has_ended()),
         }
+    }
+
+    fn leave(&mut self, _py: Python<'_>) {
+        self.channel.get().core.leave_receivers(&mut self.place);
+    }
+
+    fn time_out(&self, _py: Python<'_>, timeout: Duration) -> PyResult<Py<PyAny>> {
+        Err(no_value(timeout))
+    }
+
+    fn visit(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.channel)
+    }
+}
+
+/// A task that sends.
+struct Sending {
+    channel: Py<Channel>,
+    place: Place,
+    /// Gone once it is sent.
+    value: Option<Py<PyAny>>,
+}
+
+impl Call for Sending {
+    fn look(
+        &mut self,
+        py: Python<'_>,
+        waker: Option<&dyn Fn() -> Arc<dyn Wake>>,
+    ) -> PyResult<Look> {
+        let place = &mut self.place;
+        let waiter = waker.map(|waker| Waiter { place, waker });
+        let value = self
+            .value
+            .take()
+            .expect("a value that is refused comes back");
+        match self.channel.get().core.send_or_wait(value, waiter) {
+            Ok(_dropped) => raised().map(|()| Look::Found(py.None())),
+            Err(SendError::Closed(_)) => Err(takes_no_more()),
+            Err(SendError::Full(value)) => {
+                self.value = Some(value);
+                Ok(Look::Nothing(None))
+            }
+        }
+    }
+
+    fn leave(&mut self, _py: Python<'_>) {
+        self.channel.get().core.leave_senders(&mut self.place);
+    }
+
+    fn time_out(&self, _py: Python<'_>, timeout: Duration) -> PyResult<Py<PyAny>> {
+        Err(self.channel.get().no_room(timeout))
+    }
+
+    fn visit(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.channel)?;
+        visit.call(&self.value)
     }
 }
 
@@ -207,22 +344,22 @@ impl Channel {
         timeout: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let timeout = timeout_from(timeout)?;
-        match self.core.send_with(hold(value), sleep(py, timeout)) {
+        let can_wait = self.core.capacity().is_some() && self.core.overflow() == Overflow::Wait;
+        let limit = if can_wait {
+            timeout
+        } else {
+            Some(Duration::ZERO)
+        };
+        let sleep = sleep(py, Some("send"), limit, self.core.has_room())?;
+        let sent = self.core.send_with(hold(value), sleep);
+        raised()?;
+        match sent {
             Ok(_dropped) => Ok(()),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
             Err(WaitError::GaveUp(Stop::TimedOut)) => {
-                let seconds = timeout.unwrap_or_default().as_secs_f64();
-                let capacity = self.core.capacity().map_or(0, NonZeroUsize::get);
-                Err(PyTimeoutError::new_err(format!(
-                    "the channel had no room within timeout={seconds} seconds, since its \
-                     capacity of {capacity} is taken up; catch TimeoutError to drop the \
-                     value, or give a longer timeout"
-                )))
+                Err(self.no_room(timeout.unwrap_or_default()))
             }
-            Err(WaitError::Closed) => Err(ChannelClosed::new_err(
-                "the channel is closed, so it takes no more values; call close() only \
-                 after the last send, or catch ChannelClosed",
-            )),
+            Err(WaitError::Closed) => Err(takes_no_more()),
         }
     }
 
@@ -235,9 +372,12 @@ impl Channel {
     #[pyo3(signature = (*, timeout = None))]
     fn receive(&self, py: Python<'_>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
         let timeout = timeout_from(timeout)?;
-        self.core
-            .receive_with(sleep(py, timeout))
-            .map_err(|error| self.nothing(error, timeout))
+        let sleep = sleep(py, Some("receive"), timeout, self.may_receive())?;
+        let received = self.core.receive_with(sleep);
+        match received {
+            Ok(value) => self.keep([value]).map(|[value]| value),
+            Err(error) => Err(nothing(error, timeout)),
+        }
     }
 
     /// Take up to limit values as a list, waiting only for the first.
@@ -256,9 +396,60 @@ impl Channel {
     ) -> PyResult<Vec<Py<PyAny>>> {
         let limit = limit_from(limit)?;
         let timeout = timeout_from(timeout)?;
-        self.core
-            .receive_many_with(limit, sleep(py, timeout))
-            .map_err(|error| self.nothing(error, timeout))
+        let sleep = sleep(py, Some("receive_many"), timeout, self.may_receive())?;
+        let received = self.core.receive_many_with(limit, sleep);
+        match received {
+            Ok(values) => self.keep(values),
+            Err(error) => Err(nothing(error, timeout)),
+        }
+    }
+
+    // The calls below are for asyncio. Each returns its result, or a `Pending`
+    // to await if it has to wait.
+
+    #[pyo3(signature = (value, timeout))]
+    fn _begin_send(
+        slf: &Bound<'_, Self>,
+        value: &Bound<'_, PyAny>,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let timeout = timeout_from(timeout)?;
+        let call = Sending {
+            channel: slf.clone().unbind(),
+            place: Place::default(),
+            value: Some(hold(value)),
+        };
+        begin(slf.py(), "send_async", call, timeout)
+    }
+
+    #[pyo3(signature = (timeout))]
+    fn _begin_receive(
+        slf: &Bound<'_, Self>,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let timeout = timeout_from(timeout)?;
+        let call = Receiving {
+            channel: slf.clone().unbind(),
+            place: Place::default(),
+            limit: None,
+        };
+        begin(slf.py(), "receive_async", call, timeout)
+    }
+
+    #[pyo3(signature = (limit, timeout))]
+    fn _begin_receive_many(
+        slf: &Bound<'_, Self>,
+        limit: &Bound<'_, PyAny>,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let limit = Some(limit_from(limit)?);
+        let timeout = timeout_from(timeout)?;
+        let call = Receiving {
+            channel: slf.clone().unbind(),
+            place: Place::default(),
+            limit,
+        };
+        begin(slf.py(), "receive_many_async", call, timeout)
     }
 
     /// End the channel. Closing twice does no harm.
@@ -266,9 +457,10 @@ impl Channel {
     /// What was sent before can still be received. A sender that waits for
     /// room raises ChannelClosed.
     ///
-    /// Cost: O(k) for k threads that wait.
-    fn close(&self) {
+    /// Cost: O(k) for k threads and tasks that wait.
+    fn close(&self) -> PyResult<()> {
         self.core.close();
+        raised()
     }
 
     /// Whether the channel has been closed. Values may be left in it.
@@ -295,10 +487,11 @@ impl Channel {
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         // A loop in C, such as that of `list(channel)`, never looks itself.
         py.check_signals()?;
-        match self.core.receive_with(sleep(py, None)) {
-            Ok(value) => Ok(Some(value)),
+        let sleep = sleep(py, None, None, self.may_receive())?;
+        match self.core.receive_with(sleep) {
+            Ok(value) => self.keep([value]).map(|[value]| Some(value)),
             Err(WaitError::Closed) => Ok(None),
-            Err(error) => Err(self.nothing(error, None)),
+            Err(error) => Err(nothing(error, None)),
         }
     }
 
@@ -332,11 +525,13 @@ impl Channel {
                 result = visit.call(value);
             }
         });
-        result
+        result?;
+        visit_tasks(&visit, |each| self.core.for_each_waker(each))
     }
 
     fn __clear__(&self) {
         drop(self.core.clear());
+        drop(self.core.forget_waiters());
     }
 
     #[classmethod]

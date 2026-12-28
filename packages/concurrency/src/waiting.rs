@@ -3,8 +3,11 @@
 use std::time::{Duration, Instant};
 
 use aloy_concurrency_core::wait::Rest;
-use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::PyDict;
 
 /// The longest `timeout` or `interval`, some 31 years, as in `aloy-polling`. A
 /// longer one is more likely to be a mistake, such as nanoseconds, than a wait.
@@ -83,16 +86,34 @@ fn run_signal_handlers() -> Result<bool, Stop> {
     .map_err(Stop::Raised)
 }
 
-/// Sleeps without the interpreter whenever the core has to wait.
-pub(crate) fn sleep(
-    py: Python<'_>,
+/// Readies a call to wait on this thread. Returns what the core sleeps with,
+/// which lets go of the interpreter. `name` is that of the call, or `None` for
+/// a turn of a `for` loop. A call that can never wait has a timeout of zero.
+///
+/// It fails if an event loop runs on this thread, since none of its tasks could
+/// go on, also if the call would not have to wait this time. Else the mistake
+/// would pass a test, and show only once the program is busy.
+///
+/// `ready` says whether the call is sure to end at once. If not, the event loop
+/// is asked for only after the first short rest. With the GIL, another thread
+/// may be about to answer the last call, and has to wait for this one to let go
+/// of the interpreter. A call into Python before that costs it a sleep.
+pub(crate) fn sleep<'py>(
+    py: Python<'py>,
+    name: Option<&'static str>,
     timeout: Option<Duration>,
-) -> impl FnMut(Rest<'_>) -> Result<(), Stop> + use<'_> {
+    ready: bool,
+) -> PyResult<impl FnMut(Rest<'_>) -> Result<(), Stop> + use<'py>> {
+    // Letting go of the interpreter, even to look again, can mean a wait of
+    // several ms to have it back.
+    let never_waits = timeout.is_some_and(|timeout| timeout.is_zero());
+    if ready && !never_waits {
+        may_block(py, name)?;
+    }
+    let mut asked = ready;
     let mut until = None;
-    move |rest| {
-        // Letting go of the interpreter, even to look again, can mean a wait
-        // of several ms to have it back.
-        if timeout.is_some_and(|timeout| timeout.is_zero()) {
+    Ok(move |rest: Rest<'_>| {
+        if never_waits {
             return Err(Stop::TimedOut);
         }
         // A thread that is woken often, and each time finds the value taken,
@@ -101,9 +122,59 @@ pub(crate) fn sleep(
         if until.is_none() {
             until = timeout.map(|timeout| Instant::now() + timeout);
         }
-        match py.detach(|| rest.rest(until, run_signal_handlers))? {
-            true => Ok(()),
-            false => Err(Stop::TimedOut),
+        if !py.detach(|| rest.rest(until, run_signal_handlers))? {
+            return Err(Stop::TimedOut);
         }
+        if !asked {
+            may_block(py, name).map_err(Stop::Raised)?;
+            asked = true;
+        }
+        Ok(())
+    })
+}
+
+/// Fails if an event loop runs on this thread. `name` is as for [`sleep`].
+fn may_block(py: Python<'_>, name: Option<&str>) -> PyResult<()> {
+    if running_loop(py)?.is_none() {
+        return Ok(());
     }
+    let blocks = "can block this thread, and with it the asyncio event loop that runs here";
+    let too = "which a cell of a notebook can do too";
+    Err(PyRuntimeError::new_err(match name {
+        Some(name) => format!(
+            "{name}() {blocks}; await {name}_async() instead, {too}, or pass timeout=0, which \
+             never waits"
+        ),
+        None => format!(
+            "a loop over a channel {blocks}; use `async for` instead, {too}, or \
+             receive_many(100, timeout=0), which never waits"
+        ),
+    }))
+}
+
+/// The event loop that runs on this thread, if one does.
+pub(crate) fn running_loop(py: Python<'_>) -> PyResult<Option<Bound<'_, PyAny>>> {
+    static ASK: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    static MODULES: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+    let ask = match ASK.get(py) {
+        Some(ask) => ask,
+        None => {
+            let modules = MODULES.get_or_try_init(py, || {
+                let modules = py.import("sys")?.getattr("modules")?;
+                Ok::<_, PyErr>(modules.cast_into::<PyDict>()?.unbind())
+            })?;
+            // It takes long to import, and until somebody has, no loop runs.
+            let name = intern!(py, "asyncio.events");
+            if !modules.bind(py).contains(name)? {
+                return Ok(None);
+            }
+            // Another thread may be importing it, which this waits for.
+            let module = py.import(name)?;
+            ASK.get_or_try_init(py, || {
+                Ok::<_, PyErr>(module.getattr("_get_running_loop")?.unbind())
+            })?
+        }
+    };
+    let running = ask.bind(py).call0()?;
+    Ok((!running.is_none()).then_some(running))
 }

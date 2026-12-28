@@ -14,7 +14,14 @@ default-groups = ["test", "lint"]
 members = ["packages/*"]
 
 [dependency-groups]
-test = ["pytest>=8.1", "hypothesis>=6", "pytest-benchmark>=5"]
+# aloy-concurrency supports uvloop beside asyncio's own event loops. It has no
+# wheels for Windows.
+test = [
+    "pytest>=8.1",
+    "hypothesis>=6",
+    "pytest-benchmark>=5",
+    "uvloop>=0.21; sys_platform != 'win32'",
+]
 lint = ["ruff>=0.8", "mypy>=1.13"]
 # The rivals the benchmarks race, installed by `just bench` only. rheaps and
 # numcircbuf have wheels up to CPython 3.14, and fastdisjointset up to 3.13.
@@ -23,10 +30,12 @@ lint = ["ruff>=0.8", "mypy>=1.13"]
 # Python.
 bench = [
     "aiologic>=0.17",
+    "culsans>=0.11",
     "datrie>=0.8.3; sys_platform != 'win32'",
     "fastdisjointset>=1.0.4; python_version < '3.14'",
     "heapdict>=1.0",
     "intervaltree>=3.2",
+    "janus>=2.0",
     "numcircbuf>=1.4; python_version < '3.15'",
     "pqdict>=1.5",
     "pygtrie>=2.5",

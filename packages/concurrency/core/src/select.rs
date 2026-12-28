@@ -1,13 +1,12 @@
 //! A wait on several things at once, for whichever is ready first.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::channel::{Channel, ReceiveError};
 use crate::tick::Ticks;
 use crate::token::Token;
-use crate::wait::{self, Attempt, Place, Rest, Sleeper, WaitError};
+use crate::wait::{self, Attempt, Place, Rest, Sleeper, WaitError, Waiter};
 
 /// Something that `select` waits on.
 pub enum Source<'a, T> {
@@ -66,14 +65,14 @@ impl<T: Send> Source<'_, T> {
 
     /// Stands in line, unless there is something to receive now, or never
     /// will be again. Returns false if there is something now.
-    fn join(&self, place: &mut Place) -> bool {
+    fn join(&self, waiter: Waiter<'_>) -> bool {
         match self {
-            Self::Channel(channel) => channel.join_receivers(place),
+            Self::Channel(channel) => channel.join_receivers(waiter),
             Self::Ticks(ticks) => {
-                ticks.join(place);
+                ticks.join(waiter);
                 true
             }
-            Self::Token(token) => !token.is_set_or_wait(place),
+            Self::Token(token) => !token.is_set_or_wait(waiter),
         }
     }
 
@@ -86,9 +85,9 @@ impl<T: Send> Source<'_, T> {
     }
 
     /// Takes what is there. Another receiver may have been faster.
-    fn take(&self, place: Option<&mut Place>) -> Result<Received<T>, ReceiveError> {
+    fn take(&self, waiter: Option<Waiter<'_>>) -> Result<Received<T>, ReceiveError> {
         match self {
-            Self::Channel(channel) => channel.receive_or_wait(place).map(Received::Value),
+            Self::Channel(channel) => channel.receive_or_wait(waiter).map(Received::Value),
             Self::Ticks(ticks) => ticks.try_receive(Instant::now()).map(Received::Tick),
             Self::Token(_) => Ok(Received::Set),
         }
@@ -176,24 +175,26 @@ pub fn try_select<T: Send>(
 /// has left every line.
 pub fn select_or_wait<T: Send>(
     sources: &[Source<'_, T>],
-    mut places: Option<&mut [Place]>,
+    mut waiter: Option<Waiter<'_, [Place]>>,
 ) -> Result<(usize, Received<T>), ReceiveError> {
     let result = loop {
         // It stands in every line before it looks, so whatever comes after
         // the look wakes it.
         let mut nothing_yet = true;
-        for (source, place) in sources
-            .iter()
-            .zip(places.iter_mut().flat_map(|p| p.iter_mut()))
-        {
-            nothing_yet &= source.join(place);
+        if let Some(Waiter { place, waker }) = &mut waiter {
+            for (source, place) in sources.iter().zip(place.iter_mut()) {
+                nothing_yet &= source.join(Waiter { place, waker });
+            }
         }
         match look(sources) {
             Look::Ready(index, turn) => {
                 let source = &sources[index];
-                let place = places.as_mut().map(|places| &mut places[index]);
+                let waiter = waiter.as_mut().map(|waiter| Waiter {
+                    place: &mut waiter.place[index],
+                    waker: waiter.waker,
+                });
                 // If it fails, another receiver was faster, so look again.
-                if let Ok(received) = source.take(place) {
+                if let Ok(received) = source.take(waiter) {
                     if let Some(Turn(chosen)) = source.turn() {
                         chosen.store(turn, Ordering::Relaxed);
                     }
@@ -206,10 +207,16 @@ pub fn select_or_wait<T: Send>(
             Look::Nothing => {}
         }
     };
-    if let Some(places) = places {
-        leave(sources, places);
+    if let Some(waiter) = waiter {
+        leave(sources, waiter.place);
     }
     result
+}
+
+/// Makes a place in the line of each of `count` sources.
+#[must_use]
+pub fn places(count: usize) -> Vec<Place> {
+    std::iter::repeat_with(Place::default).take(count).collect()
 }
 
 /// Takes a waiter that has given up out of every line.
@@ -237,25 +244,26 @@ pub fn select_with<T: Send, E>(
     sources: &[Source<'_, T>],
     sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
 ) -> Result<(usize, Received<T>), WaitError<E>> {
-    let attempt = |places: Option<&mut Vec<Place>>| match select_or_wait(
-        sources,
-        places.map(Vec::as_mut_slice),
-    ) {
-        Ok(received) => Attempt::Done(received),
-        Err(ReceiveError::Closed) => Attempt::Closed,
-        Err(ReceiveError::Empty) => Attempt::Wait(due(sources)),
+    let attempt = |waiter: Option<Waiter<'_, Vec<Place>>>| {
+        let waiter = waiter.map(|Waiter { place, waker }| Waiter {
+            place: place.as_mut_slice(),
+            waker,
+        });
+        match select_or_wait(sources, waiter) {
+            Ok(received) => Attempt::Done(received),
+            Err(ReceiveError::Closed) => Attempt::Closed,
+            Err(ReceiveError::Empty) => Attempt::Wait(due(sources)),
+        }
     };
     let ready = || !matches!(look(sources), Look::Nothing);
     let stand = || {
         let has_ticks = sources.iter().any(|s| matches!(s, Source::Ticks(_)));
-        let sleeper = Arc::new(if has_ticks {
+        let sleeper = if has_ticks {
             Sleeper::exact()
         } else {
             Sleeper::new()
-        });
-        let place = |_: &Source<'_, T>| Place::new(sleeper.clone());
-        let places = sources.iter().map(place).collect();
-        (sleeper, places)
+        };
+        (sleeper, places(sources.len()))
     };
     wait::wait(attempt, &ready, stand, sleep, |places| {
         leave(sources, places)

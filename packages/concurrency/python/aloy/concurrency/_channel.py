@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TypeVar
+from typing import Any, Self, TypeVar
 
 from aloy.concurrency import _core
+from aloy.concurrency._core import ChannelClosed, Pending
 
 # Not `class Channel[T]`: stubtest reports the __type_params__ such a class
 # gets at runtime as missing from its stub.
@@ -12,10 +13,10 @@ _T = TypeVar("_T")
 
 
 class Channel(_core.Channel[_T]):
-    """A queue that passes values between threads, and that can be closed.
+    """A queue between threads and asyncio tasks, which can be closed.
 
-    Use it to hand jobs to worker threads, to collect their results, or to
-    pass a stream from one thread to another. Each value goes to one
+    Use it to hand jobs to workers, to collect their results, or to pass a
+    stream from one thread or task to another. Each value goes to one
     receiver, in the order the values were sent.
 
     >>> import threading
@@ -49,6 +50,27 @@ class Channel(_core.Channel[_T]):
     >>> frames.receive()
     'frame 2'
 
+    In an asyncio task, await the twin of a call: its name ends in ``_async``.
+    The plain call would block every other task too, so it raises
+    ``RuntimeError`` there, even if it would not have to wait. A call that
+    never waits is allowed: any with ``timeout=0``, and ``send`` to a channel
+    that is unbounded or drops. One channel serves threads and tasks at once,
+    so it carries values into an event loop and out of it:
+
+    >>> import asyncio
+    >>> readings: Channel[float] = Channel()
+    >>> def sensor() -> None:  # a blocking producer, on a thread of its own
+    ...     for reading in (0.5, 0.7):
+    ...         readings.send(reading)
+    ...     readings.close()
+    >>> async def publish() -> None:
+    ...     threading.Thread(target=sensor).start()
+    ...     async for reading in readings:  # other tasks run while it waits
+    ...         print(reading)
+    >>> asyncio.run(publish())
+    0.5
+    0.7
+
     Calls and their cost:
 
     - ``send(value, *, timeout=None)``: add a value, waiting while the channel
@@ -60,17 +82,23 @@ class Channel(_core.Channel[_T]):
       waits for a full batch. O(1) per value.
     - ``for value in channel``: receive until the channel is closed and
       empty. Several threads can loop over one channel, and share its values.
+    - ``send_async``, ``receive_async``, ``receive_many_async`` and ``async
+      for value in channel``: the same for asyncio tasks, at the same cost.
+      With ``timeout=0`` they never let another task run.
     - ``close()``: end the channel. What was sent before can still be
-      received. Closing twice does no harm. O(1) per thread that waits.
+      received. Closing twice does no harm. O(1) per waiter.
     - ``channel.closed``: whether it has been closed. O(1).
     - ``len(channel)``: how many values are waiting. O(1). A channel is true
       even when it is empty. It cannot be searched with ``in``.
 
     Each ``timeout`` is in seconds, and the call raises ``TimeoutError`` once
     it has passed. Without one it waits for as long as it takes, and with 0
-    it does not wait. A call that times out, or that Ctrl-C ends, has sent or
-    taken nothing, so no value is lost. To drop a new value when the channel
-    is full, send it with ``timeout=0`` and catch the ``TimeoutError``.
+    it does not wait. A call that times out, that Ctrl-C ends or whose task is
+    cancelled has sent or taken nothing, so no value is lost. The exception
+    is a ``send`` that wakes an asyncio task, which runs Python code. If Ctrl-C
+    comes just then, it raises though the value was sent. To drop a new value
+    when the channel is full, send it with ``timeout=0`` and catch the
+    ``TimeoutError``.
 
     ``send`` on a closed channel raises ``ChannelClosed``, a ``RuntimeError``,
     and so does one that was waiting for room when the channel closed.
@@ -82,10 +110,11 @@ class Channel(_core.Channel[_T]):
     use ``select``. For a channel that receives on a timer, use ``tick``.
 
     A channel is made to be shared between threads, on free-threaded builds
-    too: every call is atomic. A call that waits blocks its thread, so do not
-    make one from an asyncio task. Which of several waiting receivers takes
-    the next value is not promised. A channel stays in its process: it cannot
-    be copied or pickled, and it equals only itself.
+    too, and between tasks, also those of several event loops: every call is
+    atomic. Which of several waiting receivers takes the next value is not
+    promised. asyncio is the one kind of event loop supported, with uvloop. A
+    channel stays in its process: it cannot be copied or pickled, and it
+    equals only itself.
     """
 
     # What a traceback, a repr or a help page names is the public path.
@@ -94,3 +123,58 @@ class Channel(_core.Channel[_T]):
     # Refuses `value in channel`, which would loop over the channel, and so
     # take its values and then wait for more.
     __contains__ = None
+
+    async def send_async(self, value: _T, *, timeout: float | None = None) -> None:
+        """Add a value from an asyncio task, waiting while the channel is full.
+
+        It is send() for a task: other tasks run while this one waits. timeout
+        is in seconds. Raises TimeoutError once it has passed, and
+        ChannelClosed if the channel is closed. The value is then not sent, and
+        nor is it if the task is cancelled while it waits.
+
+        Cost: O(1).
+        """
+        begun = self._begin_send(value, timeout)
+        if type(begun) is Pending:
+            await begun
+
+    async def receive_async(self, *, timeout: float | None = None) -> _T:
+        """Take the oldest value from an asyncio task, waiting for one.
+
+        It is receive() for a task: other tasks run while this one waits.
+        timeout is in seconds. Raises TimeoutError once it has passed, and
+        ChannelClosed if the channel is closed and empty. Nothing has been
+        taken then, nor if the task is cancelled while it waits.
+
+        Cost: O(1).
+        """
+        begun: Any = self._begin_receive(timeout)
+        value: _T = await begun if type(begun) is Pending else begun
+        return value
+
+    async def receive_many_async(
+        self, limit: int, *, timeout: float | None = None
+    ) -> list[_T]:
+        """Take up to limit values from an asyncio task, waiting for the first.
+
+        It is receive_many() for a task: other tasks run while this one waits.
+        The list is never empty. timeout is in seconds. Raises TimeoutError
+        once it has passed, and ChannelClosed if the channel is closed and
+        empty. Nothing has been taken then, nor if the task is cancelled while
+        it waits.
+
+        Cost: O(k) for k values.
+        """
+        begun = self._begin_receive_many(limit, timeout)
+        return await begun if type(begun) is Pending else begun
+
+    def __aiter__(self) -> Self:
+        return self
+
+    async def __anext__(self) -> _T:
+        try:
+            begun: Any = self._begin_receive(None)
+            value: _T = await begun if type(begun) is Pending else begun
+        except ChannelClosed:
+            raise StopAsyncIteration from None
+        return value

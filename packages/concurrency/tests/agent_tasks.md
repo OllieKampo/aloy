@@ -161,3 +161,118 @@ time.sleep(0.1)
 assert len(done) == count
 print("pass")
 ```
+
+## 3. A library that keeps to one thread
+
+A database library blocks while it works, and only the thread that opened a
+connection may use it. Write `Worker(open, work)`, an async context manager for
+asyncio programs, which calls both functions on one background thread of its
+own. `open()` is called once, first, and returns a connection.
+
+`await worker.ask(item)` returns what `work(connection, item)` returns, or
+raises what it raises. Any number of tasks can ask at once, also those of
+another event loop on another thread, and are served in the order they asked.
+The event loop never stands still while a call to `work` runs. A task that
+gives up waiting, as with `asyncio.timeout`, disturbs no other.
+
+Leaving the `async with` block lets the event loop run too, and returns once
+everything that was asked for is done and the thread has ended. After that,
+`ask` raises an error.
+
+```python
+import asyncio
+import threading
+import time
+from pathlib import Path
+
+from solution import Worker
+
+source = Path("solution.py").read_text()
+assert "aloy.concurrency" in source
+for own in ("queue", "Lock(", "Event(", "Future", "to_thread", "call_soon", "executor"):
+    assert own not in source, own
+
+threads, before = set(), threading.active_count()
+
+
+def open_connection():
+    threads.add(threading.get_ident())
+    return {"served": []}
+
+
+def work(connection, item):
+    threads.add(threading.get_ident())
+    connection["served"].append(item)
+    if item == "bad":
+        raise ValueError(item)
+    if item == "slow":
+        time.sleep(0.3)
+    if item == "served":
+        return list(connection["served"])
+    return item * 2
+
+
+async def beat(times):
+    while True:
+        times.append(time.monotonic())
+        await asyncio.sleep(0.01)
+
+
+async def main():
+    times = []
+    beating = asyncio.create_task(beat(times))
+    async with Worker(open_connection, work) as worker:
+        items = list(range(200))
+        assert await asyncio.gather(*map(worker.ask, items)) == [n * 2 for n in items]
+        assert (await worker.ask("served"))[:200] == items
+
+        slow, bad = asyncio.create_task(worker.ask("slow")), None
+        await asyncio.sleep(0.05)
+        try:
+            async with asyncio.timeout(0.05):
+                await worker.ask("never mind")
+        except TimeoutError:
+            bad = asyncio.create_task(worker.ask("bad"))
+        assert await worker.ask("next") == "nextnext"
+        assert await slow == "slowslow"
+        try:
+            await bad
+        except ValueError as error:
+            assert str(error) == "bad"
+        else:
+            raise AssertionError("the error of work was lost")
+
+        # Another event loop, on another thread, asks the same worker.
+        async def ask_from_elsewhere():
+            return [await worker.ask(n) for n in range(100)]
+
+        others = []
+        other = threading.Thread(
+            target=lambda: others.append(asyncio.run(ask_from_elsewhere()))
+        )
+        other.start()
+        assert [await worker.ask(n) for n in range(100)] == [n * 2 for n in range(100)]
+        while other.is_alive():
+            await asyncio.sleep(0.001)
+        assert others == [[n * 2 for n in range(100)]]
+        last = asyncio.create_task(worker.ask("slow"))
+        await asyncio.sleep(0.05)
+    assert last.done() and await last == "slowslow"
+    assert threading.active_count() == before
+    try:
+        await asyncio.wait_for(worker.ask(1), 5)
+    except TimeoutError:
+        raise AssertionError("ask waited for ever after the block had ended") from None
+    except Exception:
+        pass
+    else:
+        raise AssertionError("ask worked after the block had ended")
+    beating.cancel()
+    # The loop kept running through 0.6 s of blocking work.
+    assert max(b - a for a, b in zip(times, times[1:], strict=False)) < 0.2
+
+
+asyncio.run(asyncio.wait_for(main(), 60))
+assert len(threads) == 1 and threading.get_ident() not in threads
+print("pass")
+```
