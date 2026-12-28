@@ -32,10 +32,6 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Build every wheel kind and install them side by side
         run: uv run --no-project python tools/wheels.py --areas concurrency
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheels-${{ matrix.os }}
-          path: target/wheels/*.whl
       - name: Test each wheel on each Python
         run: python3 .github/trial/each.py || python .github/trial/each.py
       - name: Test the musl wheels on Alpine
@@ -46,10 +42,8 @@ jobs:
 
   race:
     name: Race (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.copy }})
-    needs: wheels
-    if: always()
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -72,17 +66,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
-      - uses: actions/download-artifact@v7
-        with:
-          name: wheels-${{ matrix.os }}
-          path: wheels
+      - run: uv run --no-project python tools/wheels.py --areas concurrency --no-alpine
       - run: lscpu | grep 'Model name'
         if: runner.os == 'Linux'
       - name: Install the wheel
         run: |
           uv venv ../race
           export VIRTUAL_ENV=../race
-          uv pip install --no-index --find-links wheels --only-binary :all: aloy-concurrency
+          uv pip install --no-index --find-links target/wheels --only-binary :all: aloy-concurrency
           uv pip install pytest hypothesis pytest-benchmark aiologic janus culsans
           uv run --active --no-project python -c "from aloy.concurrency import _core; print('MODULE', _core.__file__)"
       - name: Race the queues
