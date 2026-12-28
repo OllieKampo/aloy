@@ -1,7 +1,9 @@
 """What the tests of the asyncio calls share: event loops, and tasks."""
 
+import _thread
 import asyncio
 import signal
+import sys
 import threading
 import time
 from collections.abc import Callable, Coroutine
@@ -70,6 +72,16 @@ def in_a_loop_of_its_own(main: Callable[[], Main]) -> threading.Thread:
 
 class Interrupted(Exception):
     """What a signal's handler raises, as it does for Ctrl-C."""
+
+
+def send_ctrl_c() -> None:
+    """Send the main thread the signal of Ctrl-C, also if an event loop sleeps there."""
+    if sys.platform == "win32":
+        _thread.interrupt_main()
+    else:
+        ident = threading.main_thread().ident
+        assert ident is not None
+        signal.pthread_kill(ident, signal.SIGINT)
 
 
 def interrupting(work: Callable[[], object]) -> int:

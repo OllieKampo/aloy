@@ -6,8 +6,9 @@
 //! for the interpreter. But Python code asks for it too, and so may what is
 //! called from here. So an exit waits for such calls to end, and no more begin.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::thread;
+use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use pyo3::prelude::*;
@@ -15,16 +16,22 @@ use pyo3::prelude::*;
 static EXITING: AtomicBool = AtomicBool::new(false);
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 
+/// The thread that the program exits on. It is never ended, so it can still
+/// call: an exit handler may run an event loop.
+static LAST: OnceLock<ThreadId> = OnceLock::new();
+
 /// A call to Python code from Rust, for as long as this lives.
 pub(crate) struct CallToPython(());
 
 impl CallToPython {
-    /// Says that a call begins, or returns `None` if the program is exiting.
+    /// Says that a call begins, or returns `None` if the program is exiting
+    /// and may end this thread.
     pub(crate) fn begin() -> Option<Self> {
         let call = Self(());
         CALLS.fetch_add(1, Ordering::SeqCst);
         // Dropping it takes the call back.
-        (!EXITING.load(Ordering::SeqCst)).then_some(call)
+        let ends = EXITING.load(Ordering::SeqCst) && LAST.get() != Some(&thread::current().id());
+        (!ends).then_some(call)
     }
 }
 
@@ -38,6 +45,7 @@ impl Drop for CallToPython {
 /// few milliseconds beside a busy thread.
 #[pyfunction]
 fn wait_for_calls(py: Python<'_>) {
+    let _ = LAST.set(thread::current().id());
     EXITING.store(true, Ordering::SeqCst);
     for _ in 0..1000 {
         if CALLS.load(Ordering::SeqCst) == 0 {

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import gc
 import random
+import signal
 import sys
 import threading
 import time
@@ -29,6 +30,7 @@ from .tasks import (
     interrupting,
     on_asyncio,
     on_each_loop,
+    send_ctrl_c,
     turns,
 )
 from .test_tick import intervals_between
@@ -376,6 +378,36 @@ def test_a_waiting_task_lives_as_long_as_what_it_waits_on(run: Run) -> None:
         assert [item() for item in items] == [None] * 2
 
     run(main())
+
+
+# Signals.
+
+
+@on_each_loop
+@pytest.mark.parametrize("sends", [False, True])
+def test_a_signals_handler_wakes_a_task(run: Run, sends: bool) -> None:
+    # It runs on the event loop's own thread, while the loop sleeps.
+    stop, commands = CancelToken(), Channel[str]()
+
+    async def main() -> None:
+        began = time.monotonic()
+        threading.Timer(0.1, send_ctrl_c).start()
+        source, value = await select_async(commands, stop)
+        assert (source, value) == ((commands, "stop") if sends else (stop, None))
+        # Not only once the test's own timer wakes the loop.
+        assert time.monotonic() - began < LONG / 2
+
+    def handler(*_: object) -> None:
+        if sends:
+            commands.send("stop")
+        else:
+            stop.cancel()
+
+    before = signal.signal(signal.SIGINT, handler)
+    try:
+        run(main())
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
 # Many at once.

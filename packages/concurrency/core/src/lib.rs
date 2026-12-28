@@ -9,6 +9,7 @@
 mod alarm;
 pub mod channel;
 pub mod select;
+pub mod streak;
 pub mod tick;
 pub mod token;
 pub mod wait;

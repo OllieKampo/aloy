@@ -16,9 +16,10 @@ from typing import Any
 
 import pytest
 
-from aloy.concurrency import Channel, ChannelClosed
+from aloy.concurrency import Channel, ChannelClosed, tick
 
 from .tasks import (
+    Interrupted,
     asleep,
     in_a_loop_of_its_own,
     interrupting,
@@ -204,7 +205,8 @@ def test_a_timeout_of_zero_never_lets_another_task_run() -> None:
     on_asyncio(main())
 
 
-def test_a_task_that_never_has_to_wait_lets_others_run() -> None:
+@pytest.mark.parametrize(("work", "count"), [(0.001, 200), (0.011, 20)])
+def test_a_task_that_never_has_to_wait_lets_others_run(work: float, count: int) -> None:
     async def main() -> None:
         channel: Channel[int] = Channel()
         ran_at: list[int] = []
@@ -215,14 +217,15 @@ def test_a_task_that_never_has_to_wait_lets_others_run() -> None:
                 ran_at.append(len(channel))
 
         beside = asyncio.create_task(other())
-        for value in range(200):
+        for value in range(count):
             await channel.send_async(value)
         while len(channel) > 1:
             await channel.receive_async()
-            time.sleep(0.001)  # The work that each value takes.
+            time.sleep(work)
         beside.cancel()
-        # While 200 ms went by, it had a turn about every 30.
-        assert len([left for left in ran_at if left < 200]) >= 3
+        # While some 200 ms went by, it had a turn at least every 40.
+        turns_had = len([left for left in ran_at if left < count])
+        assert turns_had >= 5
 
     on_asyncio(main())
 
@@ -479,6 +482,36 @@ def test_a_program_exits_cleanly_while_tasks_wait_on_a_daemon_thread() -> None:
         assert (result.returncode, result.stderr) == (0, "")
 
 
+RUNS_A_LOOP_AT_EXIT = """
+import atexit
+
+def flush():
+    import asyncio
+    from aloy.concurrency import Channel
+
+    async def main():
+        channel = Channel()
+        asyncio.get_running_loop().call_later(0.01, channel.send, "flushed")
+        print(await channel.receive_async(timeout=10))
+
+    asyncio.run(main())
+
+# It runs after the package's own handler, which is registered later.
+atexit.register(flush)
+import aloy.concurrency
+"""
+
+
+def test_an_exit_handler_can_run_an_event_loop() -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", RUNS_A_LOOP_AT_EXIT],
+        capture_output=True,
+        text=True,
+        timeout=LONG,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (0, "flushed\n", "")
+
+
 # Many at once.
 
 
@@ -595,6 +628,55 @@ def test_a_signal_that_comes_as_a_task_is_woken_loses_nothing() -> None:
     # A send that was interrupted may or may not have sent its value.
     assert got_out == sorted(set(got_out))
     assert len(got_out) >= count - sending
+
+
+# A signal's handler can raise anywhere in asyncio's own Python code. These have
+# it raise where that would leave a task asleep.
+
+
+def test_a_task_that_is_interrupted_as_it_looks_again_passes_its_wake_up_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cancel = asyncio.TimerHandle.cancel
+    errors: list[Interrupted] = []
+
+    def interrupted(timer: asyncio.TimerHandle) -> None:
+        if errors:
+            raise errors.pop()
+        cancel(timer)
+
+    async def main() -> None:
+        channel: Channel[int] = Channel()
+        # One by one, since the first may give way, and be second in line then.
+        [first] = await asleep(channel.receive_async(timeout=LONG))
+        [second] = await asleep(channel.receive_async())
+        errors.append(Interrupted())
+        channel.send(1)
+        assert await second == 1
+        with pytest.raises(Interrupted):
+            await first
+
+    monkeypatch.setattr(asyncio.TimerHandle, "cancel", interrupted)
+    on_asyncio(main())
+
+
+@pytest.mark.parametrize("waits", [lambda: Channel(), lambda: tick(LONG)])
+def test_a_task_that_is_interrupted_as_it_falls_asleep_is_told(
+    waits: Callable[[], Channel[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(*_: object, **__: object) -> None:
+        raise Interrupted
+
+    async def main() -> None:
+        with monkeypatch.context() as patched:
+            patched.setattr(asyncio.get_running_loop(), "call_later", interrupted)
+            task = asyncio.create_task(waits().receive_async(timeout=LONG))
+            await turns()
+        assert task.done()
+        with pytest.raises(Interrupted):
+            await task
+
+    on_asyncio(main())
 
 
 def test_a_thread_and_a_task_that_answer_each_other_never_stall() -> None:

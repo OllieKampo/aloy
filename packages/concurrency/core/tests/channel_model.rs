@@ -78,6 +78,10 @@ enum Step {
     GiveUp(usize),
     /// A call that does not wait gets in first.
     Barge(Call),
+    /// A receiver takes values, and is interrupted before it can keep them.
+    Take(usize),
+    /// It gives them back.
+    GiveBack,
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -87,6 +91,8 @@ fn step() -> impl Strategy<Value = Step> {
         10 => (0..WAITERS).prop_map(Step::Run),
         4 => (0..WAITERS).prop_map(Step::GiveUp),
         10 => call().prop_map(Step::Barge),
+        2 => (1..4usize).prop_map(Step::Take),
+        4 => Just(Step::GiveBack),
     ]
 }
 
@@ -186,7 +192,10 @@ proptest! {
         let channel = channel(kind);
         let mut waiting: Vec<Waiting> = Vec::new();
         let mut record = Record::default();
+        let mut held = Vec::new();
+        let mut overtaken = false;
         for (value, step) in (0u32..).zip(steps) {
+            let before = record.received.len();
             match step {
                 Step::Arrive { sends, gone } => {
                     let bell = Arc::new(Bell { woken: AtomicBool::new(false), gone });
@@ -226,7 +235,14 @@ proptest! {
                     record.received.extend(taken.into_iter().flatten());
                 }
                 Step::Barge(Call::Close) => channel.close(),
+                Step::Take(limit) if held.is_empty() => {
+                    let taken = channel.try_receive_many(NonZeroUsize::new(limit).unwrap());
+                    held = taken.unwrap_or_default();
+                }
+                Step::Take(_) => {}
+                Step::GiveBack => channel.give_back(held.drain(..)),
             }
+            overtaken |= !held.is_empty() && record.received.len() > before;
             // Each waiter still asleep has nothing to wake for, unless
             // enough others are awake to take it all.
             let of = |sends: bool| {
@@ -238,11 +254,17 @@ proptest! {
             let (awake, asleep) = of(false);
             prop_assert!(asleep == 0 || channel.len() <= awake && !channel.is_closed());
             let (awake, asleep) = of(true);
-            let room = kind.0.map_or(usize::MAX, |capacity| capacity - channel.len());
+            let room = kind.0.map_or(usize::MAX, |capacity| capacity.saturating_sub(channel.len()));
             prop_assert!(asleep == 0 || room <= awake && !channel.is_closed());
         }
+        channel.give_back(held.drain(..));
         while let Ok(value) = channel.try_receive() {
             record.received.push(value);
+        }
+        if overtaken {
+            // Later values came out before those that were given back.
+            record.received.sort_unstable();
+            record.sent.sort_unstable();
         }
         prop_assert_eq!(record.received, record.sent);
     }

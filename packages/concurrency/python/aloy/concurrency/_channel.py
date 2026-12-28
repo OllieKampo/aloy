@@ -93,8 +93,10 @@ class Channel(_core.Channel[_T]):
     Each ``timeout`` is in seconds, and the call raises ``TimeoutError`` once
     it has passed. Without one it waits for as long as it takes, and with 0
     it does not wait. A call that times out, that Ctrl-C ends or whose task is
-    cancelled has sent or taken nothing, so no value is lost. To drop a new
-    value when the channel is full, send it with ``timeout=0`` and catch the
+    cancelled has sent or taken nothing, so no value is lost. The exception
+    is a ``send`` that wakes an asyncio task, which runs Python code. If Ctrl-C
+    comes just then, it raises though the value was sent. To drop a new value
+    when the channel is full, send it with ``timeout=0`` and catch the
     ``TimeoutError``.
 
     ``send`` on a closed channel raises ``ChannelClosed``, a ``RuntimeError``,

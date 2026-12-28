@@ -7,14 +7,15 @@
 //! the task on the first.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use aloy_concurrency_core::streak::Streak;
 use aloy_concurrency_core::wait::Wake;
 use pyo3::PyTraverseError;
-use pyo3::exceptions::{PyRuntimeError, PyStopIteration};
+use pyo3::exceptions::{PyBaseException, PyRuntimeError, PyStopIteration};
 use pyo3::gc::PyVisit;
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -92,33 +93,14 @@ fn take_raised() -> Option<PyErr> {
     error
 }
 
-/// How long the tasks of an event loop can go on receiving, with a value there
-/// each time, before one of them lets the others have a turn.
-const TURN: Duration = Duration::from_millis(10);
-
-/// How many calls go by between two looks at the clock.
-const CALLS: u32 = 16;
-
 thread_local! {
-    /// How many calls the tasks of this thread have made since the clock was
-    /// read, and when they began to go on without a rest.
-    static STREAK: Cell<(u32, Option<Instant>)> = const { Cell::new((0, None)) };
+    static STREAK: RefCell<Streak> = const { RefCell::new(Streak::new()) };
 }
 
 /// Whether a task should give way. A thread can send faster than a task
 /// receives, and a task that never has to wait never lets another run.
 fn should_give_way() -> bool {
-    STREAK.with(|streak| {
-        let (calls, began) = streak.get();
-        if calls + 1 < CALLS {
-            streak.set((calls + 1, began));
-            return false;
-        }
-        let now = Instant::now();
-        let began = began.unwrap_or(now);
-        streak.set((0, Some(began)));
-        now - began >= TURN
-    })
+    STREAK.with_borrow_mut(|streak| streak.go_on(Instant::now))
 }
 
 /// What one look for what a task wants has found.
@@ -178,7 +160,7 @@ pub(crate) fn begin(
     if !gives_way && let Look::Found(result) = call.look(py, None)? {
         return Ok(result);
     }
-    STREAK.set((0, None));
+    STREAK.replace(Streak::new());
     let pending = Pending {
         name,
         timeout: timeout.map(|timeout| (timeout, Instant::now() + timeout)),
@@ -192,6 +174,7 @@ pub(crate) fn begin(
             cancelled: None,
             due: None,
             timer: None,
+            failed: None,
         }),
     };
     Ok(Py::new(py, pending)?.into_any())
@@ -223,6 +206,8 @@ struct State {
     due: Option<Instant>,
     /// The event loop's own timer for that.
     timer: Option<Py<PyAny>>,
+    /// What went wrong as the task fell asleep, for the task to raise.
+    failed: Option<Py<PyBaseException>>,
 }
 
 /// A wait of an asyncio task, for the task to await.
@@ -290,7 +275,9 @@ impl Pending {
         };
         let event_loop = event_loop.bind(py);
         let here = running_loop(py)?.is_some_and(|running| running.is(event_loop));
-        let name = if here {
+        // A signal's handler runs on this thread too, while the loop sleeps,
+        // and `call_soon` would not end that. No task runs then.
+        let name = if here && runs_a_task(event_loop)? {
             intern!(py, "call_soon")
         } else {
             intern!(py, "call_soon_threadsafe")
@@ -324,7 +311,48 @@ impl Pending {
             call.leave(py);
         }
         self.stop_timer(py)?;
-        raised()
+        let failed = self.lock().failed.take();
+        failed.map_or_else(raised, |error| {
+            Err(PyErr::from_value(error.into_bound(py).into_any()))
+        })
+    }
+
+    /// Has the event loop run the task when it is to look again.
+    fn start_timer(slf: &Bound<'_, Self>, due: Instant) -> PyResult<()> {
+        let py = slf.py();
+        let Some(_call) = CallToPython::begin() else {
+            return Ok(());
+        };
+        let state = slf.get().lock();
+        let event_loop = state.event_loop.as_ref().map(|found| found.clone_ref(py));
+        let context = state.asleep.as_ref().and_then(|asleep| {
+            let context = asleep.context.as_ref()?;
+            Some(context.clone_ref(py))
+        });
+        drop(state);
+        if let Some(event_loop) = event_loop {
+            let timer = event_loop.call_method(
+                py,
+                intern!(py, "call_later"),
+                (delay(py, due)?, run_task(py)?, slf),
+                in_context(py, context)?.as_ref(),
+            )?;
+            slf.get().lock().timer = Some(timer);
+        }
+        Ok(())
+    }
+
+    /// Has the task raise what a signal's handler has raised as it fell asleep.
+    /// asyncio would only log it, and forget about the task.
+    fn fail(slf: &Bound<'_, Self>, error: PyErr) {
+        let error = error.into_value(slf.py());
+        let mut state = slf.get().lock();
+        state.failed = Some(error);
+        let woken = std::mem::replace(&mut state.woken, true);
+        drop(state);
+        if !woken {
+            Self::run_soon(slf);
+        }
     }
 
     fn stop_timer(&self, py: Python<'_>) -> PyResult<()> {
@@ -334,6 +362,13 @@ impl Pending {
         }
         Ok(())
     }
+}
+
+/// Whether an event loop, which runs on this thread, is in the middle of a task.
+fn runs_a_task(event_loop: &Bound<'_, PyAny>) -> PyResult<bool> {
+    static CURRENT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    let current = CURRENT.import(event_loop.py(), "asyncio.tasks", "current_task")?;
+    Ok(!current.call1((event_loop,))?.is_none())
 }
 
 /// The function that an event loop calls to run a task.
@@ -382,24 +417,32 @@ impl Pending {
     fn __next__(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let this = slf.get();
-        let call = {
-            let mut state = this.lock();
-            if state.gives_way {
-                state.gives_way = false;
-                // A task that is given None runs again on the next turn.
-                return Ok(py.None());
-            }
-            // Before it looks, so that no later wake-up is missed.
-            state.woken = false;
-            state.call.take()
-        };
+        let mut state = this.lock();
+        if state.gives_way {
+            state.gives_way = false;
+            // A task that is given None runs again on the next turn.
+            return Ok(py.None());
+        }
+        if state.failed.is_some() {
+            drop(state);
+            this.give_up(py)?;
+            state = this.lock();
+        }
+        // Before it looks, so that no later wake-up is missed.
+        state.woken = false;
+        let call = state.call.take();
+        drop(state);
         let Some(mut call) = call else {
             return Err(PyRuntimeError::new_err(format!(
                 "{}() has been awaited already",
                 this.name
             )));
         };
-        this.stop_timer(py)?;
+        if let Err(error) = this.stop_timer(py) {
+            // It may have been woken, and passes that on.
+            call.leave(py);
+            return Err(error);
+        }
         let waker = || -> Arc<dyn Wake> { Arc::new(Bell(slf.clone().unbind())) };
         let due = match call.look(py, Some(&waker))? {
             Look::Found(result) => return Err(PyStopIteration::new_err((result,))),
@@ -466,28 +509,19 @@ impl Pending {
         callback: Py<PyAny>,
         context: Option<Py<PyAny>>,
     ) -> PyResult<()> {
-        let py = slf.py();
-        let kept = context.as_ref().map(|context| context.clone_ref(py));
         let mut state = slf.get().lock();
         let before = state.asleep.replace(Asleep { callback, context });
         let (woken, due) = (state.woken, state.due.take());
-        let event_loop = state.event_loop.as_ref().map(|found| found.clone_ref(py));
         drop(state);
         drop(before);
-        if woken {
+        let asleep = if woken {
             Self::run_soon(slf);
-            return raised();
-        }
-        if let (Some(due), Some(event_loop)) = (due, event_loop)
-            && let Some(_call) = CallToPython::begin()
-        {
-            let timer = event_loop.call_method(
-                py,
-                intern!(py, "call_later"),
-                (delay(py, due)?, run_task(py)?, slf),
-                in_context(py, kept)?.as_ref(),
-            )?;
-            slf.get().lock().timer = Some(timer);
+            raised()
+        } else {
+            due.map_or(Ok(()), |due| Self::start_timer(slf, due))
+        };
+        if let Err(error) = asleep {
+            Self::fail(slf, error);
         }
         Ok(())
     }
@@ -549,7 +583,7 @@ impl Pending {
         if let Some(message) = &state.cancelled {
             visit.call(message)?;
         }
-        Ok(())
+        visit.call(&state.failed)
     }
 
     fn __clear__(&self) {
@@ -560,6 +594,7 @@ impl Pending {
             state.call.take(),
             state.asleep.take(),
             state.cancelled.take(),
+            state.failed.take(),
         );
         drop(state);
         drop(gone);
