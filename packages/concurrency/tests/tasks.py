@@ -89,9 +89,12 @@ def interrupting(work: Callable[[], object]) -> int:
 
     It returns how often it did. Windows has no such timer.
     """
+    working = True
 
     def interrupt(*_: object) -> None:
-        raise Interrupted
+        # A Mac can deliver the signal after the timer is off.
+        if working:
+            raise Interrupted
 
     interruptions = 0
     before = signal.signal(signal.SIGALRM, interrupt)
@@ -101,8 +104,21 @@ def interrupting(work: Callable[[], object]) -> int:
                 signal.setitimer(signal.ITIMER_REAL, 1e-4)
                 work()
                 signal.setitimer(signal.ITIMER_REAL, 0)
+                working = False
                 return interruptions
             except Interrupted:
                 interruptions += 1
     finally:
         signal.signal(signal.SIGALRM, before)
+
+
+def until_interrupted_often(race: Callable[[], int]) -> None:
+    """Repeat a race until it has been interrupted 20 times. It returns how often it was.
+
+    A Mac's timer can be 2 ms late, and a race without the GIL is over in 10.
+    """
+    until = time.monotonic() + LONG
+    interruptions = 0
+    while interruptions < 20:
+        assert time.monotonic() < until
+        interruptions += race()

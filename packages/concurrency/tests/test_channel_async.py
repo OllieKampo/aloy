@@ -26,6 +26,7 @@ from .tasks import (
     on_asyncio,
     on_each_loop,
     turns,
+    until_interrupted_often,
     woken,
 )
 from .threads import LONG, finish, start, still_waits
@@ -594,40 +595,60 @@ def test_threads_and_tasks_whose_waits_are_cut_short_lose_and_repeat_nothing(
     assert sorted(received) == list(range(5 * each))
 
 
+# Waking a task runs asyncio's Python code, where a signal's handler can raise.
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no interval timer")
-def test_a_signal_that_comes_as_a_task_is_woken_loses_nothing() -> None:
-    # Waking a task runs asyncio's Python code, where a handler can raise.
+def test_a_receive_that_is_interrupted_as_it_wakes_a_task_loses_nothing() -> None:
     count = 5000
-    inward: Channel[int] = Channel(capacity=1)
-    outward: Channel[int] = Channel()
-    received: list[int] = []
-    got_out: list[int] = []
 
-    async def send() -> None:
-        for value in range(count):
-            await inward.send_async(value)
-        inward.close()
+    def race() -> int:
+        channel: Channel[int] = Channel(capacity=1)
+        received: list[int] = []
 
-    async def receive() -> None:
-        async for value in outward:
-            got_out.append(value)
+        async def send() -> None:
+            for value in range(count):
+                await channel.send_async(value)
+            channel.close()
 
-    others = [in_a_loop_of_its_own(send), in_a_loop_of_its_own(receive)]
-    values = iter(range(count))
-    # Neither of these loops runs Python code between two calls.
-    assert interrupting(lambda: received.extend(inward)) > 10
-    sending = interrupting(lambda: deque(map(outward.send, values), maxlen=0))
-    assert received == list(range(count))
-    # The task has to be awake for all that were sent, or it sleeps on here.
-    until = time.monotonic() + LONG
-    while len(outward):
-        assert time.monotonic() < until
-        time.sleep(0.001)
-    outward.close()
-    finish(others)
-    # A send that was interrupted may or may not have sent its value.
-    assert got_out == sorted(set(got_out))
-    assert len(got_out) >= count - sending
+        sender = in_a_loop_of_its_own(send)
+        # This loop runs no Python code between two calls.
+        interruptions = interrupting(lambda: received.extend(channel))
+        finish([sender])
+        assert received == list(range(count))
+        return interruptions
+
+    until_interrupted_often(race)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no interval timer")
+def test_a_send_that_is_interrupted_as_it_wakes_a_task_loses_nothing() -> None:
+    count = 5000
+
+    def race() -> int:
+        channel: Channel[int] = Channel()
+        received: list[int] = []
+
+        async def receive() -> None:
+            async for value in channel:
+                received.append(value)
+
+        receiver = in_a_loop_of_its_own(receive)
+        values = iter(range(count))
+        interruptions = interrupting(lambda: deque(map(channel.send, values), maxlen=0))
+        # The task has to be awake for all that were sent, or it sleeps on here.
+        until = time.monotonic() + LONG
+        while len(channel):
+            assert time.monotonic() < until
+            time.sleep(0.001)
+        channel.close()
+        finish([receiver])
+        # A send that was interrupted may or may not have sent its value.
+        assert received == sorted(set(received))
+        assert len(received) >= count - interruptions
+        return interruptions
+
+    until_interrupted_often(race)
 
 
 # A signal's handler can raise anywhere in asyncio's own Python code. These have
