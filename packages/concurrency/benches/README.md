@@ -82,8 +82,9 @@ ARM Mac ran a plain release build of the same code:
 
 Programs join a thread and an asyncio task with janus or culsans today. The
 gate is twice the speed of both, each way, with no limit and with a limit of
-100, and no slower at a limit of 1. It is met on Linux, Windows and ARM Macs,
-with the GIL and without it.
+100, and no slower at a limit of 1. It is met at the median on Linux, Windows
+and ARM Macs, with the GIL and without it. One of the nine Linux machines
+missed it, as said below.
 
 A thread sends to a task in the rows named *in*, and a task to a thread in
 those named *out*. In *answers*, a task sends a value and waits for a thread's
@@ -94,31 +95,32 @@ others are one each:
 
 | Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14 | ARM Mac 3.14t |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| In, no limit | 0.27 / 3.5 / 4.7 | 0.27 / 4.3 / 8.7 | 0.36 / 3.7 / 7.9 | 0.24 / 3.5 / 4.7 | 0.31 / 6.0 / 12.1 | 0.32 / 3.3 / 4.6 | 0.63 / 3.3 / 4.4 |
-| In, limit of 100 | 0.72 / 13.9 / 3.1 | 0.33 / 5.8 / 7.4 | 0.65 / 3.2 / 5.7 | 0.60 / 19.9 / 3.3 | 0.42 / 7.2 / 14.3 | 1.10 / 13.2 / 4.4 | 1.28 / 3.6 / 2.5 |
-| In, limit of 1 | 34 / 1.4 / 1.8 | 5.0 / 7.4 / 8.2 | 1.0 / 42 / 29 | 9.2 / 3.9 / 4.0 | 1.0 / 39 / 39 | 31 / 3.1 / 2.4 | 4.3 / 34 / 28 |
-| Out, no limit | 0.28 / 4.2 / 4.6 | 0.32 / 3.9 / 6.0 | 0.41 / 3.9 / 6.1 | 0.24 / 4.2 / 5.1 | 0.39 / 6.5 / 9.1 | 0.72 / 1.9 / 1.7 | 0.79 / 3.0 / 4.3 |
-| Out, limit of 100 | 0.73 / 13.6 / 3.1 | 0.34 / 9.4 / 7.1 | 0.80 / 2.4 / 4.8 | 0.62 / 18.7 / 3.2 | 0.42 / 6.2 / 14.5 | 0.94 / 10.7 / 3.4 | 0.94 / 7.3 / 6.3 |
-| Out, limit of 1 | 33 / 1.5 / 1.8 | 5.0 / 7.7 / 8.7 | 0.9 / 46 / 56 | 9.0 / 4.1 / 4.1 | 0.9 / 40 / 41 | 47 / 2.2 / 1.7 | 5.0 / 34 / 33 |
-| Answers | 41 / 1.3 / 1.6 | 9.2 / 4.1 / 4.6 | 8.5 / 5.9 / 5.6 | 9.7 / 3.9 / 4.0 | 2.1 / 19 / 19 | 31 / 3.1 / 3.2 | 45 / 4.7 / 3.3 |
+| In, no limit | 0.28 / 3.5 / 4.8 | 0.32 / 3.9 / 7.8 | 0.23 / 3.4 / 7.7 | 0.33 / 4.0 / 5.4 | 0.54 / 5.6 / 13.5 | 0.29 / 3.5 / 4.5 | Not run |
+| In, limit of 100 | 0.65 / 14.5 / 3.2 | 0.66 / 3.1 / 4.3 | 0.28 / 5.8 / 7.2 | 0.91 / 19.2 / 3.1 | 0.97 / 6.2 / 9.2 | 0.60 / 14.6 / 3.5 | Not run |
+| In, limit of 1 | 25 / 1.6 / 1.9 | 1.00 / 44 / 45 | 3.9 / 7.5 / 8.4 | 13 / 3.5 / 3.8 | 2.2 / 37 / 38 | 34 / 2.5 / 1.8 | Not run |
+| Out, no limit | 0.28 / 4.3 / 5.0 | 0.81 / 2.2 / 2.9 | 0.28 / 3.4 / 6.0 | 0.34 / 4.4 / 5.5 | 0.93 / 5.2 / 7.6 | 0.39 / 3.8 / 3.9 | Not run |
+| Out, limit of 100 | 0.70 / 14.3 / 3.2 | 0.81 / 2.3 / 3.9 | 0.28 / 8.4 / 7.5 | 0.88 / 18.8 / 3.2 | 1.00 / 5.0 / 8.7 | 0.79 / 10.9 / 2.3 | Not run |
+| Out, limit of 1 | 25 / 1.4 / 1.8 | 1.10 / 41 / 44 | 3.8 / 7.5 / 8.6 | 13 / 3.5 / 3.8 | 2.0 / 40 / 41 | 29 / 2.6 / 2.0 | Not run |
+| Answers | 26 / 1.5 / 1.7 | 6.2 / 7.6 / 8.2 | 6.3 / 4.7 / 5.2 | 14 / 3.5 / 3.8 | 9.2 / 9.3 / 9.9 | 31 / 2.5 / 1.8 | Not run |
 
-- **One race on the ARM Mac misses the gate, and that is noise.** The nine rounds
-  of *out* with no limit took aloy from 0.4 to 1.2 µs a value. The libraries then
-  took turns, 40 rounds each, twice on each of two ARM Macs. At the median,
-  janus took 3.4 to 3.8 times as long as aloy, and culsans 3.4 to 4.6 times. The
-  other three races with no limit or one of 100 were run the same way, and
-  every rival took at least 2.1 times as long.
+- **Without the GIL, a task that sends to a thread has two paces.** With no
+  limit, each value took about 0.35 or 0.75 µs, on 3.14t on one virtual machine
+  with four processors, and which one is chance. At the slower pace, janus took
+  2.1 and 2.2 times as long as aloy on two Intel Xeon 6975P-C with 3.14t, and
+  1.85 times on one with 3.15t.
 - **At a limit of 1 with the GIL on Linux, all are close.** Each value wakes
   the event loop and makes the interpreter change hands twice, and that takes
   most of the time.
 - **Between two tasks, `asyncio.Queue` is close.** Threads cannot use it. It
-  took 1.2 to 2.2 times as long as aloy with no limit. With a limit of 100 it
-  took 1.3 to 1.5 times, and 0.8 times on one machine. At a limit of 1 it took
-  0.9 to 1.0 times.
-- **aiologic is slower at a limit.** Between a thread and a task it took 1.7 to
-  4.1 times as long with no limit, but for 0.8 times in the noisy race above. It
-  took 1.3 to 38 times as long at a limit of 1, and at least 54 times with one of
-  100. It is left out on 3.15t for the reason above.
+  took 1.2 to 1.5 times as long as aloy with no limit, 1.3 to 1.6 times with a
+  limit of 100, and 0.9 to 1.0 times at a limit of 1.
+- **aiologic is slower at a limit.** Between a thread and a task it took 1.2 to
+  4.2 times as long with no limit, 1.3 to 38 times at a limit of 1, and at least
+  20 times with one of 100. It is left out on 3.15t for the reason above.
+- **One race says little about an ARM Mac.** GitHub's are virtual, and nine
+  rounds of one race there have ranged from 0.4 to 1.2 µs a value. In 40 rounds
+  in turns on two of them, janus and culsans took at least 2.1 times as long as
+  aloy with the GIL, in each race with no limit or one of 100.
 
 ## select
 
@@ -144,6 +146,25 @@ two. The ARM Macs are one for 3.14 and two for 3.14t:
 - **Each further source adds 16 to 38 ns to a call.** With one channel, a
   `send` and a `select` took 0.12 to 0.35 µs together, and with 30 channels
   0.6 to 1.3 µs.
+
+### select_async
+
+A task that serves several threads has them all put pairs on one queue of janus
+or culsans today. One that serves other tasks shares an `asyncio.Queue` in the
+same way. Or it keeps a task for each queue that receives from it, and waits for
+the first with `asyncio.wait`.
+
+Three senders each have a channel. The figures are as above, from the machines
+of the races between threads and tasks. The rivals are janus and culsans in the
+first two rows, and `asyncio.Queue` and `asyncio.wait` in the others. There is no
+gate:
+
+| Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14 | ARM Mac 3.14t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Into a task, no limit | 0.56 / 1.9 / 2.5 | 0.45 / 3.9 / 7.4 | 0.36 / 3.1 / 6.4 | 0.72 / 2.0 / 2.6 | 0.90 / 6.1 / 11.2 | 0.49 / 2.3 / 2.9 | Not run |
+| Into a task, limit of 100 | 1.01 / 19.0 / 2.9 | 1.23 / 4.6 / 7.6 | 0.66 / 5.6 / 6.6 | 1.29 / 15.6 / 3.0 | 2.3 / 10.2 / 12.9 | 0.90 / 16.4 / 2.4 | Not run |
+| Of tasks, no limit | 0.64 / 0.8 / 8.6 | 0.53 / 0.9 / 9.3 | 0.47 / 1.0 / 9.5 | 0.84 / 0.9 / 7.8 | 1.05 / 0.9 / 8.8 | 0.69 / 1.2 / 44 | Not run |
+| Of tasks, limit of 100 | 0.70 / 1.0 / 10.2 | 0.57 / 1.1 / 11.4 | 0.49 / 1.1 / 11.4 | 0.91 / 1.1 / 9.3 | 1.13 / 1.1 / 10.4 | 0.80 / 1.8 / 38 | Not run |
 
 ## CancelToken
 
