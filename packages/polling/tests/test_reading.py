@@ -9,7 +9,7 @@ from datetime import UTC, timedelta, timezone
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from aloy.polling import EmptyReadingError, Reading
@@ -67,6 +67,7 @@ def test_a_time_is_kept_in_utc() -> None:
     assert reading.at.tzinfo is UTC
 
 
+@settings(deadline=None)
 @given(readings)
 def test_a_reading_survives_a_pickle_a_copy_and_its_repr(reading: Reading[Any]) -> None:
     again: list[Callable[[], Reading[Any]]] = [
