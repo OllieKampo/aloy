@@ -2,7 +2,7 @@
 
 Channels with `select`, atomics and locks, for threads and asyncio.
 
-> **Status: in development.** All but `RWLock` and `ConcurrentMap` works.
+> **Status: in development.** All but `ConcurrentMap` works.
 
 ## Use it when
 
@@ -12,10 +12,9 @@ Channels with `select`, atomics and locks, for threads and asyncio.
 - A thread must wait on several queues, a timer and a stop signal: use `select`.
 - Threads and asyncio tasks share a queue: await `receive_async`, and so on.
 - Many workers must stop on one signal, or share one deadline: a `CancelToken`.
-- Threads share a counter, or an object that is read often and replaced now and
-  then: `AtomicInt` and `AtomicRef` change in one atomic step.
-- A dictionary must change in one atomic step on free-threaded Python, or many
-  readers share it with an occasional writer.
+- Threads share a counter, or settings that are replaced now and then: use an
+  `AtomicInt` or an `AtomicRef`. For a large structure or a file that many read
+  and few change, use an `RWLock`.
 
 ## Not when
 

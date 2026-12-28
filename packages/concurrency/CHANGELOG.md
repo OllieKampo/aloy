@@ -13,3 +13,4 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 - `CancelToken`, a stop signal that wakes every thread and asyncio task waiting on it. It is set once, by `cancel()` or by its `timeout`, and `remaining` says how long is left.
 - `AtomicInt`, an integer that threads can change at the same time and lose nothing. `add`, `set` and `update` return a value that belongs to that very change, so a counter can hand out numbers or be read and reset in one step.
 - `AtomicRef`, a reference to one object, such as a program's settings. Readers take the whole of the old object or the new, and `update(fn)` swaps in a changed copy in one atomic step.
+- `RWLock`, a lock that many threads can hold to read, or one alone to write, with `with lock.read():` and `with lock.write():`. The two sides take turns, so neither can starve the other. Taking a lock that the thread holds already raises `RuntimeError`, where it could wait for itself.

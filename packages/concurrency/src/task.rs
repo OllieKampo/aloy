@@ -277,7 +277,7 @@ impl Pending {
         let here = running_loop(py)?.is_some_and(|running| running.is(event_loop));
         // A signal's handler runs on this thread too, while the loop sleeps,
         // and `call_soon` would not end that. No task runs then.
-        let name = if here && runs_a_task(event_loop)? {
+        let name = if here && current_task(event_loop)?.is_some() {
             intern!(py, "call_soon")
         } else {
             intern!(py, "call_soon_threadsafe")
@@ -364,11 +364,15 @@ impl Pending {
     }
 }
 
-/// Whether an event loop, which runs on this thread, is in the middle of a task.
-fn runs_a_task(event_loop: &Bound<'_, PyAny>) -> PyResult<bool> {
+/// The task that an event loop is in the middle of, if there is one. The loop
+/// runs on this thread.
+pub(crate) fn current_task<'py>(
+    event_loop: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     static CURRENT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let current = CURRENT.import(event_loop.py(), "asyncio.tasks", "current_task")?;
-    Ok(!current.call1((event_loop,))?.is_none())
+    let task = current.call1((event_loop,))?;
+    Ok((!task.is_none()).then_some(task))
 }
 
 /// The function that an event loop calls to run a task.

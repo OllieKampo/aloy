@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::{IntoPyObjectExt, PyTraverseError};
 
 use crate::task::{Call, Look, begin, raised, visit_tasks};
-use crate::waiting::{Stop, sleep, timeout_from};
+use crate::waiting::{Caller, Stop, sleep, timeout_from};
 
 /// A stop signal. The private compiled class behind
 /// `aloy.concurrency.CancelToken`.
@@ -104,7 +104,7 @@ impl CancelToken {
     #[pyo3(signature = (timeout = None))]
     fn wait(&self, py: Python<'_>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<bool> {
         let timeout = timeout_from(timeout)?;
-        let sleep = sleep(py, Some("wait"), timeout, self.core.is_set())?;
+        let sleep = sleep(py, Caller::Call("wait"), timeout, self.core.is_set())?;
         match self.core.wait_with(sleep) {
             Ok(()) => Ok(true),
             Err(Stop::TimedOut) => Ok(false),

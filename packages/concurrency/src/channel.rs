@@ -21,7 +21,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyGenericAlias, PyString, PyType};
 
 use crate::task::{Call, Look, begin, raised, visit_tasks};
-use crate::waiting::{Stop, describe, sleep, timeout_from};
+use crate::waiting::{Caller, Stop, describe, sleep, timeout_from};
 
 pyo3::create_exception!(
     aloy.concurrency,
@@ -350,7 +350,7 @@ impl Channel {
         } else {
             Some(Duration::ZERO)
         };
-        let sleep = sleep(py, Some("send"), limit, self.core.has_room())?;
+        let sleep = sleep(py, Caller::Call("send"), limit, self.core.has_room())?;
         let sent = self.core.send_with(hold(value), sleep);
         raised()?;
         match sent {
@@ -372,7 +372,7 @@ impl Channel {
     #[pyo3(signature = (*, timeout = None))]
     fn receive(&self, py: Python<'_>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
         let timeout = timeout_from(timeout)?;
-        let sleep = sleep(py, Some("receive"), timeout, self.may_receive())?;
+        let sleep = sleep(py, Caller::Call("receive"), timeout, self.may_receive())?;
         let received = self.core.receive_with(sleep);
         match received {
             Ok(value) => self.keep([value]).map(|[value]| value),
@@ -396,7 +396,12 @@ impl Channel {
     ) -> PyResult<Vec<Py<PyAny>>> {
         let limit = limit_from(limit)?;
         let timeout = timeout_from(timeout)?;
-        let sleep = sleep(py, Some("receive_many"), timeout, self.may_receive())?;
+        let sleep = sleep(
+            py,
+            Caller::Call("receive_many"),
+            timeout,
+            self.may_receive(),
+        )?;
         let received = self.core.receive_many_with(limit, sleep);
         match received {
             Ok(values) => self.keep(values),
@@ -487,7 +492,7 @@ impl Channel {
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         // A loop in C, such as that of `list(channel)`, never looks itself.
         py.check_signals()?;
-        let sleep = sleep(py, None, None, self.may_receive())?;
+        let sleep = sleep(py, Caller::For, None, self.may_receive())?;
         match self.core.receive_with(sleep) {
             Ok(value) => self.keep([value]).map(|[value]| Some(value)),
             Err(WaitError::Closed) => Ok(None),

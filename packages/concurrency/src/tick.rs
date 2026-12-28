@@ -14,7 +14,7 @@ use pyo3::{IntoPyObjectExt, PyTraverseError, intern};
 
 use crate::channel::{Channel, ChannelClosed, limit_from};
 use crate::task::{Call, Look, begin, raised, visit_tasks};
-use crate::waiting::{LONGEST, Stop, describe, seconds_from, sleep, timeout_from};
+use crate::waiting::{Caller, LONGEST, Stop, describe, seconds_from, sleep, timeout_from};
 
 /// Reads the `interval` of a tick, in seconds.
 fn interval_from(object: &Bound<'_, PyAny>) -> PyResult<f64> {
@@ -100,7 +100,7 @@ impl Ticks {
         timeout: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<f64> {
         let timeout = timeout_from(timeout)?;
-        let sleep = sleep(py, Some(name), timeout, true)?;
+        let sleep = sleep(py, Caller::Call(name), timeout, true)?;
         match self.core.receive_with(sleep) {
             Ok(tick) => self.time(py, tick),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
@@ -296,7 +296,7 @@ impl Ticks {
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<f64>> {
         // A loop in C, such as that of `list(tick)`, never looks itself.
         py.check_signals()?;
-        let sleep = sleep(py, None, None, true)?;
+        let sleep = sleep(py, Caller::For, None, true)?;
         match self.core.receive_with(sleep) {
             Ok(tick) => self.time(py, tick).map(Some),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),

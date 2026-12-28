@@ -8,6 +8,7 @@ mod atomic;
 mod cancel_token;
 mod channel;
 mod exit;
+mod rwlock;
 mod select;
 mod task;
 mod tick;
@@ -22,6 +23,8 @@ fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<atomic::AtomicRef>()?;
     module.add_class::<cancel_token::CancelToken>()?;
     module.add_class::<channel::Channel>()?;
+    module.add_class::<rwlock::Guard>()?;
+    module.add_class::<rwlock::RWLock>()?;
     module.add_class::<tick::Ticks>()?;
     module.add_class::<task::Pending>()?;
     module.add_function(wrap_pyfunction!(select::select, module)?)?;

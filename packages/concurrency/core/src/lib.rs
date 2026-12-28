@@ -8,6 +8,7 @@
 
 mod alarm;
 pub mod channel;
+pub mod rwlock;
 pub mod select;
 pub mod streak;
 pub mod tick;

@@ -17,7 +17,9 @@ __all__ = [
     "CancelToken",
     "Channel",
     "ChannelClosed",
+    "Guard",
     "Pending",
+    "RWLock",
     "Ticks",
     "__core_version__",
     "__version__",
@@ -117,6 +119,19 @@ class Pending[T]:
     def _take_callback(self) -> Callable[[Self], object] | None: ...
     def cancel(self, msg: object = None) -> bool: ...
     def result(self) -> None: ...
+
+@disjoint_base
+class RWLock:
+    def __new__(cls) -> Self: ...
+    def read(self, *, timeout: float | None = None) -> Guard: ...
+    def write(self, *, timeout: float | None = None) -> Guard: ...
+    def __reduce__(self) -> Never: ...
+
+# It takes the lock when the `with` statement begins, and not before.
+@final
+class Guard:
+    def __enter__(self) -> None: ...
+    def __exit__(self, kind: object, value: object, traceback: object, /) -> None: ...
 
 @disjoint_base
 class Ticks(Channel[float]):

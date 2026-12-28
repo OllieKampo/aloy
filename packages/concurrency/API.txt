@@ -56,6 +56,12 @@ class aloy.concurrency.Channel(capacity=None, *, overflow='wait')
     def send_async(self, value, *, timeout=None)
 class aloy.concurrency.ChannelClosed(...)
     extends builtins.RuntimeError
+class aloy.concurrency.RWLock()
+    def __new__(*args, **kwargs)
+    def __reduce__(self, /)
+    def __repr__(self, /)
+    def read(self, /, *, timeout=None)
+    def write(self, /, *, timeout=None)
 aloy.concurrency.__version__: str
 def aloy.concurrency.select(*sources, timeout=None)
 def aloy.concurrency.select_async(*sources, timeout=None)
