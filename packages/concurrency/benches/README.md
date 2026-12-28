@@ -182,6 +182,18 @@ from three Linux machines and one of each of the others:
 - **Eight threads with the GIL gain the least.** They take turns to run
   whatever wakes them. The two are level there on the Mac, and were on an
   Intel virtual machine with four processors.
+- **Between a thread and a task it is level with the GIL on Linux.** A thread
+  sets a token that a task waits for, and the task one that the thread waits
+  for. Today that takes an `asyncio.Event`, set with `call_soon_threadsafe`, and
+  a `threading.Event` for the answer. The ranges are over Pythons 3.12 to 3.15 on
+  28 December 2026. No ARM Mac was free:
+
+  | System | With the GIL | Without it |
+  | --- | ---: | ---: |
+  | Linux | 36 to 49 µs / 0.8 to 1.2 | 7.6 to 16 µs / 2.6 to 4.9 |
+  | Windows | 14 to 40 µs / 1.3 to 3.1 | 3.5 to 4.0 µs / 12 to 17 |
+  | Intel Mac | 113 to 159 µs / 1.8 to 2.0 | 72 to 91 µs / 3.3 to 3.7 |
+
 - **To ask costs 27 to 62 ns.** `event.is_set()` took 1.5 to 1.9 times as long
   as `token.cancelled`.
 - **To make one costs 50 to 110 ns.** An event took 4.2 to 7.2 times as long.
@@ -201,6 +213,14 @@ the twelve runs that began once the machine had settled:
 | `time.sleep` | 0.06 to 0.16 / 0.14 to 2.07 | 0.33 to 0.35 / 0.70 to 0.76 | 26 to 32 / 119 to 140 | 33 to 38 / 143 to 153 |
 | `Event.wait` | 0.06 to 0.22 / 0.15 to 2.22 | 2.35 to 2.93 / 16.0 to 16.4 | 24 to 31 / 113 to 135 | 26 to 40 / 135 to 141 |
 | A loop that never sleeps | 0.00 / 0.00 to 0.01 | 0.00 / 0.00 to 0.14 | 0.00 to 0.01 / 0.01 to 0.17 | 0.00 to 0.01 / 0.01 to 67.7 |
+
+A tick on an asyncio task is as late as asyncio's own timers, and has no gate.
+These are from runs of 300 ticks on 28 December 2026, when no ARM Mac was free:
+
+| Waits with | Linux | Windows | Intel Mac |
+| --- | ---: | ---: | ---: |
+| `tick` on a task | 0.60 to 0.78 / 1.11 to 3.75 | 2.35 to 7.61 / 15.7 to 19.3 | 1.08 to 1.37 / 2.72 to 4.56 |
+| `asyncio.sleep` | 0.59 to 0.76 / 1.09 to 3.77 | 2.38 to 2.98 / 15.9 to 16.4 | 0.46 to 1.49 / 2.64 to 82.5 |
 
 - **On a Mac, a plain wait can be over 100 ms late.** macOS puts timers
   together to save power. A tick uses a kernel timer that is marked as

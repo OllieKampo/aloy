@@ -49,14 +49,15 @@ def test_a_wait_answers_false_once_its_timeout_has_passed() -> None:
 
 def test_a_timeout_makes_the_token_a_deadline() -> None:
     began = time.perf_counter()
-    token = CancelToken(timeout=0.05)
+    token = CancelToken(timeout=0.5)
     left = token.remaining
     assert left is not None
-    assert 0 < left <= 0.05
+    assert 0 < left <= 0.5
     assert not token.cancelled
+    # A Mac can end this over 0.1 s late.
     assert token.wait(0.001) is False
     assert token.wait() is True
-    assert time.perf_counter() - began >= 0.0499
+    assert time.perf_counter() - began >= 0.499
     assert (token.cancelled, token.remaining) == (True, 0.0)
 
 

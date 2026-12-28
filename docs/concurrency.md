@@ -147,7 +147,7 @@ source, value = select(results, token)         # one limit over many receives
 - **Missed ticks are not saved up.** A receiver that falls behind gets one tick, not a backlog, and the next is due on schedule. The one it gets is the latest to fall due, not the first it missed, so its time is never older than one interval.
 - **Nothing runs behind it.** Whoever waits on a tick works out when it is due, so there is no thread to stop, and a tick that is no longer wanted is simply dropped. A tick cannot be sent to: `send` raises `TypeError`. `close()` ends it, and with it a loop over it on another thread.
 - **A tick wakes its receiver on time.** Windows ends most waits up to 16 ms late, and macOS 70 ms or more, to save power. A wait for a tick uses a finer timer on both, and so does a `select` that has one among its sources. A `timeout` and a token's deadline do not, since a limit that is a little late does no harm.
-- **On a task, a tick is as late as asyncio's own timers.** That is up to 2 ms on Linux, 4 on a Mac and 16 on Windows, as for `asyncio.sleep`. A finer wait would take a hidden thread behind every event loop, which a heartbeat does not need.
+- **On a task, a tick is as late as asyncio's own timers.** In 99% of cases that was at most 4 ms on Linux, 5 on an Intel Mac and 16 to 19 on Windows, much as for `asyncio.sleep`. A finer wait would take a hidden thread behind every event loop, which a heartbeat does not need.
 - **A test passes its own channel.** Code that takes its heartbeat as an argument is given an ordinary `Channel` in a test, which sends when it likes. No fake clock is needed.
 - **A tick is a signal, not a job.** Work that needs a timeout, retries or health on a schedule belongs to `aloy-polling`.
 
