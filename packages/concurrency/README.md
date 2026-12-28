@@ -53,8 +53,8 @@ jobs.close()
 print(results.receive())  # 4
 ```
 
-One way on Linux with Python 3.14, `Channel` is 3.0x to 6.2x as fast as
-`queue.Queue`, and 7.0x to 11x without the GIL. `select` on three is 3.0x as fast
-as sharing one. With the GIL `queue.SimpleQueue` is faster still, but has no limit
-or `close` ([figures](benches/README.md)). [Why it is designed this way](../../docs/concurrency.md),
+With no limit, on Linux with Python 3.14, `Channel` is 6x as fast as `queue.Queue`
+between threads, and at least 3.5x as fast as janus and culsans from a thread to a
+task. With the GIL `queue.SimpleQueue` is faster still, but has no limit or `close`
+([figures](benches/README.md)). See [the design](../../docs/concurrency.md),
 [every public name](API.txt) and [every change](CHANGELOG.md).

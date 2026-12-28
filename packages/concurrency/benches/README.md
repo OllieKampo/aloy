@@ -78,6 +78,48 @@ ARM Mac ran a plain release build of the same code:
   to one without the GIL, that took 4 to 24% off a value's time on six kinds
   of processor.
 
+## Channel between threads and tasks
+
+Programs join a thread and an asyncio task with janus or culsans today. The
+gate is twice the speed of both, each way, with no limit and with a limit of
+100, and no slower at a limit of 1. It is met on Linux, Windows and ARM Macs,
+with the GIL and without it.
+
+A thread sends to a task in the rows named *in*, and a task to a thread in
+those named *out*. In *answers*, a task sends a value and waits for a thread's
+answer. aloy's time is in µs for a value, then janus's and culsans's as
+multiples of it. Medians of nine rounds of the release wheels on GitHub's
+runners, 28 December 2026. Linux is the median of three machines and the
+others are one each:
+
+| Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14 | ARM Mac 3.14t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| In, no limit | 0.27 / 3.5 / 4.7 | 0.27 / 4.3 / 8.7 | 0.36 / 3.7 / 7.9 | 0.24 / 3.5 / 4.7 | 0.31 / 6.0 / 12.1 | 0.32 / 3.3 / 4.6 | 0.63 / 3.3 / 4.4 |
+| In, limit of 100 | 0.72 / 13.9 / 3.1 | 0.33 / 5.8 / 7.4 | 0.65 / 3.2 / 5.7 | 0.60 / 19.9 / 3.3 | 0.42 / 7.2 / 14.3 | 1.10 / 13.2 / 4.4 | 1.28 / 3.6 / 2.5 |
+| In, limit of 1 | 34 / 1.4 / 1.8 | 5.0 / 7.4 / 8.2 | 1.0 / 42 / 29 | 9.2 / 3.9 / 4.0 | 1.0 / 39 / 39 | 31 / 3.1 / 2.4 | 4.3 / 34 / 28 |
+| Out, no limit | 0.28 / 4.2 / 4.6 | 0.32 / 3.9 / 6.0 | 0.41 / 3.9 / 6.1 | 0.24 / 4.2 / 5.1 | 0.39 / 6.5 / 9.1 | 0.72 / 1.9 / 1.7 | 0.79 / 3.0 / 4.3 |
+| Out, limit of 100 | 0.73 / 13.6 / 3.1 | 0.34 / 9.4 / 7.1 | 0.80 / 2.4 / 4.8 | 0.62 / 18.7 / 3.2 | 0.42 / 6.2 / 14.5 | 0.94 / 10.7 / 3.4 | 0.94 / 7.3 / 6.3 |
+| Out, limit of 1 | 33 / 1.5 / 1.8 | 5.0 / 7.7 / 8.7 | 0.9 / 46 / 56 | 9.0 / 4.1 / 4.1 | 0.9 / 40 / 41 | 47 / 2.2 / 1.7 | 5.0 / 34 / 33 |
+| Answers | 41 / 1.3 / 1.6 | 9.2 / 4.1 / 4.6 | 8.5 / 5.9 / 5.6 | 9.7 / 3.9 / 4.0 | 2.1 / 19 / 19 | 31 / 3.1 / 3.2 | 45 / 4.7 / 3.3 |
+
+- **One race on the ARM Mac misses the gate, and that is noise.** The nine rounds
+  of *out* with no limit took aloy from 0.4 to 1.2 µs a value. The libraries then
+  took turns, 40 rounds each, twice on each of two ARM Macs. At the median,
+  janus took 3.4 to 3.8 times as long as aloy, and culsans 3.4 to 4.6 times. The
+  other three races with no limit or one of 100 were run the same way, and
+  every rival took at least 2.1 times as long.
+- **At a limit of 1 with the GIL on Linux, all are close.** Each value wakes
+  the event loop and makes the interpreter change hands twice, and that takes
+  most of the time.
+- **Between two tasks, `asyncio.Queue` is close.** Threads cannot use it. It
+  took 1.2 to 2.2 times as long as aloy with no limit. With a limit of 100 it
+  took 1.3 to 1.5 times, and 0.8 times on one machine. At a limit of 1 it took
+  0.9 to 1.0 times.
+- **aiologic is slower at a limit.** Between a thread and a task it took 1.7 to
+  4.1 times as long with no limit, but for 0.8 times in the noisy race above. It
+  took 1.3 to 38 times as long at a limit of 1, and at least 54 times with one of
+  100. It is left out on 3.15t for the reason above.
+
 ## select
 
 No maintained library has a `select` for threads. Its rival is therefore what
