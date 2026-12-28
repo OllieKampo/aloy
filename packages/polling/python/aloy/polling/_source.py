@@ -160,7 +160,8 @@ class Source(Generic[_T]):  # noqa: UP046
     - ``fresh_for``: how old a value may grow and still read as fresh, by
       default two intervals. ``math.inf`` keeps it fresh for good.
     - ``expires_after``: how old a value may grow before it is dropped, and the
-      source reads as empty again. By default a value is kept for good.
+      source reads as empty again. By default a value is kept for good. If it
+      is shorter than the interval, the source is empty before each poll.
     - ``name``: what errors and logs call the source, by default the
       function's name.
 
