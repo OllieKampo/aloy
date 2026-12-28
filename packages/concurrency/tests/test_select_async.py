@@ -244,7 +244,7 @@ def test_a_task_wakes_for_whatever_comes_first(run: Run, which: int) -> None:
         # It has left every line, or it would swallow the wake-up of another.
         others = await asleep(first.receive_async(), second.receive_async())
         first.send(2)
-        second.send(3)
+        second.send(3, timeout=0)
         assert await asyncio.gather(*others) == [2, 3]
 
     run(main())

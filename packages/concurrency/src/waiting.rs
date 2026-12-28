@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use aloy_concurrency_core::wait::Rest;
-use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -136,4 +136,32 @@ pub(crate) fn running_loop(py: Python<'_>) -> PyResult<Option<Bound<'_, PyAny>>>
     };
     let running = ask.bind(py).call0()?;
     Ok((!running.is_none()).then_some(running))
+}
+
+/// Refuses a call that may block a thread on which an event loop runs, since
+/// none of its tasks could go on. `name` is that of the call.
+///
+/// It is refused even if it would not have to wait this time. Else the mistake
+/// would pass a test, and show only once the program is busy.
+pub(crate) fn may_block(py: Python<'_>, name: &str, timeout: Option<Duration>) -> PyResult<()> {
+    if timeout.is_some_and(|timeout| timeout.is_zero()) || running_loop(py)?.is_none() {
+        return Ok(());
+    }
+    Err(PyRuntimeError::new_err(format!(
+        "{name}() can block this thread, and with it the asyncio event loop that runs here; \
+         await {name}_async() instead, which a cell of a notebook can do too, or pass \
+         timeout=0, which never waits"
+    )))
+}
+
+/// As [`may_block`], for the next turn of a `for` loop.
+pub(crate) fn may_loop(py: Python<'_>) -> PyResult<()> {
+    if running_loop(py)?.is_none() {
+        return Ok(());
+    }
+    Err(PyRuntimeError::new_err(
+        "a loop over a channel can block this thread, and with it the asyncio event loop \
+         that runs here; use `async for` instead, which a cell of a notebook can do too, or \
+         receive_many(100, timeout=0), which never waits",
+    ))
 }

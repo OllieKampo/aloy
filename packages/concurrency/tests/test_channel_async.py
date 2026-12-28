@@ -104,16 +104,16 @@ def test_a_task_waits_while_others_run(run: Run) -> None:
     async def main() -> None:
         empty: Channel[int] = Channel()
         full: Channel[int] = Channel(capacity=1)
-        full.send(1)
+        full.send(1, timeout=0)
         receiver, sender = await asleep(empty.receive_async(), full.send_async(2))
         await turns(20)
         assert not receiver.done()
         assert not sender.done()
-        assert full.receive_many(5) == [1]
+        assert full.receive_many(5, timeout=0) == [1]
         empty.send(3)
         assert await receiver == 3
         await sender
-        assert full.receive_many(5) == [2]
+        assert full.receive_many(5, timeout=0) == [2]
 
     run(main())
 
@@ -128,7 +128,7 @@ def test_closing_ends_every_wait(run: Run) -> None:
     async def main() -> None:
         empty: Channel[int] = Channel()
         full: Channel[int] = Channel(capacity=1)
-        full.send(1)
+        full.send(1, timeout=0)
         *raising, looping = await asleep(
             empty.receive_async(),
             empty.receive_many_async(2),
@@ -160,10 +160,10 @@ def test_a_wait_that_times_out_has_moved_nothing(run: Run, timeout: float) -> No
             await channel.receive_async(timeout=timeout)
         with pytest.raises(TimeoutError, match="no value within"):
             await channel.receive_many_async(5, timeout=timeout)
-        channel.send(1)
+        channel.send(1, timeout=0)
         with pytest.raises(TimeoutError, match="capacity of 1 is taken up"):
             await channel.send_async(2, timeout=timeout)
-        assert channel.receive_many(5) == [1]
+        assert channel.receive_many(5, timeout=0) == [1]
 
     run(main())
 
@@ -175,7 +175,7 @@ def test_a_timeout_counts_from_the_call_however_often_it_is_woken() -> None:
         async def tease() -> None:
             while True:  # The value is gone before the task that waits can run.
                 channel.send(1)
-                channel.receive()
+                channel.receive(timeout=0)
                 await asyncio.sleep(0.001)
 
         teasing = asyncio.create_task(tease())
@@ -257,13 +257,13 @@ def test_a_receiver_that_is_cancelled_has_taken_nothing(run: Run) -> None:
 def test_a_sender_that_is_cancelled_has_sent_nothing(run: Run) -> None:
     async def main() -> None:
         channel: Channel[int] = Channel(capacity=1)
-        channel.send(0)
+        channel.send(0, timeout=0)
         senders = await asleep(*[channel.send_async(value) for value in (1, 2, 3)])
         senders[0].cancel()
-        assert channel.receive() == 0  # This wakes the second.
+        assert channel.receive(timeout=0) == 0  # This wakes the second.
         senders[1].cancel()
         await senders[2]
-        assert channel.receive_many(5) == [3]
+        assert channel.receive_many(5, timeout=0) == [3]
         for task in senders[:2]:
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -425,12 +425,12 @@ def test_a_wait_that_is_over_leaves_nothing_behind() -> None:
                 await waiting
 
         item = Item()
-        channel.send(item)
+        channel.send(item, timeout=0)
         await fail(channel.send_async(Item(), timeout=0.001))
         [sender] = await asleep(fail(channel.send_async(item)))
         sender.cancel()
         await sender
-        assert channel.receive() is item
+        assert channel.receive(timeout=0) is item
         tasks = await asleep(*[fail(channel.receive_async(timeout=0.001))] * 1)
         [receiver] = await asleep(channel.receive_async())
         await tasks[0]

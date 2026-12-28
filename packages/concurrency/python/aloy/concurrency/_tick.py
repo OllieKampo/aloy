@@ -44,8 +44,8 @@ def tick(interval: float) -> Channel[float]:
       due. Each tick goes to one receiver. O(1).
     - ``receive_many(limit)``: gives a list of one tick. O(1).
     - ``await receive_async()`` and ``async for due in heartbeat``: the same in
-      an asyncio task. It is as late as asyncio's own timers are, which on
-      Windows can be 16 ms. The wait of a thread is finer.
+      an asyncio task, where the plain calls raise. It is as late as asyncio's
+      own timers are, which on Windows can be 16 ms. A thread's wait is finer.
     - ``send(value)``: raises ``TypeError``, since a tick receives from the
       clock alone. In a test, pass a plain ``Channel`` in place of a tick, and
       send when you like.

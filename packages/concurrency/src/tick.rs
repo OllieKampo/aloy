@@ -14,7 +14,9 @@ use pyo3::{IntoPyObjectExt, PyTraverseError, intern};
 
 use crate::channel::{Channel, ChannelClosed, limit_from};
 use crate::task::{Call, Look, begin, raised, visit_tasks};
-use crate::waiting::{LONGEST, Stop, describe, seconds_from, sleep, timeout_from};
+use crate::waiting::{
+    LONGEST, Stop, describe, may_block, may_loop, seconds_from, sleep, timeout_from,
+};
 
 /// Reads the `interval` of a tick, in seconds.
 fn interval_from(object: &Bound<'_, PyAny>) -> PyResult<f64> {
@@ -93,7 +95,14 @@ impl Ticks {
         Ok(known + self.core.offset(tick))
     }
 
-    fn receive_within(&self, py: Python<'_>, timeout: Option<Duration>) -> PyResult<f64> {
+    fn receive_within(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<f64> {
+        let timeout = timeout_from(timeout)?;
+        may_block(py, name, timeout)?;
         match self.core.receive_with(sleep(py, timeout)) {
             Ok(tick) => self.time(py, tick),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
@@ -204,7 +213,7 @@ impl Ticks {
     /// Cost: O(1).
     #[pyo3(signature = (*, timeout = None))]
     fn receive(&self, py: Python<'_>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<f64> {
-        self.receive_within(py, timeout_from(timeout)?)
+        self.receive_within(py, "receive", timeout)
     }
 
     /// Take the latest tick as a list of one, waiting until one is due.
@@ -221,7 +230,7 @@ impl Ticks {
         timeout: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Vec<f64>> {
         limit_from(limit)?;
-        Ok(vec![self.receive_within(py, timeout_from(timeout)?)?])
+        Ok(vec![self.receive_within(py, "receive_many", timeout)?])
     }
 
     // The calls for asyncio, as those of the channel.
@@ -289,6 +298,7 @@ impl Ticks {
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<f64>> {
         // A loop in C, such as that of `list(tick)`, never looks itself.
         py.check_signals()?;
+        may_loop(py)?;
         match self.core.receive_with(sleep(py, None)) {
             Ok(tick) => self.time(py, tick).map(Some),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),

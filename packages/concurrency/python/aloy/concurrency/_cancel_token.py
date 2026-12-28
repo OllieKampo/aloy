@@ -48,7 +48,8 @@ class CancelToken(_core.CancelToken):
       it is. With a ``timeout`` in seconds, the answer is ``False`` once that
       has passed. It does not raise ``TimeoutError``. O(1).
     - ``await wait_async(timeout=None)``: the same in an asyncio task, while
-      other tasks run. O(1).
+      other tasks run. ``wait`` raises ``RuntimeError`` there, since it would
+      block them too. O(1).
 
     A token is set once and stays set. It cannot be cleared, so nobody can miss
     it. A ``timeout`` that is negative, or longer than 1e9 seconds, raises

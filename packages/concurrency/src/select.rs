@@ -16,7 +16,7 @@ use crate::cancel_token::CancelToken;
 use crate::channel::{Channel, ChannelClosed};
 use crate::task::{Call, Look, begin, raised};
 use crate::tick::Ticks;
-use crate::waiting::{Stop, describe, sleep, timeout_from};
+use crate::waiting::{Stop, describe, may_block, sleep, timeout_from};
 
 /// Receive from whichever channel is ready first, waiting until one is.
 ///
@@ -57,8 +57,9 @@ use crate::waiting::{Stop, describe, sleep, timeout_from};
 /// a list of channels, as in ``select(*channels)``.
 ///
 /// Any number of threads can select on the same channels, on free-threaded
-/// builds too, and each value goes to one of them. It blocks its thread, so in
-/// an asyncio task await ``select_async``, which can share the same channels.
+/// builds too, and each value goes to one of them. In an asyncio task await
+/// ``select_async``, which can share the same channels. ``select`` would block
+/// the event loop, so it raises RuntimeError there, unless timeout is 0.
 ///
 /// Cost: O(n) for n sources.
 #[pyfunction]
@@ -70,6 +71,7 @@ pub fn select<'py>(
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let timeout = timeout_from(timeout)?;
     let found = sources_from("select", sources)?;
+    may_block(py, "select", timeout)?;
     match core::select_with(&found, sleep(py, timeout)) {
         Ok((index, received)) => result(sources, index, received),
         Err(error) => {

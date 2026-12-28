@@ -51,8 +51,11 @@ class Channel(_core.Channel[_T]):
     'frame 2'
 
     In an asyncio task, await the twin of a call: its name ends in ``_async``.
-    One channel serves threads and tasks at once, so it carries values into an
-    event loop and out of it:
+    The plain call would block every other task too, so it raises
+    ``RuntimeError`` there, even if it would not have to wait. A call that
+    never waits is allowed: any with ``timeout=0``, and ``send`` to a channel
+    that is unbounded or drops. One channel serves threads and tasks at once,
+    so it carries values into an event loop and out of it:
 
     >>> import asyncio
     >>> readings: Channel[float] = Channel()
