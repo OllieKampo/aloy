@@ -306,7 +306,8 @@ class Source(Generic[_T]):  # noqa: UP046
 
     Newer never loses to older. A push whose ``at`` is before that of the
     stored reading is ignored, and so is what comes of a fetch that began
-    before a push. A push ends no fetch and delays no poll. Callbacks wait for
+    before a push, even if what was pushed has expired by then. A push ends no
+    fetch and delays no poll. Callbacks wait for
     a poller to start, and leaving its block first makes the calls for what
     has come by then.
 
@@ -928,6 +929,8 @@ class Source(Generic[_T]):  # noqa: UP046
     def _publish(self, subscriptions: Iterable[Subscription[_T]]) -> None:
         """Give subscriptions what is held. The caller holds the lock."""
         reading = self._peek()
+        if reading.status == "empty":
+            self._expire()
         for subscription in subscriptions:
             subscription._put(reading, self._caller)
         due = self._changes_at(self._held, reading.status)
@@ -941,7 +944,6 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._notice_change(caller)
 
     def _notice_change(self, caller: Caller) -> None:
-        self._expire()
         status = self._peek().status
         behind = [each for each in self._subscribers if each._status != status]
         if behind:

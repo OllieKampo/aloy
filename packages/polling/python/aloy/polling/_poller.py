@@ -39,7 +39,8 @@ class Poller:
     (2.5, 0.5)
 
     Every source is polled as the block starts, and then once each interval,
-    but for one with no fetch function, which only holds what is pushed.
+    but for one with no fetch function, which only holds what is pushed. One
+    that was fetched shortly before waits for its ``cooldown`` first.
     One poller runs both kinds of fetch, in either kind of program:
 
     - A blocking fetch, a plain ``def``, runs on one of the poller's own
@@ -220,16 +221,18 @@ class Poller:
         if _get_running_loop() is not None:
             refuse_to_block("poller.wait_until_ready")
         with self._until_ready("wait_until_ready", timeout) as (wait, is_ready):
-            while is_ready() is None and wait.block():
-                pass
-            return is_ready() is True
+            while (ready := is_ready()) is None:
+                if not wait.block():
+                    return is_ready() is True
+            return ready
 
     async def wait_until_ready_async(self, timeout: float | None) -> bool:
         """Do as ``wait_until_ready`` does, without blocking the event loop."""
         with self._until_ready("wait_until_ready_async", timeout) as (wait, is_ready):
-            while is_ready() is None and await wait.pause():
-                pass
-            return is_ready() is True
+            while (ready := is_ready()) is None:
+                if not await wait.pause():
+                    return is_ready() is True
+            return ready
 
     @contextmanager
     def _until_ready(
@@ -256,29 +259,33 @@ class Poller:
         def hear(source: Source[Any], ended: object) -> bool:
             if ended is not None and source._held.at is None:
                 return False
-            # It has a value, or will be given none.
+            # It has a value, or the poller no longer runs it.
             empty.discard(source)
-            if not empty:
+            if ended is None or not empty:
                 wait.wake()
             return True
 
         def is_ready() -> bool | None:
             # A value can expire while the others are waited for.
+            is_waiting = False
             missing: list[Source[Any]] = []
             for source in sources:
                 with source._lock:
                     has_value = not source._is_empty(source._held)
-                    if has_value or source in empty or source not in self._sources:
+                    if has_value or source not in self._sources:
                         continue
                     if source._poller is not self or source._fetcher is None:
                         return False
+                    is_waiting = True
+                    if source in empty:
+                        continue
                     ears[source] = ear = partial(hear, source)
                     empty.add(source)
                     source._ears[ear] = None
                 missing.append(source)
             for source in missing:
                 source._touch()
-            return None if empty else True
+            return None if is_waiting else True
 
         with Wait(self._clock, timeout) as wait:
             try:

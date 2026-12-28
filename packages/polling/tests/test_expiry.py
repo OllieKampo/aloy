@@ -12,7 +12,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aloy.polling import EmptyReadingError, ManualClock, Poller, Source
+from aloy.polling import EmptyReadingError, ManualClock, Poller, Reading, Source
 
 from .test_subscribe import Heard
 from .test_updates import Listener, Seen, brief
@@ -109,7 +109,7 @@ def test_a_value_expires_with_no_poller_and_in_real_time() -> None:
     assert source.latest().status == "empty"
 
 
-@pytest.mark.parametrize("way", ["read", "told", "failed", "attached"])
+@pytest.mark.parametrize("way", ["read", "told", "failed", "subscribed"])
 def test_an_expired_value_is_let_go(way: str) -> None:
     clock = ManualClock()
     source: Source[Value] = Source(expires_after=5.0)
@@ -127,18 +127,16 @@ def test_an_expired_value_is_let_go(way: str) -> None:
     if way == "told":
         # It does not keep the reading that it is given.
         source.subscribe(lambda _: None)
-    with Poller(source, clock=clock) as poller:
+    with Poller(source, clock=clock):
         if way == "failed":
             clock.advance(4.0)
         else:
             source.push(fetch())
         gc.collect()
         assert made[0]() is not None
-        if way == "attached":
-            poller.remove(source)
         clock.advance(5.0)
-        if way == "attached":
-            poller.add(source)
+        if way == "subscribed":
+            source.subscribe(lambda _: None)
         if way == "read":
             source.latest()
         gc.collect()
@@ -216,9 +214,14 @@ async def test_a_value_can_expire_while_it_is_fresh(world: World) -> None:
 @pytest.mark.parametrize("program", ["threads", "asyncio"])
 def test_an_expiry_is_told_on_time_in_real_time(program: str) -> None:
     source: Source[int] = Source(fresh_for=0.03, expires_after=0.06)
-    told: list[tuple[str, float]] = []
-    source.subscribe(lambda reading: told.append((reading.status, time.perf_counter())))
+    told: list[str] = []
+    times: list[float] = []
     streamed: list[str] = []
+
+    @source.subscribe
+    def hear(reading: Reading[int]) -> None:
+        times.append(time.perf_counter())
+        told.append(reading.status)
 
     async def stream() -> None:
         async for reading in source.updates():
@@ -229,21 +232,24 @@ def test_an_expiry_is_told_on_time_in_real_time(program: str) -> None:
             streaming = asyncio.create_task(stream())
             await asyncio.sleep(0)
             source.push(1)
-            while len(told) < 3 or len(streamed) < 3:
+            while told[-1:] != ["empty"] or streamed[-1:] != ["empty"]:
                 await asyncio.sleep(0.001)
         await streaming
 
     began = time.perf_counter()
     if program == "asyncio":
         asyncio.run(asyncio.wait_for(main(), LIMIT))
-        assert streamed == ["fresh", "stale", "empty"]
     else:
         with Poller(source):
             source.push(1)
-            wait_until(lambda: len(told) == 3)
-    assert [status for status, _ in told] == ["fresh", "stale", "empty"]
-    assert told[1][1] - began >= 0.03
-    assert told[2][1] - began >= 0.06
+            wait_until(lambda: told[-1:] == ["empty"])
+    # A machine that wakes it 30 ms late, as a Mac may, finds it expired already.
+    whole = ["fresh", "stale", "empty"]
+    assert told in (whole, ["fresh", "empty"])
+    if program == "asyncio":
+        assert streamed in (whole, ["fresh", "empty"])
+    for status, at in zip(told, times, strict=True):
+        assert at - began >= {"fresh": 0.0, "stale": 0.03, "empty": 0.06}[status]
 
 
 @four_ways
@@ -317,6 +323,29 @@ async def test_a_poller_waits_again_for_a_value_that_expired(world: World) -> No
         begun = world.begin(poller, "wait_until_ready", timeout=HOUR)
         await world.heard(source, 1)
     assert not await world.result(begun)
+
+
+@pytest.mark.parametrize("program", ["threads", "asyncio"])
+def test_a_poller_that_was_ready_for_a_moment_was_ready(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source: Source[int] = Source()
+    looks = 0
+
+    def expires_next(source: Source[Any], held: object) -> bool:
+        nonlocal looks
+        looks += 1
+        return looks > 1
+
+    monkeypatch.setattr(Source, "_is_empty", expires_next)
+    world = World(program, "def")
+
+    async def main() -> None:
+        async with world.running(Poller(source)) as poller:
+            assert await world.call(poller, "wait_until_ready", timeout=0)
+        assert looks == 1
+
+    world.run(main())
 
 
 @four_ways

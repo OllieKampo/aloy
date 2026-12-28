@@ -295,7 +295,7 @@ async with Poller(robot, clock=clock):
 - **Nothing is fetched until the first `advance`.** Each source's first poll is due when the poller starts, and `advance(0)` runs it.
 - **On an event loop, `advance_async` is awaited.** The polls it runs need the loop, so the blocking `advance` called inside a running loop raises an error that points to `advance_async`, as `get` does to `get_async`.
 - **A fake fetch can take time.** `clock.sleep(5.0)` in a blocking fetch, or `await clock.sleep_async(5.0)` in an async one, lasts 5 seconds of the clock's time and none of the test's. That is how a test covers a slow fetch, a timeout or a skipped poll. Both raise an error anywhere but in a fetch, since a test moves time with `advance`.
-- **A fetch on demand needs no `advance`.** `get` and `refresh` start their fetch at once, and return as soon as it has ended. Their `timeout`, as that of every read call, runs on the manual clock. So a test of a slow fetch or a timeout makes the call in a task or a thread, and advances the clock meanwhile.
+- **A fetch on demand needs no `advance`.** `get` and `refresh` start their fetch at once, and return as soon as it has ended. The exception is a source in its `cooldown`, which passes only as the clock advances. Their `timeout`, as that of every read call, runs on the manual clock too. So a test of a slow fetch, a cooldown or a timeout makes the call in a task or a thread, and advances the clock meanwhile.
 - **`push` sets a reading directly.** A test of a consumer needs no fake upstream.
 - **The package's own scheduling tests run on it.** That keeps them fast and repeatable.
 
@@ -372,7 +372,7 @@ async def signing_key(key_id: str) -> Key | None:
 - **An expiry stops a stale value being served for ever.** Once the stored value is older than `expires_after`, the source drops it and reads as empty again, with the error from its latest fetch. Without one, a revoked key or a withdrawn permission would be honoured for as long as the upstream stayed unreachable.
 - **Expired is empty, not a fourth status.** One check for `"empty"` covers a cold start and an expiry alike, and the dropped value is freed when the source is next read, fetched or pushed to, or as its subscribers are told. A source whose value has expired is no longer ready, so `wait_until_ready` and `health().ready` report it.
 - **It can be shorter than `fresh_for`.** A value is then fresh until it expires, and is never stale. One that is shorter than the interval leaves the source empty before each poll, which suits a source that is mostly pushed to or asked for.
-- **A pushed value can be too old already.** One whose `at` is further back than `expires_after` is ignored, and so is a saved value that a service starts from.
+- **A pushed value can be too old already.** One whose `at` is further back than `expires_after` is ignored, and so is a saved value that a service starts from. What comes of a fetch that began before a push is still ignored once the pushed value has expired: it is older news, and could undo what the push said.
 - **There is no expiry by default.** A robot's last known pose stays available, with its age, for as long as the program runs.
 - **The names avoid `max_age`.** `max_age` is the oldest reading one call will accept. `expires_after` is the oldest value the source will hold for anyone.
 

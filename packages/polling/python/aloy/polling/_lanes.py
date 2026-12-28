@@ -226,9 +226,9 @@ class Lane:
                 if isinstance(ended, Pushed):
                     heard = enough is not None and enough()
                 elif fetch and ended is fetch and not fetch.will_do(enough):
-                    # The next will do. If this one hangs, there is none.
-                    heard = fetch.hangs
-                    fetch.again = not heard
+                    # The next will do, if there can be one, and in time.
+                    fetch.again = not fetch.hangs
+                    heard = fetch.hangs or wait.ends_before(source._cooled)
                 else:
                     heard = True
                 if heard:

@@ -744,6 +744,45 @@ async def test_a_poller_that_does_not_run_gets_no_readier(world: World) -> None:
     assert await world.result(call) is False
 
 
+@pytest.mark.parametrize("last", ["def", "async def"])
+def test_a_wait_until_ready_ends_as_the_poller_begins_to_stop(last: str) -> None:
+    begun, let_go = asyncio.Event(), asyncio.Event()
+
+    async def lingers() -> None:
+        begun.set()
+        try:
+            await asyncio.sleep(HOUR)
+        finally:
+            await let_go.wait()
+
+    never = threading.Event()
+    sources: list[Source[Any]] = [
+        Source(lingers, interval=HOUR),
+        Source(never.wait, interval=HOUR),
+    ]
+    if last == "async def":
+        sources.reverse()
+
+    async def main() -> None:
+        async with Poller(*sources) as poller:
+
+            async def wait() -> None:
+                assert not await poller.wait_until_ready_async(None)
+                # The poller waits for this before it has stopped.
+                let_go.set()
+
+            waiting = asyncio.create_task(wait())
+            await begun.wait()
+            while not all(source._ears for source in sources):
+                await asyncio.sleep(0)
+        await waiting
+
+    try:
+        asyncio.run(asyncio.wait_for(main(), LIMIT))
+    finally:
+        never.set()
+
+
 @four_ways
 async def test_a_poller_of_nothing_is_ready(world: World) -> None:
     async with world.polling() as poller:

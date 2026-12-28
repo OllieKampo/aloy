@@ -4,6 +4,7 @@ import asyncio
 import itertools
 import threading
 import time
+from datetime import timedelta
 
 import pytest
 from hypothesis import given, settings
@@ -122,6 +123,29 @@ async def test_a_push_ends_a_get_that_waits_for_the_cooldown(world: World) -> No
     # So does the end of the poller.
     assert (await world.result(begun)).value == -1
     assert upstream.calls == [0.0]
+
+
+@four_ways
+async def test_a_call_whose_fetch_a_push_outdates_waits_only_if_it_helps(
+    world: World,
+) -> None:
+    upstream = world.upstream(takes=5.0)
+    source = Source(upstream, interval=100.0, cooldown=30.0)
+    async with world.polling(source):
+        await world.advance(2.0)
+        begun = world.begin(source, "get", max_age=0.5, timeout=20.0)
+        await world.heard(source, 1)
+        await world.advance(1.0)
+        # It is newer than what the fetch will bring, and too old for the call.
+        source.push(-1, at=world.clock._hand.wall() - timedelta(seconds=2.0))
+        await world.heard(source, 1)
+        await world.advance(2.0)
+        # The next fetch is at 30 s, which is too late, and is made for others.
+        reading = await world.result(begun)
+        assert (reading.value, reading.age) == (-1, 4.0)
+        await world.advance(30.0)
+        assert source.latest().value == 2
+    assert upstream.calls == [0.0, 30.0]
 
 
 @four_ways
