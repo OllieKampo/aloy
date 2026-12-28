@@ -187,6 +187,9 @@ the twelve runs that began once the machine had settled:
   each job, and its load average was 90 at first. In eight runs before it fell
   below 12, or right after a build, ticks had a 99th percentile of 5.3 to 14 ms.
   A loop that never sleeps had up to 21 then.
+- **So does an Intel Mac right after a build.** On two with a load average of 14,
+  two builds of the package took turns for 6,000 ticks each. In one 437 were over
+  5 ms late, and in the other 473.
 - **A virtual Mac is slow to wake even so.** Its processor has been idle, and
   the longer the sleep, the later it ends. A tick therefore wakes once more,
   5 ms before it is due. Several ways of sleeping took turns of 50 ticks each,
