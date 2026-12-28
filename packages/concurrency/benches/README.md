@@ -90,18 +90,18 @@ A thread sends to a task in the rows named *in*, and a task to a thread in
 those named *out*. In *answers*, a task sends a value and waits for a thread's
 answer. aloy's time is in µs for a value, then janus's and culsans's as
 multiples of it. Medians of nine rounds of the release wheels on GitHub's
-runners, 28 December 2026. Linux is the median of three machines and the
-others are one each:
+runners, 28 December 2026. Linux is the median of three machines, an ARM Mac
+without the GIL of two, and the others are one each:
 
 | Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14 | ARM Mac 3.14t |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| In, no limit | 0.28 / 3.5 / 4.8 | 0.32 / 3.9 / 7.8 | 0.23 / 3.4 / 7.7 | 0.33 / 4.0 / 5.4 | 0.54 / 5.6 / 13.5 | 0.29 / 3.5 / 4.5 | Not run |
-| In, limit of 100 | 0.65 / 14.5 / 3.2 | 0.66 / 3.1 / 4.3 | 0.28 / 5.8 / 7.2 | 0.91 / 19.2 / 3.1 | 0.97 / 6.2 / 9.2 | 0.60 / 14.6 / 3.5 | Not run |
-| In, limit of 1 | 25 / 1.6 / 1.9 | 1.00 / 44 / 45 | 3.9 / 7.5 / 8.4 | 13 / 3.5 / 3.8 | 2.2 / 37 / 38 | 34 / 2.5 / 1.8 | Not run |
-| Out, no limit | 0.28 / 4.3 / 5.0 | 0.81 / 2.2 / 2.9 | 0.28 / 3.4 / 6.0 | 0.34 / 4.4 / 5.5 | 0.93 / 5.2 / 7.6 | 0.39 / 3.8 / 3.9 | Not run |
-| Out, limit of 100 | 0.70 / 14.3 / 3.2 | 0.81 / 2.3 / 3.9 | 0.28 / 8.4 / 7.5 | 0.88 / 18.8 / 3.2 | 1.00 / 5.0 / 8.7 | 0.79 / 10.9 / 2.3 | Not run |
-| Out, limit of 1 | 25 / 1.4 / 1.8 | 1.10 / 41 / 44 | 3.8 / 7.5 / 8.6 | 13 / 3.5 / 3.8 | 2.0 / 40 / 41 | 29 / 2.6 / 2.0 | Not run |
-| Answers | 26 / 1.5 / 1.7 | 6.2 / 7.6 / 8.2 | 6.3 / 4.7 / 5.2 | 14 / 3.5 / 3.8 | 9.2 / 9.3 / 9.9 | 31 / 2.5 / 1.8 | Not run |
+| In, no limit | 0.28 / 3.5 / 4.8 | 0.32 / 3.9 / 7.8 | 0.23 / 3.4 / 7.7 | 0.33 / 4.0 / 5.4 | 0.54 / 5.6 / 13.5 | 0.29 / 3.5 / 4.5 | 0.47 / 3.5 / 6.2 |
+| In, limit of 100 | 0.65 / 14.5 / 3.2 | 0.66 / 3.1 / 4.3 | 0.28 / 5.8 / 7.2 | 0.91 / 19.2 / 3.1 | 0.97 / 6.2 / 9.2 | 0.60 / 14.6 / 3.5 | 0.69 / 5.5 / 6.8 |
+| In, limit of 1 | 25 / 1.6 / 1.9 | 1.00 / 44 / 45 | 3.9 / 7.5 / 8.4 | 13 / 3.5 / 3.8 | 2.2 / 37 / 38 | 34 / 2.5 / 1.8 | 2.6 / 40 / 32 |
+| Out, no limit | 0.28 / 4.3 / 5.0 | 0.81 / 2.2 / 2.9 | 0.28 / 3.4 / 6.0 | 0.34 / 4.4 / 5.5 | 0.93 / 5.2 / 7.6 | 0.39 / 3.8 / 3.9 | 0.56 / 3.4 / 5.9 |
+| Out, limit of 100 | 0.70 / 14.3 / 3.2 | 0.81 / 2.3 / 3.9 | 0.28 / 8.4 / 7.5 | 0.88 / 18.8 / 3.2 | 1.00 / 5.0 / 8.7 | 0.79 / 10.9 / 2.3 | 0.60 / 9.3 / 5.3 |
+| Out, limit of 1 | 25 / 1.4 / 1.8 | 1.10 / 41 / 44 | 3.8 / 7.5 / 8.6 | 13 / 3.5 / 3.8 | 2.0 / 40 / 41 | 29 / 2.6 / 2.0 | 8.5 / 16.8 / 16.6 |
+| Answers | 26 / 1.5 / 1.7 | 6.2 / 7.6 / 8.2 | 6.3 / 4.7 / 5.2 | 14 / 3.5 / 3.8 | 9.2 / 9.3 / 9.9 | 31 / 2.5 / 1.8 | 29 / 5.0 / 4.0 |
 
 - **Without the GIL, a task that sends to a thread has two paces.** With no
   limit, each value took about 0.35 or 0.75 µs, on 3.14t on one virtual machine
@@ -112,10 +112,11 @@ others are one each:
   the event loop and makes the interpreter change hands twice, and that takes
   most of the time.
 - **Between two tasks, `asyncio.Queue` is close.** Threads cannot use it. It
-  took 1.2 to 1.5 times as long as aloy with no limit, 1.3 to 1.6 times with a
-  limit of 100, and 0.9 to 1.0 times at a limit of 1.
+  took 1.2 to 1.5 times as long as aloy with no limit, and 1.1 to 1.8 times with
+  a limit of 100. At a limit of 1 it took 0.9 to 1.1 times, and 0.6 times on one
+  ARM Mac.
 - **aiologic is slower at a limit.** Between a thread and a task it took 1.2 to
-  4.2 times as long with no limit, 1.3 to 38 times at a limit of 1, and at least
+  4.9 times as long with no limit, 1.3 to 43 times at a limit of 1, and at least
   20 times with one of 100. It is left out on 3.15t for the reason above.
 - **One race says little about an ARM Mac.** GitHub's are virtual, and nine
   rounds of one race there have ranged from 0.4 to 1.2 µs a value. In 40 rounds
@@ -161,10 +162,10 @@ gate:
 
 | Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14 | ARM Mac 3.14t |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Into a task, no limit | 0.56 / 1.9 / 2.5 | 0.45 / 3.9 / 7.4 | 0.36 / 3.1 / 6.4 | 0.72 / 2.0 / 2.6 | 0.90 / 6.1 / 11.2 | 0.49 / 2.3 / 2.9 | Not run |
-| Into a task, limit of 100 | 1.01 / 19.0 / 2.9 | 1.23 / 4.6 / 7.6 | 0.66 / 5.6 / 6.6 | 1.29 / 15.6 / 3.0 | 2.3 / 10.2 / 12.9 | 0.90 / 16.4 / 2.4 | Not run |
-| Of tasks, no limit | 0.64 / 0.8 / 8.6 | 0.53 / 0.9 / 9.3 | 0.47 / 1.0 / 9.5 | 0.84 / 0.9 / 7.8 | 1.05 / 0.9 / 8.8 | 0.69 / 1.2 / 44 | Not run |
-| Of tasks, limit of 100 | 0.70 / 1.0 / 10.2 | 0.57 / 1.1 / 11.4 | 0.49 / 1.1 / 11.4 | 0.91 / 1.1 / 9.3 | 1.13 / 1.1 / 10.4 | 0.80 / 1.8 / 38 | Not run |
+| Into a task, no limit | 0.56 / 1.9 / 2.5 | 0.45 / 3.9 / 7.4 | 0.36 / 3.1 / 6.4 | 0.72 / 2.0 / 2.6 | 0.90 / 6.1 / 11.2 | 0.49 / 2.3 / 2.9 | 0.54 / 3.1 / 4.6 |
+| Into a task, limit of 100 | 1.01 / 19.0 / 2.9 | 1.23 / 4.6 / 7.6 | 0.66 / 5.6 / 6.6 | 1.29 / 15.6 / 3.0 | 2.3 / 10.2 / 12.9 | 0.90 / 16.4 / 2.4 | 0.54 / 11.9 / 7.5 |
+| Of tasks, no limit | 0.64 / 0.8 / 8.6 | 0.53 / 0.9 / 9.3 | 0.47 / 1.0 / 9.5 | 0.84 / 0.9 / 7.8 | 1.05 / 0.9 / 8.8 | 0.69 / 1.2 / 44 | 0.77 / 0.9 / 51 |
+| Of tasks, limit of 100 | 0.70 / 1.0 / 10.2 | 0.57 / 1.1 / 11.4 | 0.49 / 1.1 / 11.4 | 0.91 / 1.1 / 9.3 | 1.13 / 1.1 / 10.4 | 0.80 / 1.8 / 38 | 0.88 / 1.5 / 49 |
 
 ## CancelToken
 
