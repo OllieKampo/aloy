@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
+
+if TYPE_CHECKING:
+    from typing import Self
 
 from aloy.concurrency import _core
 
@@ -113,4 +116,38 @@ class AtomicRef(_core.AtomicRef[_T]):
 
     # As for AtomicInt.
     __module__ = "aloy.concurrency"
-    __slots__ = ()
+
+    if TYPE_CHECKING:
+
+        @property
+        def value(self) -> _T: ...
+
+    else:
+        # The compiled class replaces what is in this slot. src/atomic.rs says
+        # why it is here.
+        __slots__ = {
+            "value": "The object it holds. To replace it, call set() or update().\n\n"
+            "Cost: O(1)."
+        }
+
+    def __new__(cls, value: _T) -> Self:
+        self = super().__new__(cls, value)
+        _SLOT.__set__(self, value)
+        return self
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "value":
+            raise AttributeError(_READ_ONLY)
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name == "value":
+            raise AttributeError(_READ_ONLY)
+        super().__delattr__(name)
+
+
+_SLOT: Any = AtomicRef.__dict__["value"]
+_READ_ONLY = (
+    "the value of an AtomicRef is read-only; call ref.set(new) to replace it, or "
+    "ref.update(fn) to make the new value from the old one in one atomic step"
+)

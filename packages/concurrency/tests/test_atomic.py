@@ -210,7 +210,31 @@ class TestAtomicRef:
         ref: Any = AtomicRef(1)
         with pytest.raises(AttributeError, match=r"call ref\.set\(new\).*ref\.update"):
             ref.value += 1
+        with pytest.raises(AttributeError, match=r"call ref\.set\(new\)"):
+            del ref.value
         assert ref.value == 1
+
+    def test_a_subclass_can_add_to_it(self) -> None:
+        class Named(AtomicRef[int]):
+            def __init__(self, value: int, name: str) -> None:
+                self.name = name
+
+            def __new__(cls, value: int, name: str) -> "Named":
+                return super().__new__(cls, value)
+
+            @property
+            def value(self) -> int:
+                return super().value * 100
+
+        ref = Named(1, "limit")
+        assert ref.name == "limit"
+        del ref.name
+        assert not hasattr(ref, "name")
+        assert ref.value == 100
+        assert ref.update(lambda value: value + 1) == 2
+        assert ref.compare_and_set(2, 3) is True
+        assert ref.set(4) == 3
+        assert ref.value == 400
 
     def test_it_equals_only_itself(self) -> None:
         ref = AtomicRef(0)

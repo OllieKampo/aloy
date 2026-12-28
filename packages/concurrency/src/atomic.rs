@@ -1,36 +1,42 @@
 //! The bindings for `AtomicInt` and `AtomicRef`.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use pyo3::PyTraverseError;
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::{PyAttributeError, PyOverflowError, PyTypeError};
-use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
+use pyo3::sync::{MutexExt, PyOnceLock};
 use pyo3::types::{PyFloat, PyGenericAlias, PyInt, PyType};
 
 use crate::waiting::describe;
 
 /// Reads a number that has to fit in 64 bits.
+#[inline]
 fn int_from(name: &str, object: &Bound<'_, PyAny>) -> PyResult<i64> {
-    object.extract::<i64>().map_err(|error| {
-        let py = object.py();
-        if error.is_instance_of::<PyOverflowError>(py) {
-            PyOverflowError::new_err(format!(
-                "{name} must fit in 64 bits, from -2**63 to 2**63 - 1, but got {}; keep a larger \
-                 number in an AtomicRef",
-                describe(object)
-            ))
-        } else if error.is_instance_of::<PyTypeError>(py) {
-            PyTypeError::new_err(format!(
-                "{name} must be an int, such as 5, but got {}",
-                describe(object)
-            ))
-        } else {
-            error
-        }
-    })
+    object
+        .extract::<i64>()
+        .map_err(|error| not_an_int(name, object, error))
+}
+
+/// Says what is wrong with a number that `int_from` could not read.
+#[cold]
+fn not_an_int(name: &str, object: &Bound<'_, PyAny>, error: PyErr) -> PyErr {
+    let py = object.py();
+    if error.is_instance_of::<PyOverflowError>(py) {
+        PyOverflowError::new_err(format!(
+            "{name} must fit in 64 bits, from -2**63 to 2**63 - 1, but got {}; keep a larger \
+             number in an AtomicRef",
+            describe(object)
+        ))
+    } else if error.is_instance_of::<PyTypeError>(py) {
+        PyTypeError::new_err(format!(
+            "{name} must be an int, such as 5, but got {}",
+            describe(object)
+        ))
+    } else {
+        error
+    }
 }
 
 /// A counter. The private compiled class behind `aloy.concurrency.AtomicInt`.
@@ -187,77 +193,98 @@ impl AtomicInt {
     }
 }
 
-/// A reference. The private compiled class behind
+/// What changes a reference. The private compiled base of
 /// `aloy.concurrency.AtomicRef`.
+///
+/// The object is in the slot `value` of that Python class, and not in here.
+/// Python reads a slot faster than it can call Rust, and with no lock, so
+/// threads that read do not hold each other up.
 #[pyclass(frozen, subclass, weakref, module = "aloy.concurrency._core")]
 pub struct AtomicRef {
-    /// It is gone only once the garbage collector has cleared it.
-    ///
-    /// No Python code runs while this is locked, since that could use it too.
-    /// So whatever comes out of it is dropped later.
-    value: Mutex<Option<Py<PyAny>>>,
+    /// Held to replace the object. No Python code runs meanwhile, since that
+    /// could want to replace it too.
+    replacing: Mutex<()>,
+}
+
+/// How to read and write the slot, whatever a subclass makes of `value`.
+struct Slot {
+    get: Py<PyAny>,
+    set: Py<PyAny>,
+}
+
+impl Slot {
+    fn get(py: Python<'_>) -> PyResult<&'static Self> {
+        static SLOT: PyOnceLock<Slot> = PyOnceLock::new();
+        SLOT.get_or_try_init(py, || {
+            let class = py
+                .import("aloy.concurrency._atomic")?
+                .getattr("AtomicRef")?;
+            let slot = class.getattr("value")?;
+            Ok(Self {
+                get: slot.getattr("__get__")?.unbind(),
+                set: slot.getattr("__set__")?.unbind(),
+            })
+        })
+    }
 }
 
 impl AtomicRef {
-    fn lock(&self) -> MutexGuard<'_, Option<Py<PyAny>>> {
-        self.value.lock().unwrap_or_else(PoisonError::into_inner)
+    fn read<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        Slot::get(py)?.get.bind(py).call1((slf,))
     }
 
-    /// Replaces the value if it is the expected object, and says whether it
-    /// was.
-    fn replace(&self, expected: &Bound<'_, PyAny>, new: Py<PyAny>) -> bool {
-        let mut value = self.lock();
-        let same = value.as_ref().is_some_and(|value| value.is(expected));
-        let gone = if same { value.replace(new) } else { Some(new) };
-        drop(value);
-        drop(gone);
-        same
+    /// Replaces the object, but only if it is the expected one, where one is
+    /// given. Returns the object from before, and whether it was replaced.
+    fn replace<'py>(
+        slf: &Bound<'py, Self>,
+        expected: Option<&Bound<'py, PyAny>>,
+        new: &Bound<'py, PyAny>,
+    ) -> PyResult<(Bound<'py, PyAny>, bool)> {
+        let py = slf.py();
+        let slot = Slot::get(py)?;
+        // To write to the slot can take a moment without the interpreter, so
+        // a thread that waits for this lock has to let go of it as well.
+        let replacing = slf.get().replacing.lock_py_attached(py);
+        // The caller drops this, after the lock, and so may run a finaliser.
+        let before = Self::read(slf)?;
+        let replace = expected.is_none_or(|expected| before.is(expected));
+        if replace {
+            slot.set.bind(py).call1((slf, new))?;
+        }
+        drop(replacing);
+        Ok((before, replace))
     }
 }
 
 #[pymethods]
 impl AtomicRef {
+    /// The Python class puts the first object into the slot.
     #[new]
-    fn new(value: Py<PyAny>) -> Self {
-        Self {
-            value: Mutex::new(Some(value)),
-        }
-    }
-
-    /// The object it holds. To replace it, call set() or update().
-    ///
-    /// Cost: O(1).
-    #[getter]
-    fn value(&self, py: Python<'_>) -> Py<PyAny> {
-        let value = self.lock();
-        value
-            .as_ref()
-            .map_or_else(|| py.None(), |value| value.clone_ref(py))
-    }
-
-    #[setter(value)]
-    fn refuse_value(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn new(value: &Bound<'_, PyAny>) -> Self {
         let _ = value;
-        Err(PyAttributeError::new_err(
-            "the value of an AtomicRef is read-only; call ref.set(new) to replace it, or \
-             ref.update(fn) to make the new value from the old one in one atomic step",
-        ))
+        Self {
+            replacing: Mutex::new(()),
+        }
     }
 
     /// Replace the object. Returns the one it replaced.
     ///
     /// Cost: O(1).
-    fn set(&self, py: Python<'_>, value: Py<PyAny>) -> Py<PyAny> {
-        let before = self.lock().replace(value);
-        before.unwrap_or_else(|| py.None())
+    fn set<'py>(slf: &Bound<'py, Self>, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(Self::replace(slf, None, value)?.0)
     }
 
     /// Replace the object with new if it is expected, the very same object and
     /// not an equal one. Returns whether it was.
     ///
     /// Cost: O(1).
-    fn compare_and_set(&self, expected: &Bound<'_, PyAny>, new: Py<PyAny>) -> bool {
-        self.replace(expected, new)
+    fn compare_and_set<'py>(
+        slf: &Bound<'py, Self>,
+        expected: &Bound<'py, PyAny>,
+        new: &Bound<'py, PyAny>,
+    ) -> PyResult<bool> {
+        Ok(Self::replace(slf, Some(expected), new)?.1)
     }
 
     /// Replace the object with fn(object), in one atomic step. Returns the new
@@ -267,19 +294,22 @@ impl AtomicRef {
     /// so it must do nothing but make the new one, and leave the old as it is.
     ///
     /// Cost: O(1), and a call of fn for each try.
-    fn update(&self, py: Python<'_>, r#fn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn update<'py>(
+        slf: &Bound<'py, Self>,
+        r#fn: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut value = Self::read(slf)?;
         loop {
-            let value = self.value(py);
-            let new = r#fn.call1((&value,))?.unbind();
-            if self.replace(value.bind(py), new.clone_ref(py)) {
-                return Ok(new);
+            let new = r#fn.call1((&value,))?;
+            match Self::replace(slf, Some(&value), &new)? {
+                (_, true) => return Ok(new),
+                (now, false) => value = now,
             }
         }
     }
 
-    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let value = self.value(py);
-        Ok(format!("AtomicRef({})", value.bind(py).repr()?))
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        Ok(format!("AtomicRef({})", Self::read(slf)?.repr()?))
     }
 
     fn __reduce__(&self) -> PyResult<()> {
@@ -295,14 +325,5 @@ impl AtomicRef {
         Ok(PyGenericAlias::new(cls.py(), cls.as_any(), item)?
             .into_any()
             .unbind())
-    }
-
-    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        visit.call(&*self.lock())
-    }
-
-    fn __clear__(&self) {
-        let value = self.lock().take();
-        drop(value);
     }
 }
