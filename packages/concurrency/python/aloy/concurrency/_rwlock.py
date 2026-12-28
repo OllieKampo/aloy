@@ -34,8 +34,9 @@ class RWLock(_core.RWLock):
     wait, as for a file, since only one thread runs Python at a time anyway. On a
     free-threaded build, it is also when each takes more than about a
     microsecond. For shorter reads, or if writes are common, a
-    ``threading.Lock`` is faster. For settings, or anything else that is small
-    enough to copy, use an ``AtomicRef``, whose readers never wait.
+    ``threading.Lock`` is often faster, which depends on the machine. For
+    settings, or anything else that is small enough to copy, use an
+    ``AtomicRef``, whose readers never wait.
 
     Calls and their cost:
 
@@ -62,6 +63,9 @@ class RWLock(_core.RWLock):
     as soon as a writer came in between. So take the lock once, around everything
     that needs it. To go from reading to writing, let go, take it to write, and
     look again, since another may have written in between.
+
+    A lock is let go at the latest once what ``read()`` or ``write()`` returned is
+    thrown away. So Ctrl-C leaves no ``RWLock`` held, whenever it comes.
 
     A lock is made to be shared between threads and tasks, on free-threaded
     builds too. It guards what a program agrees that it guards, and stops nobody

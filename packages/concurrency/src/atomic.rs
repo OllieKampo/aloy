@@ -154,25 +154,25 @@ impl AtomicInt {
     }
 
     /// It equals only itself, as the other types here do. A comparison with a
-    /// number would always be false, so it is refused.
+    /// number would always be false, or have no meaning, so it is refused.
     fn __richcmp__(
         slf: &Bound<'_, Self>,
         other: &Bound<'_, PyAny>,
         op: CompareOp,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
+        if other.is_instance_of::<PyInt>() || other.is_instance_of::<PyFloat>() {
+            return Err(PyTypeError::new_err(format!(
+                "an AtomicInt holds a number and is not one, so it cannot be compared with {}; \
+                 compare count.value",
+                describe(other)
+            )));
+        }
         let equal = match op {
             CompareOp::Eq => slf.is(other),
             CompareOp::Ne => !slf.is(other),
             _ => return Ok(py.NotImplemented()),
         };
-        if other.is_instance_of::<PyInt>() || other.is_instance_of::<PyFloat>() {
-            return Err(PyTypeError::new_err(format!(
-                "an AtomicInt equals only itself, so it cannot be compared with {}; compare \
-                 count.value",
-                describe(other)
-            )));
-        }
         Ok(equal.into_pyobject(py)?.to_owned().into_any().unbind())
     }
 

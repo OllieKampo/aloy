@@ -81,7 +81,7 @@ class AtomicInt(_core.AtomicInt):
     thread can come between ``count.value`` and ``count.set(...)``.
 
     An ``AtomicInt`` holds a number and is not one. It equals only itself, and
-    ``count == 5`` and ``count += 1`` raise ``TypeError``. It is always true,
+    ``count > 5`` and ``count += 1`` raise ``TypeError``. It is always true,
     also at 0. It stays in its process: it cannot be copied or pickled.
     """
 

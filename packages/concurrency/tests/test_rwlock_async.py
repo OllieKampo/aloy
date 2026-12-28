@@ -3,6 +3,7 @@
 import asyncio
 import gc
 import random
+import signal
 import threading
 import time
 import weakref
@@ -19,6 +20,7 @@ from .tasks import (
     Main,
     asleep,
     in_a_loop_of_its_own,
+    interrupt,
     on_asyncio,
     on_each_loop,
     turns,
@@ -273,6 +275,58 @@ def test_letting_go_that_is_interrupted_as_it_wakes_a_task_has_let_go(
     on_asyncio(main())
 
 
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs a fine timer")
+# It says so of the end of a block that was called and not begun. pytest keeps
+# what it says, and with it what holds the lock.
+@pytest.mark.filterwarnings("ignore:coroutine .* was never awaited")
+@pytest.mark.parametrize("side", SIDES)
+def test_an_interrupt_at_any_moment_leaves_no_lock_held(side: str) -> None:
+    # `asyncio.run` cancels a task on Ctrl-C, but a handler of the program's own
+    # can raise in the middle of one.
+    lock = RWLock()
+
+    async def take_it_again_and_again() -> None:
+        while True:
+            async with getattr(lock, side)():
+                pass
+
+    def on_a_task() -> None:
+        assert is_free(lock)
+        while True:
+            # It comes back only to give way, which no task does here.
+            task: Any = take_it_again_and_again()
+            task.send(None)
+
+    # With no event loop below it, only the code of the lock is interrupted.
+    async def main() -> None:
+        assert interrupt(on_a_task) == 200
+        assert is_free(lock)
+
+    on_asyncio(main())
+
+
+def test_a_task_gets_in_once_what_took_the_lock_is_thrown_away() -> None:
+    async def taken(lock: RWLock) -> object:
+        guard = lock.write_async()
+        await guard.__aenter__()
+        return guard
+
+    async def main() -> None:
+        lock = RWLock()
+        guard = await taken(lock)
+        [reader] = await asleep(enter(lock, READ))
+        del guard
+        await asyncio.wait_for(reader, LONG)
+        # An error is on its way as the list, and what is in it, goes.
+        waits = asleep(enter(lock, WRITE))
+        with pytest.raises(ZeroDivisionError):
+            _ = [await taken(lock), await waits, 1 // 0]
+        await turns()
+        assert is_free(lock)
+
+    on_asyncio(main())
+
+
 # Mistakes.
 
 
@@ -415,9 +469,14 @@ def test_a_loop_that_has_closed_passes_its_turn_on(side: str) -> None:
 
 def test_a_waiting_task_goes_with_its_lock() -> None:
     async def main() -> None:
-        lock = RWLock()
+        class Shared(RWLock):
+            taken: object
+
+        lock = Shared()
         gone = weakref.ref(lock)
-        await lock.write_async().__aenter__()  # and nobody lets go
+        # Nobody lets go, and only the lock itself knows of what took it.
+        lock.taken = taken = lock.write_async()
+        await taken.__aenter__()
         for side in SIDES:
             # Nobody keeps these tasks, and asyncio does not either.
             asyncio.create_task(enter(lock, side))  # noqa: RUF006
@@ -425,9 +484,10 @@ def test_a_waiting_task_goes_with_its_lock() -> None:
         gc.collect()
         assert repr(lock) == "<RWLock: held to write, 2 waiting>"
         asyncio.get_running_loop().set_exception_handler(lambda *_: None)
-        del lock
+        del lock, taken
         await turns()
         gc.collect()
+        await turns()
         assert gone() is None
 
     on_asyncio(main())

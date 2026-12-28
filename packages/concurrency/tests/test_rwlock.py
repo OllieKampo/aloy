@@ -6,6 +6,7 @@ import copy
 import itertools
 import pickle
 import random
+import signal
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -16,6 +17,7 @@ import pytest
 
 from aloy.concurrency import Channel, RWLock
 
+from .tasks import interrupt
 from .threads import LONG, finish, interrupted, start
 
 Take = Callable[..., Any]
@@ -224,6 +226,40 @@ class TestWaits:
             with interrupted(holding.let_go), getattr(lock, side)():
                 pytest.fail("the block ran")
             assert not free(lock.read)
+        assert free(lock.write)
+
+    @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs a fine timer")
+    @pytest.mark.parametrize("side", SIDES)
+    def test_an_interrupt_at_any_moment_leaves_no_lock_held(self, side: str) -> None:
+        lock = RWLock()
+
+        def take_it_again_and_again() -> None:
+            assert free(lock.write)
+            while True:
+                with getattr(lock, side)():
+                    pass
+
+        # Python 3.14 skips `__exit__` if a handler raises just as the lock has
+        # been taken.
+        assert interrupt(take_it_again_and_again) == 200
+        assert free(lock.write)
+
+    def test_a_lock_is_free_once_what_took_it_is_thrown_away(self) -> None:
+        lock = RWLock()
+        taken = lock.write()
+        taken.__enter__()
+        assert repr(lock) == "<RWLock: held to write>"
+        entered = threading.Event()
+
+        def read() -> None:
+            with lock.read():
+                entered.set()
+
+        threads = start(read)
+        until_waiting(lock, 1)
+        del taken
+        assert entered.wait(LONG)
+        finish(threads)
         assert free(lock.write)
 
     def test_waits_that_end_early_lose_no_wake_up(self) -> None:

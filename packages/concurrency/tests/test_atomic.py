@@ -146,8 +146,12 @@ class TestAtomicInt:
                 count == number  # noqa: B015
             with pytest.raises(TypeError, match=r"compare count\.value"):
                 number != count  # noqa: B015
+            with pytest.raises(TypeError, match=r"compare count\.value"):
+                count < number  # noqa: B015
+            with pytest.raises(TypeError, match=r"compare count\.value"):
+                number <= count  # noqa: B015
         with pytest.raises(TypeError, match="not supported between"):
-            count < 2  # noqa: B015
+            count < AtomicInt(2)  # noqa: B015
         assert AtomicInt(0)
 
     def test_threads_lose_no_change(self) -> None:

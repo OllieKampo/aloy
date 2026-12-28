@@ -240,6 +240,31 @@ impl Hold {
     }
 }
 
+/// Lets go of a lock that its `with` statement was kept from letting go of. A
+/// signal's handler can raise just as the lock is taken, before the block has
+/// begun, or as an `async with` ends. Then nobody else has this object.
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let Some(held) = self.held().take() else {
+            return;
+        };
+        // Python does not attach a thread once it has begun to shut down, and
+        // then no other thread runs that could want the lock.
+        Python::try_attach(|py| {
+            // Python can throw this away while it has an error to raise. To
+            // wake a task runs Python code, which must not find that error.
+            let on_its_way = PyErr::take(py);
+            self.lock.get().core.exit(self.access, held.holder);
+            if let Err(error) = raised() {
+                error.write_unraisable(py, None);
+            }
+            if let Some(error) = on_its_way {
+                error.restore(py);
+            }
+        });
+    }
+}
+
 /// What `read()` and `write()` return, for a `with` statement.
 #[pyclass(frozen, module = "aloy.concurrency._core")]
 pub struct Guard(Hold);
