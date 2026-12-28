@@ -155,6 +155,8 @@ class Source(Generic[_T]):  # noqa: UP046
       ignored, and the source starts no other fetch until it ends.
     - ``idle_timeout``: stop polling once nothing has read the source for this
       long, and start again at the next read. By default it is always polled.
+    - ``cooldown``: start no fetch sooner than this after the last one started,
+      whatever asks for it. It is at most the interval, and none by default.
     - ``fresh_for``: how old a value may grow and still read as fresh, by
       default two intervals. ``math.inf`` keeps it fresh for good.
     - ``name``: what errors and logs call the source, by default the
@@ -225,6 +227,17 @@ class Source(Generic[_T]):  # noqa: UP046
     >>> first.age, second.age
     (55.0, 0.0)
 
+    A service whose clients can make it fetch gives the source a cooldown, so
+    that however many ask, its upstream hears from it only so often:
+
+    >>> keys = Source(lambda: ["k1", "k2"], interval=300.0, cooldown=30.0)
+    >>> with Poller(keys, clock=clock):
+    ...     clock.advance(10.0)
+    ...     early = keys.refresh(timeout=2.0)  # cannot be served in time
+    ...     clock.advance(20.0)  # and is fetched all the same, at 30 s
+    ...     keys.latest().age, early.age
+    (0.0, 10.0)
+
     Every call below but ``push`` is a read, unless the source's own fetch
     makes it. The source also stays awake for as long as a call waits or a
     subscription is open. One that is read before it has missed a poll keeps
@@ -286,8 +299,10 @@ class Source(Generic[_T]):  # noqa: UP046
     that fails raises: they return the stored reading as it stands, so check
     its ``status``, ``age`` and ``error``. They do so at once if no fetch can
     come: the source has none, no poller runs it, or a blocking fetch is
-    stuck beyond its own ``timeout``. With ``timeout=0`` they ask for the
-    fetch and return what was stored. The next poll is due one interval after
+    stuck beyond its own ``timeout``. If a cooldown will last longer than
+    their ``timeout``, they also return at once, and the fetch comes when it
+    ends. With ``timeout=0`` they ask for the fetch and return what was
+    stored. The next poll is due one interval after
     a fetch that a call asked for.
 
     ``wait_for`` promises a value that will do, so it raises ``TimeoutError``
@@ -327,6 +342,7 @@ class Source(Generic[_T]):  # noqa: UP046
         interval: float,
         timeout: float | None = None,
         idle_timeout: float | None = None,
+        cooldown: float | None = None,
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None: ...
@@ -338,6 +354,7 @@ class Source(Generic[_T]):  # noqa: UP046
         interval: float,
         timeout: float | None = None,
         idle_timeout: float | None = None,
+        cooldown: float | None = None,
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None: ...
@@ -349,6 +366,7 @@ class Source(Generic[_T]):  # noqa: UP046
         interval: None = None,
         timeout: None = None,
         idle_timeout: None = None,
+        cooldown: None = None,
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None: ...
@@ -359,6 +377,7 @@ class Source(Generic[_T]):  # noqa: UP046
         interval: float | None = None,
         timeout: float | None = None,
         idle_timeout: float | None = None,
+        cooldown: float | None = None,
         fresh_for: float | None = None,
         name: str | None = None,
     ) -> None:
@@ -367,13 +386,16 @@ class Source(Generic[_T]):  # noqa: UP046
         self._interval = self._timeout = math.inf
         # How long with no read it is polled for, in nanoseconds.
         self._idle_after: int | None = None
+        # The least time from one fetch to the next, in nanoseconds.
+        self._cooldown = 0
         if fetch is None:
-            if not interval is timeout is idle_timeout is None:
+            if not interval is timeout is idle_timeout is cooldown is None:
                 raise TypeError(
-                    "interval, timeout and idle_timeout are for a source that "
-                    "fetches, and this one has no fetch function. Pass the function "
-                    "and not its result, as in Source(read_battery, interval=10.0), "
-                    "or leave them out for a source whose values are pushed"
+                    "interval, timeout, idle_timeout and cooldown are for a source "
+                    "that fetches, and this one has no fetch function. Pass the "
+                    "function and not its result, as in "
+                    "Source(read_battery, interval=10.0), or leave them out for a "
+                    "source whose values are pushed"
                 )
         elif not callable(fetch):
             raise TypeError(
@@ -391,6 +413,14 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._timeout = _seconds("timeout", timeout)
             if idle_timeout is not None:
                 self._idle_after = _nanoseconds(_seconds("idle_timeout", idle_timeout))
+            if cooldown is not None:
+                self._cooldown = round(_seconds("cooldown", cooldown) * SECOND)
+                if cooldown > interval:
+                    raise ValueError(
+                        f"cooldown must be at most the interval, {interval!r} s, but "
+                        f"was {cooldown!r}. A longer one would keep the polls from "
+                        "their rate, so poll less often or let calls fetch sooner"
+                    )
         self._fresh_for = 2 * self._interval
         if fresh_for is not None:
             self._fresh_for = _seconds("fresh_for", fresh_for, limit=math.inf)
@@ -409,6 +439,9 @@ class Source(Generic[_T]):  # noqa: UP046
         self._stops = 0
         # The fetch that runs, even if its poller has stopped since.
         self._running: Fetch | None = None
+        # When the next can start, by the clock of what it holds. That stays so
+        # when another poller runs it.
+        self._cooled = 0
         # Dicts, for their order.
         self._ears: dict[Ear, None] = {}
         self._subscribers: dict[Subscription[_T], None] = {}
@@ -783,6 +816,7 @@ class Source(Generic[_T]):  # noqa: UP046
             # A value keeps its age when the source moves to another clock.
             held = self._held
             later = ahead(clock, of=held.clock)
+            self._cooled += later
             self._held = held._replace(
                 clock=clock,
                 arrived=held.arrived + later,

@@ -41,9 +41,9 @@ Agreed, where the design was silent:
 
 ## Commit points
 
-- [ ] `feat(polling): keep a source's fetches apart with a cooldown`
+- [x] `feat(polling): keep a source's fetches apart with a cooldown`
 - [ ] `feat(polling): drop a value once it is too old to serve`
 
 ## Next step
 
-Write the cooldown, in `Lane.ask` and `Lane.begin`, with its tests.
+Write the expiry, in `Source._read` and what follows a value as it ages.

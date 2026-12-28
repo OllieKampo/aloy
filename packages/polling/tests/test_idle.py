@@ -426,7 +426,7 @@ def test_the_idle_timeout_is_checked() -> None:
         Source(int, interval=1.0, idle_timeout=0)
     with pytest.raises(TypeError, match="idle_timeout must be a number of seconds"):
         Source(int, interval=1.0, idle_timeout="5")  # type: ignore[call-overload]
-    with pytest.raises(TypeError, match="idle_timeout are for a source that fetches"):
+    with pytest.raises(TypeError, match="idle_timeout and cooldown are for a source"):
         Source(idle_timeout=5.0)  # type: ignore[call-overload]
 
 
