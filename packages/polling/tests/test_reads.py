@@ -142,6 +142,50 @@ async def test_a_timeout_of_0_asks_for_a_fetch_and_does_not_wait(world: World) -
     assert upstream.calls == [0.0, 5.0]
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_call_that_comes_as_a_fetch_ends_asks_for_no_other(
+    fails: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock()
+    calls = 0
+    began, go = threading.Event(), threading.Event()
+
+    def fetch() -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            began.set()
+            assert go.wait(LIMIT)
+            if fails:
+                raise OSError
+        return calls
+
+    source = Source(fetch, interval=10.0)
+    enough = source._enough
+
+    def slow(max_age: float | None) -> Callable[[], bool]:
+        is_enough = enough(max_age)
+
+        def look() -> bool:
+            """Look at what is held, and give the fetch time to end after it."""
+            came = is_enough()
+            if began.is_set() and not go.is_set():
+                go.set()
+                time.sleep(0.05)
+            return came
+
+        return look
+
+    monkeypatch.setattr(Source, "_enough", lambda _, max_age: slow(max_age))
+    with Poller(source, clock=clock):
+        clock.advance(5.0)
+        source.refresh(timeout=0)
+        assert began.wait(LIMIT)
+        source.get(max_age=1.0, timeout=0)
+        clock.advance(0)
+    assert calls == 2
+
+
 def test_a_timeout_of_0_returns_what_was_stored_however_quick_the_fetch() -> None:
     counts = itertools.count(1)
     source = Source(lambda: next(counts), interval=HOUR)

@@ -231,11 +231,16 @@ class Lane:
                     wait.wake()
                 return heard
 
-            source._listen(hear)
-            if enough is not None and enough():
+            with source._lock:
+                # A fetch ends under this lock, so either it has yet to tell of
+                # its end, or what came of it is there to be seen.
+                source._ears[hear] = None
+                came = enough is not None and enough()
+                joins = fetch and not fetch.over and fetch.will_do(enough)
+            if came:
                 # A value has come since the caller looked.
                 wait.wake()
-            elif fetch is None or fetch.over or not fetch.will_do(enough):
+            elif not joins:
                 self._want(source)
             return hear
 
