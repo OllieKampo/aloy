@@ -155,8 +155,13 @@ class Source(Generic[_T]):  # noqa: UP046
       ignored, and the source starts no other fetch until it ends.
     - ``idle_timeout``: stop polling once nothing has read the source for this
       long, and start again at the next read. By default it is always polled.
+    - ``cooldown``: start no fetch sooner than this after the last one started,
+      whatever asks for it. It is at most the interval, and none by default.
     - ``fresh_for``: how old a value may grow and still read as fresh, by
       default two intervals. ``math.inf`` keeps it fresh for good.
+    - ``expires_after``: how old a value may grow before it is dropped, and the
+      source reads as empty again. By default a value is kept for good. If it
+      is shorter than the interval, the source is empty before each poll.
     - ``name``: what errors and logs call the source, by default the
       function's name.
 
@@ -225,6 +230,29 @@ class Source(Generic[_T]):  # noqa: UP046
     >>> first.age, second.age
     (55.0, 0.0)
 
+    A service whose clients can make it fetch gives the source a cooldown, so
+    that however many ask, its upstream hears from it only so often:
+
+    >>> keys = Source(lambda: ["k1", "k2"], interval=300.0, cooldown=30.0)
+    >>> with Poller(keys, clock=clock):
+    ...     clock.advance(10.0)
+    ...     early = keys.refresh(timeout=2.0)  # cannot be served in time
+    ...     clock.advance(20.0)  # and is fetched all the same, at 30 s
+    ...     keys.latest().age, early.age
+    (0.0, 10.0)
+
+    A value that must not be used once it is too old, such as a permission or
+    a price, expires. From then on every read is empty, until a new one comes:
+
+    >>> price: Source[float] = Source(name="price", fresh_for=5.0, expires_after=60.0)
+    >>> with Poller(price, clock=clock):
+    ...     price.push(9.99)
+    ...     clock.advance(59.0)
+    ...     late = price.latest()
+    ...     clock.advance(1.0)
+    ...     late.status, price.latest().status
+    ('stale', 'empty')
+
     Every call below but ``push`` is a read, unless the source's own fetch
     makes it. The source also stays awake for as long as a call waits or a
     subscription is open. One that is read before it has missed a poll keeps
@@ -252,11 +280,13 @@ class Source(Generic[_T]):  # noqa: UP046
 
     - ``push(value, *, at=None)``: store a value as the new reading. ``at`` is
       when it was obtained, a ``datetime`` with a time zone, and by default
-      now. So a value that was saved keeps its age when it is pushed again.
-      O(1), and one more for each call that waits.
+      now. So a value that was saved keeps its age when it is pushed again,
+      and is ignored if it is so old that it has expired. O(1), and one more
+      for each call that waits.
     - ``updates(*, changed=False)``: an async iterator over the readings, for
       one task. It gives the stored one first, and then each that comes: a
-      new value, an error, or a value that has turned stale. If several come
+      new value, an error, or that a value has turned stale or expired, which
+      is told with an empty reading. If several come
       before it is asked for the next, it gives only the newest. With
       ``changed=True`` it leaves out a reading whose value, by ``==``, error
       and status are those of the one before. It ends when the poller stops
@@ -276,7 +306,8 @@ class Source(Generic[_T]):  # noqa: UP046
 
     Newer never loses to older. A push whose ``at`` is before that of the
     stored reading is ignored, and so is what comes of a fetch that began
-    before a push. A push ends no fetch and delays no poll. Callbacks wait for
+    before a push, even if what was pushed has expired by then. A push ends no
+    fetch and delays no poll. Callbacks wait for
     a poller to start, and leaving its block first makes the calls for what
     has come by then.
 
@@ -286,8 +317,10 @@ class Source(Generic[_T]):  # noqa: UP046
     that fails raises: they return the stored reading as it stands, so check
     its ``status``, ``age`` and ``error``. They do so at once if no fetch can
     come: the source has none, no poller runs it, or a blocking fetch is
-    stuck beyond its own ``timeout``. With ``timeout=0`` they ask for the
-    fetch and return what was stored. The next poll is due one interval after
+    stuck beyond its own ``timeout``. If a cooldown will last longer than
+    their ``timeout``, they also return at once, and the fetch comes when it
+    ends. With ``timeout=0`` they ask for the fetch and return what was
+    stored. The next poll is due one interval after
     a fetch that a call asked for.
 
     ``wait_for`` promises a value that will do, so it raises ``TimeoutError``
@@ -327,7 +360,9 @@ class Source(Generic[_T]):  # noqa: UP046
         interval: float,
         timeout: float | None = None,
         idle_timeout: float | None = None,
+        cooldown: float | None = None,
         fresh_for: float | None = None,
+        expires_after: float | None = None,
         name: str | None = None,
     ) -> None: ...
     @overload
@@ -338,7 +373,9 @@ class Source(Generic[_T]):  # noqa: UP046
         interval: float,
         timeout: float | None = None,
         idle_timeout: float | None = None,
+        cooldown: float | None = None,
         fresh_for: float | None = None,
+        expires_after: float | None = None,
         name: str | None = None,
     ) -> None: ...
     @overload
@@ -349,7 +386,9 @@ class Source(Generic[_T]):  # noqa: UP046
         interval: None = None,
         timeout: None = None,
         idle_timeout: None = None,
+        cooldown: None = None,
         fresh_for: float | None = None,
+        expires_after: float | None = None,
         name: str | None = None,
     ) -> None: ...
     def __init__(
@@ -359,7 +398,9 @@ class Source(Generic[_T]):  # noqa: UP046
         interval: float | None = None,
         timeout: float | None = None,
         idle_timeout: float | None = None,
+        cooldown: float | None = None,
         fresh_for: float | None = None,
+        expires_after: float | None = None,
         name: str | None = None,
     ) -> None:
         # None for a source whose values are all pushed.
@@ -367,13 +408,16 @@ class Source(Generic[_T]):  # noqa: UP046
         self._interval = self._timeout = math.inf
         # How long with no read it is polled for, in nanoseconds.
         self._idle_after: int | None = None
+        # The least time from one fetch to the next, in nanoseconds.
+        self._cooldown = 0
         if fetch is None:
-            if not interval is timeout is idle_timeout is None:
+            if not interval is timeout is idle_timeout is cooldown is None:
                 raise TypeError(
-                    "interval, timeout and idle_timeout are for a source that "
-                    "fetches, and this one has no fetch function. Pass the function "
-                    "and not its result, as in Source(read_battery, interval=10.0), "
-                    "or leave them out for a source whose values are pushed"
+                    "interval, timeout, idle_timeout and cooldown are for a source "
+                    "that fetches, and this one has no fetch function. Pass the "
+                    "function and not its result, as in "
+                    "Source(read_battery, interval=10.0), or leave them out for a "
+                    "source whose values are pushed"
                 )
         elif not callable(fetch):
             raise TypeError(
@@ -391,10 +435,27 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._timeout = _seconds("timeout", timeout)
             if idle_timeout is not None:
                 self._idle_after = _nanoseconds(_seconds("idle_timeout", idle_timeout))
+            if cooldown is not None:
+                self._cooldown = round(_seconds("cooldown", cooldown) * SECOND)
+                if cooldown > interval:
+                    raise ValueError(
+                        f"cooldown must be at most the interval, {interval!r} s, but "
+                        f"was {cooldown!r}. A longer one would keep the polls from "
+                        "their rate, so poll less often or let calls fetch sooner"
+                    )
         self._fresh_for = 2 * self._interval
         if fresh_for is not None:
             self._fresh_for = _seconds("fresh_for", fresh_for, limit=math.inf)
-        self._stale_after = _nanoseconds(self._fresh_for)
+        self._expires_after = math.inf
+        if expires_after is not None:
+            self._expires_after = _seconds("expires_after", expires_after)
+        self._gone_after = _nanoseconds(self._expires_after)
+        # At what age a reading with each status gets another, in nanoseconds.
+        self._changes_after = {
+            "fresh": _nanoseconds(min(self._fresh_for, self._expires_after)),
+            "stale": self._gone_after,
+            "empty": None,
+        }
         if name is None:
             name = "pushed" if fetch is None else _name_of(fetch)
         self._name = name
@@ -409,6 +470,9 @@ class Source(Generic[_T]):  # noqa: UP046
         self._stops = 0
         # The fetch that runs, even if its poller has stopped since.
         self._running: Fetch | None = None
+        # When the next can start, by the clock of what it holds. That stays so
+        # when another poller runs it.
+        self._cooled = 0
         # Dicts, for their order.
         self._ears: dict[Ear, None] = {}
         self._subscribers: dict[Subscription[_T], None] = {}
@@ -535,6 +599,8 @@ class Source(Generic[_T]):  # noqa: UP046
                 late = held.arrived + SECOND
                 if held.at is not None and at < held.at and arrived < late:
                     return
+            if self._gone_after is not None and now - arrived >= self._gone_after:
+                return
             # The error of a fetch that began since then is still news.
             error = held.error if order < held.order else None
             order = max(order, held.order)
@@ -600,10 +666,16 @@ class Source(Generic[_T]):  # noqa: UP046
         def first() -> Reading[_T] | None:
             """Return the next reading that came, if it will do."""
             stopped = not coming
-            if news:
-                held = news.popleft()
-                if _is_true(wait.run(functools.partial(predicate, held.value))):
-                    return self._read(held)
+            held = news.popleft() if news else None
+            if (
+                held is not None
+                and not self._is_empty(held)
+                and _is_true(wait.run(functools.partial(predicate, held.value)))
+            ):
+                reading = self._read(held)
+                # The predicate can be slow, and the value have expired by now.
+                if reading.status != "empty":
+                    return reading
             if stopped and not news:
                 why = (
                     "before its poller stopped or removed it"
@@ -640,10 +712,11 @@ class Source(Generic[_T]):  # noqa: UP046
 
     def _too_late(self, timeout: float | None) -> TimeoutError:
         held = self._held
+        reading = self._read(held)
         why = (
             self._why_empty(held)
-            if held.at is None
-            else f"the last value came {self._read(held).age:.1f} s ago"
+            if reading.status == "empty"
+            else f"the last value came {reading.age:.1f} s ago"
         )
         error = TimeoutError(
             f"no value of source {self._name!r} satisfied the predicate within "
@@ -677,7 +750,7 @@ class Source(Generic[_T]):  # noqa: UP046
 
         def enough() -> bool:
             held = self._held
-            return held.at is not None and held.arrived >= oldest
+            return held.arrived >= oldest and not self._is_empty(held)
 
         return enough
 
@@ -732,6 +805,15 @@ class Source(Generic[_T]):  # noqa: UP046
         if held.at is None:
             return empty_reading(held.error, self._why_empty(held))
         age = max(0, held.clock.now() - held.arrived) / SECOND
+        if age >= self._expires_after:
+            # Let go of it now, or at a later read if the lock is taken, which it
+            # may be by this very thread.
+            if self._lock.acquire(blocking=False):
+                try:
+                    self._expire()
+                finally:
+                    self._lock.release()
+            return empty_reading(held.error, self._why_empty(held))
         return Reading(
             held.value,
             at=held.at,
@@ -740,11 +822,37 @@ class Source(Generic[_T]):  # noqa: UP046
             error=held.error,
         )
 
-    def _turns_stale(self, held: Held) -> int | None:
-        """Return when a value that is fresh will be stale, by its clock."""
-        return None if self._stale_after is None else held.arrived + self._stale_after
+    def _is_empty(self, held: Held) -> bool:
+        """Return whether there is no value, or one that is too old."""
+        if held.at is None:
+            return True
+        gone = self._gone_after
+        return gone is not None and held.clock.now() - held.arrived >= gone
+
+    def _expire(self) -> None:
+        """Let go of a value that is too old. The caller holds the lock."""
+        if self._gone_after is not None and self._is_empty(self._held):
+            self._held = self._held._replace(value=None, at=None)
+
+    def _changes_at(self, held: Held, status: str) -> int | None:
+        """Return when a reading's status will be another, by its clock."""
+        age = self._changes_after[status]
+        return None if age is None else held.arrived + age
 
     def _why_empty(self, held: Held) -> str:
+        if held.number > 0:
+            if self._fetch is None:
+                hint = "Give it a new one with source.push(value)"
+            elif self._poller is None:
+                hint = "Run a poller to fetch a new one, with `with Poller(source):`"
+            elif held.error is None:
+                hint = "Wait for the next fetch, or ask for one with source.refresh()"
+            else:
+                hint = "The reading's error says why the last fetch gave no new one"
+            return (
+                f"the last value of source {self._name!r} has expired, at an age of "
+                f"{self._expires_after} s. {hint}"
+            )
         if self._fetch is None:
             return (
                 f"nothing has been pushed to source {self._name!r} yet. "
@@ -783,6 +891,7 @@ class Source(Generic[_T]):  # noqa: UP046
             # A value keeps its age when the source moves to another clock.
             held = self._held
             later = ahead(clock, of=held.clock)
+            self._cooled += later
             self._held = held._replace(
                 clock=clock,
                 arrived=held.arrived + later,
@@ -801,8 +910,7 @@ class Source(Generic[_T]):  # noqa: UP046
             self._caller = caller
             for subscription in self._subscribers:
                 subscription._move(caller)
-            if self._subscribers and self._held.at is not None:
-                self._expect_stale(caller)
+            self._notice_change(caller)
 
     def _detach(self) -> None:
         with self._lock:
@@ -812,6 +920,7 @@ class Source(Generic[_T]):  # noqa: UP046
         """Store what came of a fetch, or of a push. The caller holds the lock."""
         is_news = held is not self._held
         self._held = held
+        self._expire()
         if self._ears:
             self._tell(came_of)
         if is_news and self._subscribers:
@@ -820,27 +929,29 @@ class Source(Generic[_T]):  # noqa: UP046
     def _publish(self, subscriptions: Iterable[Subscription[_T]]) -> None:
         """Give subscriptions what is held. The caller holds the lock."""
         reading = self._peek()
+        if reading.status == "empty":
+            self._expire()
         for subscription in subscriptions:
             subscription._put(reading, self._caller)
-        if reading.status == "fresh" and self._caller is not None:
-            self._expect_stale(self._caller)
+        due = self._changes_at(self._held, reading.status)
+        if due is not None and self._caller is not None:
+            self._caller.expect(self, due)
 
-    def _expect_stale(self, caller: Caller) -> None:
-        due = self._turns_stale(self._held)
-        if due is not None:
-            caller.expect(self, due)
-
-    def _look_stale(self, caller: Caller) -> None:
-        """Tell the subscriptions if the value has turned stale."""
+    def _look(self, caller: Caller) -> None:
+        """Tell the subscriptions if the value has turned stale, or expired."""
         with self._lock:
-            if self._caller is not caller:
-                return
-            fresh = [each for each in self._subscribers if each._status == "fresh"]
-            if fresh and self._peek().status == "fresh":
-                # A newer value has come.
-                self._expect_stale(caller)
-            elif fresh:
-                self._publish(fresh)
+            if self._caller is caller:
+                self._notice_change(caller)
+
+    def _notice_change(self, caller: Caller) -> None:
+        status = self._peek().status
+        behind = [each for each in self._subscribers if each._status != status]
+        if behind:
+            self._publish(behind)
+        elif self._subscribers:
+            due = self._changes_at(self._held, status)
+            if due is not None:
+                caller.expect(self, due)
 
     def _part(self) -> None:
         """Release every call that waits, because the poller is to stop."""

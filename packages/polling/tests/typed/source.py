@@ -51,7 +51,7 @@ def uses() -> None:
     blocking.wait_for(float.is_integer)  # type: ignore[call-arg]
     blocking.wait_for(str.isdigit, timeout=1.0)  # type: ignore[arg-type]
 
-    pushed: Source[float] = Source(name="temperature", fresh_for=5.0)
+    pushed: Source[float] = Source(name="temperature", fresh_for=5.0, expires_after=9.0)
     pushed.push(21.5, at=datetime.now(UTC))
     pushed.push("21.5")  # type: ignore[arg-type]
     history: list[Reading[float]] = []

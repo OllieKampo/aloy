@@ -60,10 +60,11 @@ class ManualClock:
       ``RuntimeError`` elsewhere. O(log n) for n fetches asleep.
 
     ``get`` and ``refresh`` need no ``advance``: their fetch starts at once,
-    and they return when it has ended. Their ``timeout`` is in this clock's
-    time. So a test in which one waits makes the call in a task, and moves
-    time on meanwhile. On threads, it makes the call in another thread and
-    calls ``advance`` until that is done.
+    unless the source is in its ``cooldown``, and they return when it has
+    ended. The cooldown and their ``timeout`` are in this clock's time. So a
+    test in which one waits makes the call in a task, and moves time on
+    meanwhile. On threads, it makes the call in another thread and calls
+    ``advance`` until that is done.
 
     >>> import asyncio
     >>> source = Source(slow, name="slow", interval=10.0)

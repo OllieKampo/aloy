@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from aloy.polling import ManualClock, Poller, Reading, Source, _callbacks
 from aloy.polling._callbacks import Caller
 from aloy.polling._clock import REAL_CLOCK
-from aloy.polling._source import Held
+from aloy.polling._waits import Wait
 
 from .worlds import HOUR, LIMIT, World, four_ways, wait_until
 
@@ -755,29 +755,19 @@ def test_a_poller_that_does_not_run_is_not_ready() -> None:
         assert not Poller(source).wait_until_ready(None)
 
 
-def test_values_can_come_while_a_wait_for_all_looks_for_them() -> None:
+def test_values_that_come_as_the_time_runs_out_make_a_poller_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     sources: list[Source[int]] = [Source() for _ in range(5)]
-    looks = 0
 
-    class Late(Held):
-        """What a source holds that gets its value just as the wait ends."""
-
-        @property
-        def at(self) -> Any:  # type: ignore[override]
-            nonlocal looks
-            looks += 1
-            if looks <= len(sources):
-                # The wait begins.
-                return None
-            source = next(each for each in sources if each._held is self)
-            source._held = Held(*self)
-            source.push(1)
-            return source._held.at
-
-    with Poller(*sources) as poller:
+    def block(_: Wait) -> bool:
         for source in sources:
-            source._held = Late(*source._held)
-        assert poller.wait_until_ready(0)
+            source.push(1)
+        return False
+
+    monkeypatch.setattr(Wait, "block", block)
+    with Poller(*sources) as poller:
+        assert poller.wait_until_ready(1.0)
 
 
 def test_any_number_of_threads_can_add_and_remove() -> None:

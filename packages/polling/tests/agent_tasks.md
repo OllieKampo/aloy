@@ -370,3 +370,96 @@ time.sleep(0.2)
 assert sum(asked.values()) <= total + 1, "it stops with the block"
 print("pass")
 ```
+
+## 6. Keys that clients ask about
+
+A service checks the signatures of its clients against keys that another
+server publishes. That server changes them now and then. Write
+`Keys(fetch, every, spare, trust)`, a context manager. `fetch` takes no
+arguments and returns the keys, as a dict from an id to a secret. It can be
+slow or raise. It is called every `every` seconds, the first time at once.
+
+`keys.secret(key_id, wait)` returns the secret for an id, or `None` if there
+is none. Any number of threads call it at once, with whatever ids their
+clients send:
+
+- An id that is known is answered at once.
+- One that is not may be new, so the server is asked again before the answer
+  is `None`. That takes at most `wait` seconds, and a call which can tell that
+  the server will not be asked in that time does not wait at all.
+- However many calls there are, and whatever they ask for, `fetch` is never
+  called within `spare` seconds of when it was last called.
+- Keys that the server has not confirmed for `trust` seconds are not to be
+  used: every answer is then `None`, until it gives some again.
+
+```python
+import threading
+import time
+from pathlib import Path
+
+from solution import Keys
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+published = {"a": "secret-a"}
+asked: list[float] = []
+answered: list[float] = []
+down = False
+
+
+def fetch():
+    asked.append(time.monotonic())
+    if down:
+        raise ConnectionError("no route")
+    answered.append(asked[-1])
+    return dict(published)
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+with Keys(fetch, every=0.6, spare=0.3, trust=1.5) as keys:
+    until(lambda: keys.secret("a", wait=0.0) == "secret-a")
+    began = time.monotonic()
+    while time.monotonic() < asked[0] + 0.15:
+        assert keys.secret("made up", wait=0.05) is None
+    assert time.monotonic() - began < 0.25
+    assert len(asked) == 1
+
+    # A key that is new is found, by all who ask for it.
+    published["b"] = "secret-b"
+    found = []
+    clients = [
+        threading.Thread(target=lambda: found.append(keys.secret("b", wait=5.0)))
+        for _ in range(8)
+    ]
+    for client in clients:
+        client.start()
+    for client in clients:
+        client.join(5)
+    assert found == ["secret-b"] * 8
+
+    # A flood of ids that are made up costs the server little.
+    end = time.monotonic() + 1.0
+    calls = 0
+    while time.monotonic() < end:
+        assert keys.secret(f"made up {calls}", wait=0.01) is None
+        calls += 1
+    assert calls > 100
+    assert all(b - a > 0.29 for a, b in zip(asked, asked[1:]))
+
+    down = True
+    until(lambda: keys.secret("a", wait=0.0) is None)
+    assert 1.4 < time.monotonic() - answered[-1] < 2.5
+    down = False
+    until(lambda: keys.secret("a", wait=5.0) == "secret-a")
+total = len(asked)
+time.sleep(0.4)
+assert len(asked) == total, "it stops with the block"
+print("pass")
+```
