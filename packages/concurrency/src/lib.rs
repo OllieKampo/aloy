@@ -4,14 +4,21 @@
 //! Python exceptions and releases the interpreter around long calls.
 //! Algorithms belong in the core crate.
 
+mod cancel_token;
 mod channel;
+mod select;
+mod tick;
+mod waiting;
 
 use pyo3::prelude::*;
 
 /// The private extension module behind `aloy.concurrency`.
 #[pymodule(name = "_core")]
 fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<cancel_token::CancelToken>()?;
     module.add_class::<channel::Channel>()?;
+    module.add_class::<tick::Ticks>()?;
+    module.add_function(wrap_pyfunction!(select::select, module)?)?;
     module.add(
         "ChannelClosed",
         module.py().get_type::<channel::ChannelClosed>(),

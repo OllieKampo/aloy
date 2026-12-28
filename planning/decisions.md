@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-27 · In concurrency, `select` given only ticks and tokens keeps waiting, and does not raise `ChannelClosed`. A receiver that fell behind gets the latest tick to fall due, not the first it missed. `close()` ends a tick, and `send` on one raises `TypeError`.
+  Why: `select(heartbeat, stop)` is the plainest loop on a timer that stops when told to. The time of a tick is of use only if it is recent. A loop over a tick on another thread needs an end.
+
 2026-12-27 · In polling, a source asleep under its idle timeout fetches at once when it is read only if it has missed a poll. A call that waits keeps its source awake, and a push, or a fetch that reads its own source, does not. A blocking fetch left running by a restart or by `remove` still counts as the source's one fetch in flight. `poller.remove` does not wait for a fetch.
   Why: a source that a client reads now and then must not be polled more often than its interval. A wait longer than the idle timeout would otherwise hang. A bus or a device that takes one request at a time gets no second one because a program restarted its poller. A call that waited for a stuck fetch would hold up whoever removes a device that has gone.
 

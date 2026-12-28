@@ -1,7 +1,6 @@
 """Channel through the binding: behaviour, waits, errors, protocols, threads."""
 
 import _thread
-import contextlib
 import copy
 import gc
 import math
@@ -15,9 +14,8 @@ import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection
 from datetime import timedelta
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -27,29 +25,7 @@ from hypothesis import strategies as st
 
 from aloy.concurrency import Channel, ChannelClosed, _core
 
-# Far longer than any wait here should last, so that a lost wake-up fails a
-# test and does not hang it.
-LONG = 30.0
-
-
-def start(*targets: Callable[[], object]) -> list[threading.Thread]:
-    threads = [threading.Thread(target=target, daemon=True) for target in targets]
-    for thread in threads:
-        thread.start()
-    return threads
-
-
-def finish(threads: list[threading.Thread]) -> None:
-    for thread in threads:
-        thread.join(LONG)
-        assert not thread.is_alive()
-
-
-def still_waits(thread: threading.Thread) -> bool:
-    """Say whether a call blocks. It can never fail a call that does."""
-    thread.join(0.05)
-    return thread.is_alive()
-
+from .threads import LONG, finish, interrupted, start, still_waits
 
 # The design's examples.
 
@@ -245,36 +221,6 @@ def test_a_timeout_of_zero_keeps_the_interpreter() -> None:
     finish(threads)
 
 
-@contextlib.contextmanager
-def interrupted(channel: Channel[Any], *others: Callable[[], object]) -> Iterator[None]:
-    """Expect Ctrl-C to end the block, while a thread for each of others repeats it."""
-    began, done = threading.Event(), threading.Event()
-
-    def interrupt() -> None:
-        began.wait()
-        time.sleep(0.05)
-        _thread.interrupt_main()
-        # A fault would wait for ever, so the channel is closed, which fails too.
-        if not done.wait(10):
-            channel.close()
-
-    def repeat(other: Callable[[], object]) -> None:
-        while not done.is_set():
-            with contextlib.suppress(TimeoutError, ChannelClosed):
-                other()
-
-    threads = start(interrupt, *[partial(repeat, other) for other in others])
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            # Not before, since busy threads can keep this one from getting here.
-            began.set()
-            yield
-        assert not channel.closed
-    finally:
-        done.set()
-    finish(threads)
-
-
 @pytest.mark.parametrize(
     "receive",
     [
@@ -288,7 +234,7 @@ def test_ctrl_c_ends_a_receive_that_has_taken_nothing(
     receive: Callable[[Channel[str]], object],
 ) -> None:
     channel: Channel[str] = Channel()
-    with interrupted(channel):
+    with interrupted(channel.close):
         receive(channel)
     channel.send("kept")
     assert channel.receive() == "kept"
@@ -297,7 +243,7 @@ def test_ctrl_c_ends_a_receive_that_has_taken_nothing(
 def test_ctrl_c_ends_a_send_that_has_sent_nothing() -> None:
     channel = Channel(capacity=1)
     channel.send("first")
-    with interrupted(channel):
+    with interrupted(channel.close):
         channel.send("second")
     assert channel.receive_many(5) == ["first"]
 
@@ -310,7 +256,7 @@ def test_ctrl_c_ends_a_receive_that_keeps_being_woken_for_nothing() -> None:
         channel.send(None)
         channel.receive(timeout=0)
 
-    with interrupted(channel, send_and_take_back):
+    with interrupted(channel.close, send_and_take_back):
         while True:
             channel.receive()
 
@@ -324,7 +270,7 @@ def test_ctrl_c_ends_a_send_that_keeps_being_woken_for_nothing() -> None:
         channel.receive(timeout=0)
         channel.send(None, timeout=0)
 
-    with interrupted(channel, take_and_send_back):
+    with interrupted(channel.close, take_and_send_back):
         while True:
             channel.send(None)
 
@@ -336,7 +282,7 @@ def test_ctrl_c_ends_a_loop_that_runs_no_python() -> None:
         time.sleep(0.001)
         channel.send(None)
 
-    with interrupted(channel, send_now_and_then):
+    with interrupted(channel.close, send_now_and_then):
         list(channel)
 
 
@@ -347,7 +293,7 @@ def test_ctrl_c_ends_a_loop_that_never_has_to_wait() -> None:
         for _ in range(1000):
             channel.send(None)
 
-    with interrupted(channel, *[send_without_a_pause] * 3):
+    with interrupted(channel.close, *[send_without_a_pause] * 3):
         list(channel)
 
 

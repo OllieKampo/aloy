@@ -80,3 +80,84 @@ with Recorder(lambda readings: counts.append(len(readings)), 50, 100) as recorde
 assert sum(counts) == 4000 and max(counts) <= 50
 print("pass")
 ```
+
+## 2. One clerk, several duties
+
+Write `Clerk(ship, restock, report, every)`, a context manager with one
+background thread, which makes every call to these three functions. Any number
+of threads call `clerk.order(item)` and `clerk.give_back(item)`, and neither
+waits for the clerk.
+
+The clerk calls `ship(item)` for each order and `restock(item)` for each item
+given back, both in the order they came, and `report()` every `every` seconds,
+at a steady rate, whether or not there is anything else to do. However many
+orders are waiting, an item given back waits for no more than a few of them.
+
+Leaving the `with` block stops the clerk. It finishes the call it is in and
+makes no more, though orders may be left, and does not wait for the next
+report.
+
+```python
+import threading
+import time
+from pathlib import Path
+
+from solution import Clerk
+
+source = Path("solution.py").read_text()
+assert "aloy.concurrency" in source
+for own in ("import queue", "Lock(", "Condition(", "Event(", "sleep(", "Timer("):
+    assert own not in source, own
+
+calls, threads, started = [], set(), threading.Event()
+gate = threading.Event()
+
+
+def note(what):
+    def call(*item):
+        threads.add(threading.get_ident())
+        calls.append((what, *item))
+        started.set()
+        assert gate.wait(20)
+
+    return call
+
+
+# A quiet duty beside a busy one. The first order holds the clerk up.
+with Clerk(note("ship"), note("restock"), note("report"), every=3600) as clerk:
+    for item in range(1000):
+        clerk.order(item)
+    assert started.wait(20)
+    clerk.give_back("cup")
+    gate.set()
+    deadline = time.monotonic() + 20
+    while ("restock", "cup") not in calls:
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
+assert calls.index(("restock", "cup")) < 10
+shipped = [call[1] for call in calls if call[0] == "ship"]
+assert shipped == list(range(len(shipped)))
+assert threads and threading.get_ident() not in threads and len(threads) == 1
+
+# Reports come at a steady rate with nothing else to do, and leaving is prompt.
+times = []
+with Clerk(print, print, lambda: times.append(time.monotonic()), every=0.1):
+    time.sleep(1.05)
+assert 8 <= len(times) <= 10, len(times)
+began = time.monotonic()
+with Clerk(print, print, print, every=3600):
+    pass
+assert time.monotonic() - began < 5
+
+# It stops with orders left over.
+done = []
+with Clerk(lambda item: (time.sleep(0.02), done.append(item)), print, print, 3600) as c:
+    for item in range(1000):
+        c.order(item)
+    time.sleep(0.1)
+assert 1 <= len(done) < 500
+count = len(done)
+time.sleep(0.1)
+assert len(done) == count
+print("pass")
+```

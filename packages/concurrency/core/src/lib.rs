@@ -1,11 +1,16 @@
-//! Core of `aloy-concurrency`: channels in pure Rust.
+//! Core of `aloy-concurrency`: channels, ticks, stop signals and a wait on
+//! several of them at once, in pure Rust.
 //!
 //! Nothing here knows about Python. The binding crate one directory up
 //! converts Python values to the plain types this crate works on.
 
 #![forbid(unsafe_code)]
 
+mod alarm;
 pub mod channel;
+pub mod select;
+pub mod tick;
+pub mod token;
 pub mod wait;
 
 /// The version of this crate.

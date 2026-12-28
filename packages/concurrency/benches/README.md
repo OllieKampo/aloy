@@ -77,3 +77,88 @@ ARM Mac ran a plain release build of the same code:
   before it looks again, as long as it spins. At a limit of 100, one thread
   to one without the GIL, that took 4 to 24% off a value's time on six kinds
   of processor.
+
+## select
+
+No maintained library has a `select` for threads. Its rival is therefore what
+programs do without one: every producer puts pairs of a name and a value on
+one `queue.Queue`, and the consumer looks at the name. The gate is twice the
+throughput of that on Linux, and it is met.
+
+Three threads send, and one receives from all three. The figures read as those
+above, and are medians of nine rounds of the release wheels on GitHub's
+runners, 27 December 2026. Linux is the median of six machines and Windows of
+two. The ARM Macs are one for 3.14 and two for 3.14t:
+
+| Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14 | ARM Mac 3.14t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| No limit | 0.29 / 3.0 | 0.28 / 7.9 | 0.24 / 6.1 | 0.37 / 3.2 | 0.39 / 12.7 | 0.32 / 2.9 | 0.32 / 4.9 |
+| Limit of 100 | 0.53 / 2.8 | 0.90 / 5.5 | 0.53 / 6.0 | 0.59 / 3.4 | 1.16 / 12.1 | 0.78 / 1.9 | 0.66 / 6.7 |
+
+- **`queue.SimpleQueue` is faster with the GIL here too.** With no limit it
+  took 0.4 to 0.5 times aloy's time. Without the GIL it took 0.8 to 1.7 times.
+- **A token among the sources costs little.** It added up to 32% to a value's
+  time.
+- **Each further source adds 16 to 38 ns to a call.** With one channel, a
+  `send` and a `select` took 0.12 to 0.35 µs together, and with 30 channels
+  0.6 to 1.3 µs.
+
+## CancelToken
+
+Threads stop on a `threading.Event` today. It has no deadline, and no `select`
+can wait on it. The gate is twice its speed on Linux when two threads answer
+each other, each on a token that is used once, and it is met. Medians as above,
+from three Linux machines and one of each of the others:
+
+| Race | Linux 3.14 | Linux 3.14t | Linux 3.15t | Windows 3.14 | Windows 3.14t | ARM Mac 3.14 | ARM Mac 3.14t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Answers | 1.45 / 13.4 | 1.40 / 22.0 | 1.55 / 20.2 | 1.05 / 20.1 | 2.15 / 14.9 | 7.20 / 1.7 | 2.35 / 19.9 |
+| Eight threads answer one | 49 / 2.7 | 20 / 13.1 | 20 / 12.3 | 13 / 11.4 | 36 / 13.3 | 127 / 1.0 | 34 / 15.1 |
+
+- **Eight threads with the GIL gain the least.** They take turns to run
+  whatever wakes them. The two are level there on the Mac, and were on an
+  Intel virtual machine with four processors.
+- **To ask costs 27 to 62 ns.** `event.is_set()` took 1.5 to 1.9 times as long
+  as `token.cancelled`.
+- **To make one costs 50 to 110 ns.** An event took 4.2 to 7.2 times as long.
+
+## tick
+
+[`tick_lateness.py`](tick_lateness.py) times how long after a tick is due its
+receiver runs, for a tick every 20 ms. The gate is at most 5 ms in 99% of
+cases. These are the medians and, after them, the 99th percentiles in ms, on
+GitHub's runners on 27 December 2026. Each is the range over runs of 300 ticks
+on Pythons 3.12 to 3.15 and both free-threaded builds. Those of the ARM Macs are
+the twelve runs that began once the machine had settled:
+
+| Waits with | Linux | Windows | Intel Mac | ARM Mac |
+| --- | ---: | ---: | ---: | ---: |
+| `tick` | 0.07 to 0.21 / 0.15 to 2.12 | 0.34 to 0.37 / 0.71 to 0.79 | 0.14 to 0.20 / 0.74 to 3.46 | 0.25 to 1.45 / 2.57 to 2.75 |
+| `time.sleep` | 0.06 to 0.16 / 0.14 to 2.07 | 0.33 to 0.35 / 0.70 to 0.76 | 26 to 32 / 119 to 140 | 33 to 38 / 143 to 153 |
+| `Event.wait` | 0.06 to 0.22 / 0.15 to 2.22 | 2.35 to 2.93 / 16.0 to 16.4 | 24 to 31 / 113 to 135 | 26 to 40 / 135 to 141 |
+| A loop that never sleeps | 0.00 / 0.00 to 0.01 | 0.00 / 0.00 to 0.14 | 0.00 to 0.01 / 0.01 to 0.17 | 0.00 to 0.01 / 0.01 to 67.7 |
+
+- **On a Mac, a plain wait can be over 100 ms late.** macOS puts timers
+  together to save power. A tick uses a kernel timer that is marked as
+  critical, which macOS leaves alone.
+- **An ARM Mac that has just started misses the gate.** GitHub starts one for
+  each job, and its load average was 90 at first. In eight runs before it fell
+  below 12, or right after a build, ticks had a 99th percentile of 5.3 to 14 ms.
+  A loop that never sleeps had up to 21 then.
+- **A virtual Mac is slow to wake even so.** Its processor has been idle, and
+  the longer the sleep, the later it ends. A tick therefore wakes once more,
+  5 ms before it is due. Several ways of sleeping took turns of 50 ticks each,
+  on three of GitHub's ARM Macs. A Python script timed them through
+  `select.kqueue`, and is not kept here:
+
+  | Way to sleep for 20 ms | Over 5 ms late, of 2,400 |
+  | --- | ---: |
+  | One critical timer | 269 |
+  | The same, on a real-time thread | 280 |
+  | A timer that ends 2 ms early, then another | 133 |
+  | A timer that ends 5 ms early, then another | 16 |
+  | A timer that ends 10 ms early, then another | 35 |
+  | A timer that ends 10 ms early, then naps of 1 ms | 28 |
+  | A loop that never sleeps | 18 |
+
+  The Macs were starting up at the time, so what is left is their own doing.
