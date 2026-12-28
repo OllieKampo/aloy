@@ -12,12 +12,20 @@ import itertools
 import logging
 import sys
 import threading
+import weakref
 from collections import deque
 from collections.abc import Callable
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, final
 
-from aloy.polling._clock import SECOND, Clock, HandClock, Sleeper, fetch_here
+from aloy.polling._clock import (
+    SECOND,
+    Clock,
+    HandClock,
+    Sleeper,
+    fetch_here,
+    start_thread,
+)
 from aloy.polling._reading import Reading, is_change
 
 if TYPE_CHECKING:
@@ -77,6 +85,15 @@ class Subscription(Generic[_T]):  # noqa: UP046
         self._waiting: deque[tuple[int, Reading[_T]]] = deque()
         # That of the reading that came last.
         self._status = "empty"
+        # What calls back for the readings that wait, up to the last that came
+        # while its poller ran the source, and how often that has changed. An
+        # older caller may still have turns to call, which are void. Its poller
+        # keeps the caller, for as long as it is of use.
+        self._caller: weakref.ref[Caller] | None = None
+        self._told = -1
+        self._moves = 0
+        # What is calling back now. The next caller waits for that to end.
+        self._calling: Caller | None = None
         # It has lost a reading, and that is logged, since none last waited.
         self._behind = self._warned = False
 
@@ -84,7 +101,9 @@ class Subscription(Generic[_T]):  # noqa: UP046
         """Make no more calls. One that has begun is not waited for."""
         with self._source._lock:
             self._waiting.clear()
-            self._source._subscribers.pop(self, None)
+            if self in self._source._subscribers:
+                del self._source._subscribers[self]
+                self._source._leave()
 
     def __enter__(self) -> Self:
         return self
@@ -112,36 +131,63 @@ class Subscription(Generic[_T]):  # noqa: UP046
         self._status = reading.status
         number = next(_arrivals)
         self._waiting.append((number, reading))
+        if caller is not None:
+            self._caller = weakref.ref(caller)
+            self._told = number
         if len(self._waiting) > BACKLOG:
-            # The caller has been told of one reading fewer than have come.
+            # Each turn goes to the oldest that waits, so this needs no other.
             self._waiting.popleft()
             self._behind = True
-        elif caller is not None:
-            caller.post(number, self)
+        elif caller is not None and self._calling in (None, caller):
+            caller.post(number, self._moves, self)
 
-    def _post(self, caller: Caller) -> None:
-        """Have it called with what waits. The source's lock is held."""
-        for number, _ in self._waiting:
-            caller.post(number, self)
+    def _move(self, caller: Caller) -> None:
+        """Have a caller call for all that waits. The source's lock is held."""
+        self._caller = weakref.ref(caller)
+        self._moves += 1
+        if self._waiting:
+            self._told = self._waiting[-1][0]
+        self._post()
 
-    def _call(self) -> None:
-        """Call back with the oldest reading that waits, if there is one."""
-        with self._source._lock:
-            if not self._waiting:
+    def _post(self) -> None:
+        """Give the caller a turn for each reading, unless another is calling."""
+        caller = None if self._caller is None else self._caller()
+        if caller is not None and self._calling in (None, caller):
+            for number, _ in self._waiting:
+                caller.post(number, self._moves, self)
+
+    def _call(self, caller: Caller, moves: int) -> None:
+        """Call back with the oldest reading that waits, unless the turn is void."""
+        source = self._source
+        with source._lock:
+            if moves != self._moves or not self._waiting:
                 return
+            if self._waiting[0][0] > self._told:
+                # It came while no poller ran the source, and waits for the next.
+                return
+            self._calling = caller
             _, reading = self._waiting.popleft()
             warn = self._behind and not self._warned
             self._warned = self._behind
             if not self._waiting:
                 self._behind = self._warned = False
-        name = self._source.name
-        if warn:
-            log.warning(
-                "a callback of source %r is %d readings behind, so it loses the "
-                "oldest. Let it hand each reading on, as to a queue, and return",
-                name,
-                BACKLOG,
-            )
+        try:
+            if warn:
+                log.warning(
+                    "a callback of source %r is %d readings behind, so it loses the "
+                    "oldest. Let it hand each reading on, as to a queue, and return",
+                    source.name,
+                    BACKLOG,
+                )
+            self._run(reading)
+        finally:
+            with source._lock:
+                self._calling = None
+                if self._caller is not None and self._caller() is not caller:
+                    self._post()
+
+    def _run(self, reading: Reading[_T]) -> None:
+        """Call back with a reading, if it is not to be left out."""
         last = self._last
         if self._changed and last is not None and not is_change(last, reading):
             return
@@ -156,7 +202,7 @@ class Subscription(Generic[_T]):  # noqa: UP046
                     "awaits. Iterate over source.updates() instead"
                 )
         except BaseException as error:
-            log.exception("a callback of source %r raised", name)
+            log.exception("a callback of source %r raised", self._source.name)
             # Ctrl-C and sys.exit() are meant for the program.
             on_main = threading.current_thread() is threading.main_thread()
             if on_main and isinstance(error, KeyboardInterrupt | SystemExit):
@@ -184,8 +230,9 @@ class Caller:
         self.by_hand = clock if isinstance(clock, HandClock) else None
         # Taken by who holds a source's lock, and never the other way round.
         self.changed = threading.Condition()
-        # What waits, as a heap: the number of a reading, and whose it is.
-        self.waiting: list[tuple[int, Subscription[Any]]] = []
+        # The turns to call back, as a heap: the number of a reading, how often
+        # its subscription had moved by then, and the subscription.
+        self.waiting: list[tuple[int, int, Subscription[Any]]] = []
         # When a source's value may turn stale, as a heap. Each has one entry,
         # which is put off when it falls due if a newer value has come.
         self.dues: list[tuple[int, int, Source[Any]]] = []
@@ -201,10 +248,13 @@ class Caller:
         if self.by_hand is not None:
             self.by_hand.drive(self)
 
-    def post(self, number: int, subscription: Subscription[Any]) -> None:
+    def post(self, number: int, moves: int, subscription: Subscription[Any]) -> None:
         """Have a subscription called, for a reading that waits in it."""
         with self.changed:
-            heapq.heappush(self.waiting, (number, subscription))
+            if self.stopped:
+                # The reading waits for the next poller.
+                return
+            heapq.heappush(self.waiting, (number, moves, subscription))
             self._begin_call()
 
     def expect(self, source: Source[Any], due: int) -> None:
@@ -214,6 +264,14 @@ class Caller:
                 self.expected.add(source)
                 heapq.heappush(self.dues, (due, next(_arrivals), source))
                 self._begin_watch()
+
+    def forget(self, source: Source[Any]) -> None:
+        """Look at a source no longer. O(n) for n sources."""
+        with self.changed:
+            if source in self.expected:
+                self.expected.remove(source)
+                self.dues = [due for due in self.dues if due[2] is not source]
+                heapq.heapify(self.dues)
 
     def _begin_call(self) -> None:
         """See to it that ``call_next`` is called once more."""
@@ -228,16 +286,16 @@ class Caller:
         with self.changed:
             if not self.waiting:
                 return
-            _, subscription = heapq.heappop(self.waiting)
+            _, moves, subscription = heapq.heappop(self.waiting)
             by_hand = self.by_hand
             call = Call(None if by_hand is None else Sleeper(by_hand, self))
             self.call = call
-        self.context.copy().run(self._call, call, subscription)
+        self.context.copy().run(self._call, call, moves, subscription)
 
-    def _call(self, call: Call, subscription: Subscription[Any]) -> None:
+    def _call(self, call: Call, moves: int, subscription: Subscription[Any]) -> None:
         fetch_here.set(call)
         try:
-            subscription._call()
+            subscription._call(self, moves)
         finally:
             call.running = False
             self._end_call(call)
@@ -317,16 +375,11 @@ class ThreadCaller(Caller):
         if self.thread is not None:
             self.changed.notify()
         elif self.by_hand is None or self.waiting:
-            thread = threading.Thread(
-                target=self._work, name="aloy-polling-callbacks", daemon=True
-            )
             try:
-                thread.start()
+                self.thread = start_thread(self._work, "aloy-polling-callbacks")
             except RuntimeError:
                 # It is tried again for the next reading.
                 log.exception("could not start a thread, so callbacks may be late")
-            else:
-                self.thread = thread
 
     def _work(self) -> None:
         while self._wait():
@@ -379,10 +432,10 @@ class LoopCaller(Caller):
         if self.timer is not None:
             self.timer.cancel()
 
-    def _call(self, call: Call, subscription: Subscription[Any]) -> None:
+    def _call(self, call: Call, moves: int, subscription: Subscription[Any]) -> None:
         if self.by_hand is not None:
             self.by_hand.enter()
-        super()._call(call, subscription)
+        super()._call(call, moves, subscription)
 
     def _begin_call(self) -> None:
         # The loop may have closed, and its callbacks with it.

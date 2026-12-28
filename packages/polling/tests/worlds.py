@@ -89,7 +89,11 @@ class World:
     async def polling(
         self, *sources: Source[Any], clock: ManualClock | None = None
     ) -> AsyncIterator[Poller]:
-        poller = Poller(*sources, clock=clock or self.clock)
+        async with self.running(Poller(*sources, clock=clock or self.clock)) as poller:
+            yield poller
+
+    @asynccontextmanager
+    async def running(self, poller: Poller) -> AsyncIterator[Poller]:
         if self.on_loop:
             async with poller as entered:
                 yield entered

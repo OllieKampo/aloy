@@ -295,3 +295,78 @@ async def main():
 asyncio.run(asyncio.wait_for(main(), 20))
 print("pass")
 ```
+
+## 5. Robots that come and go
+
+Write `Fleet(every, quiet)`, a context manager for a program on threads. While
+its `with` block runs, any thread can call:
+
+- `fleet.join(name, read)`, as a robot connects. `read` asks it for its battery
+  level. It takes no arguments, and can be slow, raise or never return.
+- `fleet.leave(name)`, as it disconnects. It returns at once.
+- `fleet.level(name)`, which returns at once with the last level that is known,
+  or `None` if there is none or no such robot is there.
+
+A robot is asked for its level as it joins, and from then on every `every`
+seconds for as long as somebody wants to know it. Once `level` has not been
+called for a robot for `quiet` seconds, the robot is left alone, until the
+next call. One robot must not hold up another, whatever it does.
+
+```python
+import threading
+import time
+from pathlib import Path
+
+from solution import Fleet
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+asked = {"a": 0, "b": 0}
+
+
+def reads(name):
+    def read():
+        asked[name] += 1
+        return asked[name]
+
+    return read
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+with Fleet(every=0.05, quiet=0.3) as fleet:
+    assert fleet.level("a") is None
+    fleet.join("stuck", threading.Event().wait)
+    fleet.join("a", reads("a"))
+    fleet.join("b", reads("b"))
+    until(lambda: fleet.level("a") == 1)
+    until(lambda: fleet.level("a") > 8)
+    # Nobody has wanted to know the other's for longer than it takes.
+    assert 1 <= asked["b"] <= 8
+    before = asked["b"]
+    until(lambda: fleet.level("a") > 12)
+    assert asked["b"] == before
+    assert fleet.level("b") == before
+    until(lambda: fleet.level("b") > before + 2)
+
+    began = time.monotonic()
+    fleet.leave("stuck")
+    fleet.leave("a")
+    assert time.monotonic() - began < 0.1
+    before = asked["a"]
+    assert fleet.level("a") is fleet.level("stuck") is None
+    time.sleep(0.2)
+    assert asked["a"] <= before + 1
+    threading.Thread(target=fleet.join, args=("a", reads("a"))).start()
+    until(lambda: (fleet.level("a") or 0) > before)
+total = sum(asked.values())
+time.sleep(0.2)
+assert sum(asked.values()) <= total + 1, "it stops with the block"
+print("pass")
+```

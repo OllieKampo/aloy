@@ -3,8 +3,8 @@
 A fresh local copy of remote state, with its age and status.
 
 > **Status: in development.** `Source`, `Reading`, `Poller` and
-> `ManualClock` work, but for the idle timeout. That, `derive`, `snapshot`,
-> `SourceGroup` and `Collector` are planned for 0.1.
+> `ManualClock` work. `derive`, `snapshot`, `SourceGroup` and `Collector` are
+> planned for 0.1.
 
 ## Use it when
 
@@ -13,13 +13,14 @@ A fresh local copy of remote state, with its age and status.
   keeps each `Source` fetched.
 - Every value must say how old it is and whether the last fetch worked: a
   `Reading` does.
-- Some callers cannot use an old value: `get(max_age=...)` and `refresh()`
-  fetch now, once for all who ask, and `wait_for(...)` waits for a value.
-- Values also arrive unasked, over MQTT or a stream: `push` stores each.
-- Code must act on each change: `subscribe` a callback, or iterate `updates()`.
+- Some callers need a new value: `get(max_age=...)` and `refresh()` fetch now,
+  once for all who ask, and `wait_for(...)` waits for one.
+- Values also arrive unasked, over MQTT or a stream, or code must act on each
+  change: `push`, and `subscribe` or iterate `updates()`.
+- Devices come and go, with `poller.add` and `remove`, or are worth polling only
+  while someone looks, with `idle_timeout`.
 - You want to test such code without waiting: move a `ManualClock` by hand.
-- A service has to answer its clients quickly from data it polls elsewhere,
-  on threads, on asyncio, or on both at once.
+- A service, on threads or asyncio, answers quickly from data it polls.
 
 ## Not when
 
@@ -55,6 +56,5 @@ with Poller(battery) as poller:  # or `async with`, on asyncio
         print(reading.value, reading.age, reading.status)  # 81.5 4.2 fresh
 ```
 
-[Why it is designed this way](../../docs/polling.md), with worked examples
-for FastAPI and gRPC. Every public name is listed in [`API.txt`](API.txt).
-Changes are in the [changelog](CHANGELOG.md).
+[Why it is designed this way](../../docs/polling.md), with FastAPI and gRPC
+examples. All public names: [`API.txt`](API.txt). [Changelog](CHANGELOG.md).
