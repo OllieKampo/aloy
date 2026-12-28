@@ -27,9 +27,9 @@ Threads and tasks share a counter, an object or a large structure safely. `Atomi
 
 - [x] `feat(concurrency): add AtomicInt and AtomicRef`
 - [x] `feat(concurrency): add RWLock for threads`
-- [ ] `feat(concurrency): use an RWLock from asyncio`
+- [x] `feat(concurrency): use an RWLock from asyncio`
 - [ ] `docs(concurrency): benchmark and explain shared state`
 
 ## Next step
 
-Give `RWLock` its calls for asyncio, `read_async` and `write_async`.
+Write the benchmarks and the docs, then finish the branch.

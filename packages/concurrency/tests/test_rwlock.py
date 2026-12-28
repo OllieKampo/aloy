@@ -94,10 +94,10 @@ class TestWhoGetsIn:
         lock = RWLock()
         guard = lock.write()
         assert free(lock.write)
-        assert repr(guard) == "<with lock.write()>"
+        assert repr(guard) == "<`with lock.write():` not held>"
         for _ in range(2):  # one after the other, it can be used again
             with guard:
-                assert repr(guard) == "<with lock.write(), held>"
+                assert repr(guard) == "<`with lock.write():` held>"
                 assert repr(lock) == "<RWLock: held to write>"
         assert free(lock.write)
 

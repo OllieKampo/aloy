@@ -12,6 +12,7 @@ from aloy.concurrency import CancelToken as PublicToken
 from aloy.concurrency import Channel as PublicChannel
 
 __all__ = [
+    "AsyncGuard",
     "AtomicInt",
     "AtomicRef",
     "CancelToken",
@@ -132,6 +133,12 @@ class RWLock:
 class Guard:
     def __enter__(self) -> None: ...
     def __exit__(self, kind: object, value: object, traceback: object, /) -> None: ...
+
+@disjoint_base
+class AsyncGuard:
+    def __new__(cls, lock: RWLock, writes: bool, timeout: float | None, /) -> Self: ...
+    def _begin_enter(self) -> Pending[None] | None: ...
+    def _exit(self) -> None: ...
 
 @disjoint_base
 class Ticks(Channel[float]):

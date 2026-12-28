@@ -1,15 +1,16 @@
-//! The binding for `RWLock`, and for what `with` uses of it.
+//! The binding for `RWLock`, and for what `with` and `async with` use of it.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use aloy_concurrency_core::rwlock::{Access, EnterError, Holder, RwLock};
+use aloy_concurrency_core::rwlock::{Access, EnterError, Held, Holder, RwLock};
+use aloy_concurrency_core::wait::{Place, Waiter, Wake};
 use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyRuntimeError, PyTimeoutError, PyTypeError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 
-use crate::task::{current_task, raised, visit_tasks};
+use crate::task::{Call, Look, begin, current_task, raised, visit_tasks};
 use crate::waiting::{Caller, Stop, running_loop, sleep, timeout_from};
 
 /// A read-write lock. The private compiled class behind
@@ -38,7 +39,7 @@ impl RWLock {
     /// Cost: O(r) for r readers at the time.
     #[pyo3(signature = (*, timeout = None))]
     fn read(slf: Py<Self>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<Guard> {
-        Ok(Guard(Hold::new(slf, Access::Read, timeout)?))
+        Ok(Guard(Hold::new(slf, Access::Read, "read", timeout)?))
     }
 
     /// Hold the lock to write, for a with statement: `with lock.write():`.
@@ -49,7 +50,7 @@ impl RWLock {
     /// Cost: O(r) for r readers at the time.
     #[pyo3(signature = (*, timeout = None))]
     fn write(slf: Py<Self>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<Guard> {
-        Ok(Guard(Hold::new(slf, Access::Write, timeout)?))
+        Ok(Guard(Hold::new(slf, Access::Write, "write", timeout)?))
     }
 
     fn __repr__(&self) -> String {
@@ -81,13 +82,13 @@ impl RWLock {
     }
 }
 
-/// Who has taken the lock, and what keeps the identity of a task its own.
-struct Held {
+/// Who has a lock or asks for it, and what keeps the identity of a task its own.
+struct Asker {
     holder: Holder,
     task: Option<Py<PyAny>>,
 }
 
-impl Held {
+impl Asker {
     /// Whoever runs now: a task, if one does, or the thread.
     fn now(py: Python<'_>) -> PyResult<Self> {
         let task = match running_loop(py)? {
@@ -107,48 +108,49 @@ impl Held {
 struct Hold {
     lock: Py<RWLock>,
     access: Access,
+    /// The name of the call that returned it.
+    name: &'static str,
     timeout: Option<Duration>,
     /// There from when it has the lock until it lets go. The end can come on
     /// another thread or task, as when a generator is thrown away.
-    held: Mutex<Option<Held>>,
+    held: Mutex<Option<Asker>>,
 }
 
 impl Hold {
-    fn new(lock: Py<RWLock>, access: Access, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+    fn new(
+        lock: Py<RWLock>,
+        access: Access,
+        name: &'static str,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
         Ok(Self {
             lock,
             access,
+            name,
             timeout: timeout_from(timeout)?,
             held: Mutex::new(None),
         })
     }
 
-    fn held(&self) -> MutexGuard<'_, Option<Held>> {
+    fn held(&self) -> MutexGuard<'_, Option<Asker>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn name(&self) -> &'static str {
-        match self.access {
-            Access::Read => "read",
-            Access::Write => "write",
-        }
     }
 
     /// Waits for the lock on this thread.
     fn enter(&self, py: Python<'_>) -> PyResult<()> {
-        let sleep = sleep(py, Caller::With(self.name()), self.timeout, true)?;
+        let sleep = sleep(py, Caller::With(self.name), self.timeout, true)?;
         // No event loop runs here, or that would have failed, unless the call
         // never waits.
-        let held = match self.timeout {
-            Some(timeout) if timeout.is_zero() => Held::now(py)?,
-            _ => Held {
+        let asker = match self.timeout {
+            Some(timeout) if timeout.is_zero() => Asker::now(py)?,
+            _ => Asker {
                 holder: Holder::thread(),
                 task: None,
             },
         };
         let core = &self.lock.get().core;
-        match core.enter_with(self.access, held.holder, sleep) {
-            Ok(()) => self.keep(held),
+        match core.enter_with(self.access, asker.holder, sleep) {
+            Ok(()) => self.keep(asker),
             Err(error) => {
                 raised()?;
                 Err(match error {
@@ -163,19 +165,19 @@ impl Hold {
     }
 
     /// Notes who has the lock now.
-    fn keep(&self, held: Held) -> PyResult<()> {
+    fn keep(&self, asker: Asker) -> PyResult<()> {
         let mut slot = self.held();
         if slot.is_none() {
-            *slot = Some(held);
+            *slot = Some(asker);
             return Ok(());
         }
         drop(slot);
-        self.lock.get().core.exit(self.access, held.holder);
+        self.lock.get().core.exit(self.access, asker.holder);
         raised()?;
-        let name = self.name();
+        let name = self.name;
         Err(PyRuntimeError::new_err(format!(
-            "another `with` is using what this {name}() returned; call {name}() anew for each \
-             with statement"
+            "what this {name}() returned is in use already; call {name}() anew for each with \
+             statement"
         )))
     }
 
@@ -184,9 +186,8 @@ impl Hold {
         let held = self.held().take();
         let Some(held) = held else {
             return Err(PyRuntimeError::new_err(format!(
-                "this does not hold the RWLock, so it cannot let go of it; use it as \
-                 `with lock.{}():`",
-                self.name()
+                "this does not hold the RWLock, so it cannot let go of it; use it as `{}`",
+                self.usage()
             )));
         };
         self.lock.get().core.exit(self.access, held.holder);
@@ -197,17 +198,38 @@ impl Hold {
         PyRuntimeError::new_err(format!(
             "{}() would wait for ever, since this thread or task holds the RWLock already; take \
              it once, around everything that needs it",
-            self.name()
+            self.name
         ))
     }
 
     fn not_free(&self, timeout: Duration) -> PyErr {
+        let to = match self.access {
+            Access::Read => "read",
+            Access::Write => "write",
+        };
         PyTimeoutError::new_err(format!(
-            "the RWLock was not free to {} within timeout={} seconds; catch TimeoutError, or \
+            "the RWLock was not free to {to} within timeout={} seconds; catch TimeoutError, or \
              give a longer timeout",
-            self.name(),
             timeout.as_secs_f64()
         ))
+    }
+
+    fn usage(&self) -> String {
+        let with = if self.name.ends_with("_async") {
+            "async with"
+        } else {
+            "with"
+        };
+        format!("{with} lock.{}():", self.name)
+    }
+
+    fn describe(&self) -> String {
+        let state = if self.held().is_some() {
+            "held"
+        } else {
+            "not held"
+        };
+        format!("<`{}` {state}>", self.usage())
     }
 
     fn visit(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
@@ -215,11 +237,6 @@ impl Hold {
         self.held()
             .as_ref()
             .map_or(Ok(()), |held| visit.call(&held.task))
-    }
-
-    fn describe(&self, how: &str) -> String {
-        let held = if self.held().is_some() { ", held" } else { "" };
-        format!("<{how} lock.{}(){held}>", self.name())
     }
 }
 
@@ -244,7 +261,105 @@ impl Guard {
     }
 
     fn __repr__(&self) -> String {
-        self.0.describe("with")
+        self.0.describe()
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.0.visit(&visit)
+    }
+}
+
+/// What `read_async()` and `write_async()` return, for an `async with`
+/// statement. The private compiled class behind it.
+#[pyclass(frozen, subclass, module = "aloy.concurrency._core")]
+pub struct AsyncGuard(Hold);
+
+/// A task that waits for a lock.
+struct Entering {
+    guard: Py<AsyncGuard>,
+    holder: Holder,
+    /// There until it has the lock.
+    asker: Option<Asker>,
+    place: Place,
+}
+
+impl Call for Entering {
+    fn look(
+        &mut self,
+        py: Python<'_>,
+        waker: Option<&dyn Fn() -> Arc<dyn Wake>>,
+    ) -> PyResult<Look> {
+        let hold = &self.guard.get().0;
+        let waiter = waker.map(|waker| Waiter {
+            place: &mut self.place,
+            waker,
+        });
+        let core = &hold.lock.get().core;
+        match core.enter_or_wait(hold.access, self.holder, waiter) {
+            Ok(false) => Ok(Look::Nothing(None)),
+            Ok(true) => {
+                if let Some(asker) = self.asker.take() {
+                    hold.keep(asker)?;
+                }
+                Ok(Look::Found(py.None()))
+            }
+            Err(Held) => {
+                raised()?;
+                Err(hold.held_already())
+            }
+        }
+    }
+
+    fn leave(&mut self, _py: Python<'_>) {
+        let hold = &self.guard.get().0;
+        hold.lock.get().core.leave(hold.access, &mut self.place);
+    }
+
+    fn time_out(&self, _py: Python<'_>, timeout: Duration) -> PyResult<Py<PyAny>> {
+        Err(self.guard.get().0.not_free(timeout))
+    }
+
+    fn visit(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.guard)?;
+        self.asker
+            .as_ref()
+            .map_or(Ok(()), |asker| visit.call(&asker.task))
+    }
+}
+
+#[pymethods]
+impl AsyncGuard {
+    #[new]
+    #[pyo3(signature = (lock, writes, timeout, /))]
+    fn new(lock: Py<RWLock>, writes: bool, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let (access, name) = if writes {
+            (Access::Write, "write_async")
+        } else {
+            (Access::Read, "read_async")
+        };
+        Ok(Self(Hold::new(lock, access, name, timeout)?))
+    }
+
+    /// Returns None once it has the lock, or a `Pending` to await if it has to
+    /// wait.
+    fn _begin_enter(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let hold = &slf.get().0;
+        let asker = Asker::now(slf.py())?;
+        let call = Entering {
+            guard: slf.clone().unbind(),
+            holder: asker.holder,
+            asker: Some(asker),
+            place: Place::default(),
+        };
+        begin(slf.py(), hold.name, call, hold.timeout)
+    }
+
+    fn _exit(&self) -> PyResult<()> {
+        self.0.exit()
+    }
+
+    fn __repr__(&self) -> String {
+        self.0.describe()
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {

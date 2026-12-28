@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from types import TracebackType
+
 from aloy.concurrency import _core
 
 
 class RWLock(_core.RWLock):
-    """A lock that many threads can hold to read, or one alone to write.
+    """A lock that many can hold to read, or one alone to write.
 
     Use it for something that is read far more often than it is changed, where
     a read takes a while or itself waits, such as a file, an index or a cache
@@ -38,6 +40,10 @@ class RWLock(_core.RWLock):
       writes, or waits to write. O(r) for r readers at the time.
     - ``with lock.write():`` holds the lock to write. It waits until nobody
       else has the lock. O(r) as well.
+    - ``async with lock.read_async():`` and ``async with lock.write_async():``
+      do the same in an asyncio task, on the same lock, while other tasks run.
+      ``with lock.read():`` raises ``RuntimeError`` there, since it would block
+      them too, unless it is given ``timeout=0``.
 
     Each takes a ``timeout`` in seconds, as in ``lock.read(timeout=0.5)``. Once
     that has passed, the ``with`` statement raises ``TimeoutError`` and its
@@ -48,17 +54,59 @@ class RWLock(_core.RWLock):
     readers, and once a writer has finished, the readers that wait by then go
     before the next writer.
 
-    A thread cannot take a lock that it holds already, not even to read twice.
-    That raises ``RuntimeError`` each time, since it would wait for itself as
-    soon as a writer came in between. So take the lock once, around everything
+    A thread or task cannot take a lock that it holds already, not even to read
+    twice. That raises ``RuntimeError`` each time, since it would wait for itself
+    as soon as a writer came in between. So take the lock once, around everything
     that needs it. To go from reading to writing, let go, take it to write, and
     look again, since another may have written in between.
 
-    The lock guards what a program agrees that it guards, and stops nobody who
-    does not ask for it. An ``RWLock`` equals only itself, and stays in its
+    A lock is made to be shared between threads and tasks, on free-threaded
+    builds too. It guards what a program agrees that it guards, and stops nobody
+    who does not ask for it. An ``RWLock`` equals only itself, and stays in its
     process: it cannot be copied or pickled.
     """
 
     # What a traceback, a repr or a help page names is the public path.
     __module__ = "aloy.concurrency"
     __slots__ = ()
+
+    def read_async(self, *, timeout: float | None = None) -> AsyncGuard:
+        """Hold the lock to read in a task: `async with lock.read_async():`.
+
+        It is read() for asyncio: other tasks run while this one waits. The
+        async with statement raises TimeoutError and RuntimeError as with does.
+
+        Cost: O(r) for r readers at the time.
+        """
+        return AsyncGuard(self, False, timeout)
+
+    def write_async(self, *, timeout: float | None = None) -> AsyncGuard:
+        """Hold the lock to write in a task: `async with lock.write_async():`.
+
+        It is write() for asyncio: other tasks run while this one waits. The
+        async with statement raises TimeoutError and RuntimeError as with does.
+
+        Cost: O(r) for r readers at the time.
+        """
+        return AsyncGuard(self, True, timeout)
+
+
+class AsyncGuard(_core.AsyncGuard):
+    """What ``read_async()`` and ``write_async()`` return, for ``async with``."""
+
+    __slots__ = ()
+
+    async def __aenter__(self) -> None:
+        """Wait until the task has the lock."""
+        begun = self._begin_enter()
+        if begun is not None:
+            await begun
+
+    async def __aexit__(
+        self,
+        kind: type[BaseException] | None,
+        value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Let go of the lock."""
+        self._exit()

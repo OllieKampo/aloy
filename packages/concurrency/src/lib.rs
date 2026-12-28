@@ -23,6 +23,7 @@ fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<atomic::AtomicRef>()?;
     module.add_class::<cancel_token::CancelToken>()?;
     module.add_class::<channel::Channel>()?;
+    module.add_class::<rwlock::AsyncGuard>()?;
     module.add_class::<rwlock::Guard>()?;
     module.add_class::<rwlock::RWLock>()?;
     module.add_class::<tick::Ticks>()?;
