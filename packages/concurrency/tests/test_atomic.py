@@ -1,0 +1,321 @@
+"""AtomicInt and AtomicRef: what each call does, and that threads lose nothing."""
+
+import copy
+import gc
+import itertools
+import pickle
+import sys
+import threading
+import weakref
+from collections.abc import Callable
+from fractions import Fraction
+from functools import partial
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from aloy.concurrency import AtomicInt, AtomicRef
+
+from .threads import finish, start
+
+LARGEST = 2**63 - 1
+SMALLEST = -(2**63)
+in_64_bits = st.integers(SMALLEST, LARGEST)
+
+
+def together(*targets: Callable[[], object]) -> None:
+    """Run each target on a thread of its own, all from the same moment."""
+    ready = threading.Barrier(len(targets))
+
+    def run(target: Callable[[], object]) -> None:
+        ready.wait()
+        target()
+
+    finish(start(*[partial(run, target) for target in targets]))
+
+
+class TestAtomicInt:
+    def test_each_change_returns_a_value(self) -> None:
+        count = AtomicInt()
+        assert count.value == 0
+        assert count.add(5) == 5
+        assert count.add(-7) == -2
+        assert count.set(10) == -2
+        assert count.compare_and_set(9, 1) is False
+        assert count.compare_and_set(10, 1) is True
+        assert count.update(lambda value: value * 6) == 6
+        assert count.value == 6
+
+    def test_a_sum_that_does_not_fit_changes_nothing(self) -> None:
+        count = AtomicInt(LARGEST - 1)
+        assert count.add(1) == LARGEST
+        with pytest.raises(OverflowError, match=r"807 \+ 1 does not fit in 64 bits"):
+            count.add(1)
+        with pytest.raises(OverflowError, match="what fn returns must fit in 64 bits"):
+            count.update(lambda value: value + 1)
+        assert count.value == LARGEST
+        count.set(SMALLEST)
+        with pytest.raises(OverflowError, match=r"still holds -9223372036854775808;"):
+            count.add(-1)
+        assert count.value == SMALLEST
+
+    @given(st.integers())
+    def test_a_number_is_taken_whole_or_refused(self, number: int) -> None:
+        count = AtomicInt(1)
+        changes: list[Callable[[int], object]] = [
+            AtomicInt,
+            count.set,
+            lambda number: count.compare_and_set(number, number),
+        ]
+        for change in changes:
+            if SMALLEST <= number <= LARGEST:
+                change(number)
+                assert count.value in (1, number)
+            else:
+                with pytest.raises(OverflowError, match=r"from -2.* but got"):
+                    change(number)
+                assert count.value == 1
+
+    @given(st.lists(st.tuples(st.sampled_from(["add", "set", "swap"]), in_64_bits)))
+    def test_it_does_as_an_int_with_a_limit(self, steps: list[tuple[str, int]]) -> None:
+        count, model = AtomicInt(), 0
+        for step, number in steps:
+            if step == "set":
+                assert count.set(number) == model
+                model = number
+            elif step == "swap":
+                assert count.compare_and_set(number, 1) == (number == model)
+                model = 1 if number == model else model
+            elif SMALLEST <= model + number <= LARGEST:
+                model += number
+                assert count.add(number) == model
+            else:
+                with pytest.raises(OverflowError):
+                    count.add(number)
+            assert count.value == model
+
+    @pytest.mark.parametrize("wrong", [1.0, "1", None, Fraction(1)])
+    def test_only_an_int_is_a_number_for_it(self, wrong: Any) -> None:
+        count = AtomicInt(3)
+        calls: list[tuple[str, Callable[[], object]]] = [
+            ("value", lambda: count.set(wrong)),
+            ("delta", lambda: count.add(wrong)),
+            ("expected", lambda: count.compare_and_set(wrong, 1)),
+            ("new", lambda: count.compare_and_set(3, wrong)),
+            ("what fn returns", lambda: count.update(lambda _: wrong)),
+        ]
+        for name, call in calls:
+            with pytest.raises(TypeError, match=f"^{name} must be an int, such as 5,"):
+                call()
+        assert count.value == 3
+
+    def test_what_stands_for_an_int_is_one(self) -> None:
+        class Port:
+            def __index__(self) -> int:
+                return 80
+
+        class Broken:
+            def __index__(self) -> int:
+                raise LookupError("no port")
+
+        assert AtomicInt(Port()).add(True) == 81  # type: ignore[arg-type]
+        with pytest.raises(LookupError, match="no port"):
+            AtomicInt(Broken())  # type: ignore[arg-type]
+
+    def test_a_change_in_two_steps_is_refused(self) -> None:
+        count: Any = AtomicInt(1)
+        with pytest.raises(AttributeError, match=r"call count\.add\(1\), or"):
+            count.value += 1
+        with pytest.raises(TypeError, match=r"has no \+=; call count\.add\(1\)"):
+            count += 1
+        with pytest.raises(TypeError, match=r"has no -=; call count\.add\(-1\)"):
+            count -= 1
+        assert count.value == 1
+
+    def test_it_equals_only_itself_and_no_number(self) -> None:
+        count: Any = AtomicInt(1)
+        assert count == count
+        assert count != AtomicInt(1)
+        assert count != "1"
+        assert count is not None and count != None  # noqa: E711
+        assert {count: "found"}[count] == "found"
+        for number in (1, 1.0, True):
+            with pytest.raises(TypeError, match=r"compare count\.value"):
+                count == number  # noqa: B015
+            with pytest.raises(TypeError, match=r"compare count\.value"):
+                number != count  # noqa: B015
+        with pytest.raises(TypeError, match="not supported between"):
+            count < 2  # noqa: B015
+        assert AtomicInt(0)
+
+    def test_threads_lose_no_change(self) -> None:
+        count, peak, taken = AtomicInt(), AtomicInt(), list[list[int]]()
+
+        def work(start: int) -> None:
+            mine = [count.add(1) for _ in range(5_000)]
+            for number in range(start, 20_000, 8):
+                peak.update(partial(max, number))
+            taken.append(mine)
+
+        together(*[partial(work, start) for start in range(8)])
+        assert count.value == 40_000
+        assert sorted(itertools.chain(*taken)) == list(range(1, 40_001))
+        assert peak.value == 19_999
+
+    def test_a_reset_loses_no_change(self) -> None:
+        count, read = AtomicInt(), AtomicInt()
+        going = AtomicInt(7)
+
+        def add() -> None:
+            for _ in range(10_000):
+                count.add(1)
+            going.add(-1)
+
+        def reset() -> None:
+            while going.value:
+                read.add(count.set(0))
+
+        together(*[add] * 7, reset)
+        assert read.value + count.value == 70_000
+
+
+class TestAtomicRef:
+    def test_each_change_returns_an_object(self) -> None:
+        first, second = ["first"], ["second"]
+        ref = AtomicRef(first)
+        assert ref.value is first
+        assert ref.set(second) is first
+        assert ref.value is second
+        third = ref.update(lambda value: [*value, "third"])
+        assert third == ["second", "third"]
+        assert ref.value is third
+
+    def test_it_is_compared_by_identity(self) -> None:
+        value = [1]
+        ref = AtomicRef(value)
+        assert ref.compare_and_set([1], []) is False
+        assert ref.value is value
+        assert ref.compare_and_set(value, []) is True
+        assert ref.value == []
+
+    def test_it_can_hold_none(self) -> None:
+        ref: AtomicRef[str | None] = AtomicRef(None)
+        assert ref.value is None
+        assert ref.compare_and_set(None, "set") is True
+        assert ref.set(None) == "set"
+
+    def test_a_change_in_two_steps_is_refused(self) -> None:
+        ref: Any = AtomicRef(1)
+        with pytest.raises(AttributeError, match=r"call ref\.set\(new\).*ref\.update"):
+            ref.value += 1
+        assert ref.value == 1
+
+    def test_it_equals_only_itself(self) -> None:
+        ref = AtomicRef(0)
+        assert ref == ref
+        assert ref != AtomicRef(0)
+        assert {ref: "found"}[ref] == "found"
+        assert ref
+
+    def test_its_repr_shows_what_it_holds(self) -> None:
+        ref: AtomicRef[object] = AtomicRef({"debug": True})
+        assert repr(ref) == "AtomicRef({'debug': True})"
+        ref.set([ref])
+        assert repr(ref) == "AtomicRef([AtomicRef([...])])"
+        ref.set(ref)
+        with pytest.raises(RecursionError):
+            repr(ref)
+
+    def test_threads_lose_no_update(self) -> None:
+        seen: AtomicRef[tuple[int, ...]] = AtomicRef(())
+
+        def add(number: int) -> None:
+            for step in range(100):
+                new = number * 100 + step
+                seen.update(partial(lambda new, old: (*old, new), new))
+
+        together(*[partial(add, number) for number in range(8)])
+        assert sorted(seen.value) == list(range(800))
+
+    def test_what_it_drops_can_use_it(self) -> None:
+        class Notes:
+            def __init__(self, ref: AtomicRef[Any], log: list[object]) -> None:
+                self.ref, self.log = ref, log
+
+            def __del__(self) -> None:
+                self.log.append(self.ref.value)
+                self.ref.compare_and_set("second", "changed as it went")
+
+        ref: AtomicRef[Any] = AtomicRef(None)
+        log: list[object] = []
+        ref.set(Notes(ref, log))
+        ref.set("second")
+        gc.collect()
+        assert log == ["second"]
+        assert ref.value == "changed as it went"
+
+    def test_a_cycle_through_it_is_collected(self) -> None:
+        class Node:
+            pass
+
+        node: Any = Node()
+        node.ref = AtomicRef(node)
+        gone = weakref.ref(node.ref)
+        del node
+        gc.collect()
+        assert gone() is None
+
+
+atomics: list[Callable[[], AtomicInt | AtomicRef[int]]] = [
+    lambda: AtomicInt(1),
+    lambda: AtomicRef(1),
+]
+
+
+@pytest.mark.parametrize("make", atomics)
+class TestBoth:
+    def test_update_tries_again_if_another_came_between(
+        self, make: Callable[[], AtomicInt | AtomicRef[int]]
+    ) -> None:
+        atomic, seen = make(), list[int]()
+
+        def fn(value: int) -> int:
+            seen.append(value)
+            if len(seen) == 1:
+                finish(start(lambda: atomic.set(5000)))
+            return value + 1
+
+        assert atomic.update(fn) == 5001
+        assert seen == [1, 5000]
+        assert atomic.value == 5001
+
+    def test_an_error_from_fn_changes_nothing(
+        self, make: Callable[[], AtomicInt | AtomicRef[int]]
+    ) -> None:
+        atomic = make()
+        with pytest.raises(ZeroDivisionError):
+            atomic.update(lambda value: value // 0)
+        assert atomic.value == 1
+
+    def test_it_stays_in_its_process(
+        self, make: Callable[[], AtomicInt | AtomicRef[int]]
+    ) -> None:
+        atomic = make()
+        for copies in (copy.copy, copy.deepcopy, pickle.dumps):
+            with pytest.raises(TypeError, match=r"cannot be copied or pickled.* send"):
+                copies(atomic)
+
+    def test_a_value_that_is_replaced_is_let_go(
+        self, make: Callable[[], AtomicInt | AtomicRef[int]]
+    ) -> None:
+        atomic, number = make(), 10**15
+        before = sys.getrefcount(number)
+        for _ in range(100):
+            atomic.set(number)
+            atomic.compare_and_set(0, number)
+            atomic.compare_and_set(number, 1)
+            atomic.set(number)
+            atomic.update(lambda _: 1)
+        assert sys.getrefcount(number) == before

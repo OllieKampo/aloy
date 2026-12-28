@@ -11,3 +11,5 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 - `select`, which waits on any number of channels, ticks and tokens, and receives from whichever is ready first. A stop signal comes before any value, and no channel is starved by a busier one. `select_async` does the same in an asyncio task.
 - `tick(interval)`, a channel that receives at a fixed rate, for a heartbeat or a loop on a timer. The rate does not drift, and a receiver that falls behind gets the latest tick alone. An asyncio task receives it with `receive_async` or `async for`.
 - `CancelToken`, a stop signal that wakes every thread and asyncio task waiting on it. It is set once, by `cancel()` or by its `timeout`, and `remaining` says how long is left.
+- `AtomicInt`, an integer that threads can change at the same time and lose nothing. `add`, `set` and `update` return a value that belongs to that very change, so a counter can hand out numbers or be read and reset in one step.
+- `AtomicRef`, a reference to one object, such as a program's settings. Readers take the whole of the old object or the new, and `update(fn)` swaps in a changed copy in one atomic step.
