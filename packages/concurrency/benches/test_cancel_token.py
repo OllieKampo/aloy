@@ -7,18 +7,22 @@
   once.
 - many: one thread sets a token that eight threads wait on, and waits for each
   of them to set one of its own.
+- answers of a task: a thread sets a token that an asyncio task waits for. The
+  task sets one of its own, which the thread waits for.
 - ask: a loop asks whether a token is set, as a worker does between jobs.
 - make: a token is made, as for each request with a deadline.
 
 The gate is ``threading.Event``: twice its speed with answers on Linux, with the
 GIL and without it. The rest are reported whatever they show. An event has no deadline
-and cannot be given to a ``select``.
+and cannot be given to a ``select``. A task cannot wait for one, so the rival
+there is ``asyncio.Event``, which a thread sets with ``call_soon_threadsafe``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
@@ -82,6 +86,47 @@ def test_answers(benchmark: Any, threads: int, times: int, rival: str) -> None:
     who = "answers" if threads == 1 else "many"
     benchmark.group = f"{who}, {times:,} times, {threads} waiting"
     benchmark.pedantic(race, setup=prepare, **ROUNDS)
+
+
+def set_from_a_thread(loop: asyncio.AbstractEventLoop, event: asyncio.Event) -> None:
+    loop.call_soon_threadsafe(event.set)
+
+
+# How to make one that a task waits for, set it from a thread, and wait for it.
+OnATask = tuple[
+    Callable[[], Any],
+    Callable[[asyncio.AbstractEventLoop, Any], object],
+    Callable[[Any], Coroutine[Any, Any, bool]],
+]
+ON_A_TASK: dict[str, OnATask] = {
+    "aloy": (CancelToken, lambda _, token: token.cancel(), CancelToken.wait_async),
+    "threading.Event": (asyncio.Event, set_from_a_thread, asyncio.Event.wait),
+}
+
+
+@pytest.mark.parametrize("rival", RIVALS)
+def test_answers_of_a_task(benchmark: Any, rival: str) -> None:
+    make_answer, set_answer, wait_for_answer, _ = RIVALS[rival]
+    make, set_, wait = ON_A_TASK[rival]
+
+    async def race() -> None:
+        questions = [(make(), make_answer()) for _ in range(1000)]
+        loop = asyncio.get_running_loop()
+
+        def ask() -> None:
+            for question, answer in questions:
+                set_(loop, question)
+                assert wait_for_answer(answer)
+
+        thread = threading.Thread(target=ask)
+        thread.start()
+        for question, answer in questions:
+            await wait(question)
+            set_answer(answer)
+        thread.join()
+
+    benchmark.group = "answers of a task, 1,000 times"
+    benchmark.pedantic(lambda: asyncio.run(race()), **ROUNDS)
 
 
 @pytest.mark.parametrize("rival", RIVALS)
