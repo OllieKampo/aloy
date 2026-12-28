@@ -31,6 +31,15 @@ wheels = [
 ]
 
 [[package]]
+name = "aiorwlock"
+version = "1.6.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5f/ee/1967e9d2bbfc7be9fedf7607027c8f05bc7e088b7d455552e42369e9f831/aiorwlock-1.6.0.tar.gz", hash = "sha256:267c168e8e2804f17f3137a217015885e049f464afbedea7008a5c2fa1e2195b", size = 7349, upload-time = "2026-11-17T11:51:58.331Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/59/5f/6ad0805349fb079e8b96fafdd7d29395bd2527083c7b82a88e0a1a44c878/aiorwlock-1.6.0-py3-none-any.whl", hash = "sha256:a226bc4c02034aa305e5149f27a7ee6c3e2281bfa3233cabeab29e6e75ed8e26", size = 7972, upload-time = "2026-11-17T11:51:59.122Z" },
+]
+
+[[package]]
 name = "aloy-concurrency"
 source = { editable = "packages/concurrency" }
 
@@ -58,6 +67,8 @@ source = { virtual = "." }
 [package.dev-dependencies]
 bench = [
     { name = "aiologic" },
+    { name = "aiorwlock" },
+    { name = "cereggii" },
     { name = "culsans" },
     { name = "datrie", marker = "sys_platform != 'win32'" },
     { name = "fastdisjointset", marker = "python_full_version < '3.14'" },
@@ -67,6 +78,7 @@ bench = [
     { name = "numcircbuf", marker = "python_full_version < '3.15'" },
     { name = "pqdict" },
     { name = "pygtrie" },
+    { name = "readerwriterlock" },
     { name = "rheaps", marker = "python_full_version < '3.15'" },
     { name = "rolling" },
     { name = "runstats" },
@@ -88,6 +100,8 @@ test = [
 [package.metadata.requires-dev]
 bench = [
     { name = "aiologic", specifier = ">=0.17" },
+    { name = "aiorwlock", specifier = ">=1.5" },
+    { name = "cereggii", specifier = ">=1.0" },
     { name = "culsans", specifier = ">=0.11" },
     { name = "datrie", marker = "sys_platform != 'win32'", specifier = ">=0.8.3" },
     { name = "fastdisjointset", marker = "python_full_version < '3.14'", specifier = ">=1.0.4" },
@@ -97,6 +111,7 @@ bench = [
     { name = "numcircbuf", marker = "python_full_version < '3.15'", specifier = ">=1.4" },
     { name = "pqdict", specifier = ">=1.5" },
     { name = "pygtrie", specifier = ">=2.5" },
+    { name = "readerwriterlock", specifier = ">=1.0.9" },
     { name = "rheaps", marker = "python_full_version < '3.15'", specifier = ">=0.16" },
     { name = "rolling", specifier = ">=0.5" },
     { name = "runstats", specifier = ">=2.0" },
@@ -175,6 +190,62 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/66/83/6607060659998f00afdea0d8375c1e6e2b7d515ab905090d9a5a02f48851/ast_serialize-0.13.1-cp39-abi3-win32.whl", hash = "sha256:4f98da562e5901d69c7dd30885594c5438f859edf354e9ac7517d188fb026c3a", size = 1131889, upload-time = "2026-10-17T00:04:12.953Z" },
     { url = "https://files.pythonhosted.org/packages/9f/6f/bafd6490fe7b355627fabe95f4417e3d02da93102c8552550eb9a0774e1e/ast_serialize-0.13.1-cp39-abi3-win_amd64.whl", hash = "sha256:ddf7cbc9c8abf70102c4a088efe154bb86bfb825b0a10e556d2b15972cf99bd7", size = 1171153, upload-time = "2026-10-17T00:04:14.362Z" },
     { url = "https://files.pythonhosted.org/packages/11/25/4235f4b375a67a37ac595bf478a5407a744eaf7b64113c1c3a5432b8d954/ast_serialize-0.13.1-cp39-abi3-win_arm64.whl", hash = "sha256:48f11d96c9ec71119612f8e79a8c55c12f2b136716d68347433c561d27a25f43", size = 1139035, upload-time = "2026-10-17T00:04:15.767Z" },
+]
+
+[[package]]
+name = "cereggii"
+version = "1.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/b9/dd3ec4f2ef1b104f157c89fed78dc06cd57a74eaf6fd5bc9cabde4034f7b/cereggii-1.0.1.tar.gz", hash = "sha256:b128ca138d0034d063bf020480cd4dadadd44789b78a4d2162758c3d58e027ea", size = 84244, upload-time = "2026-08-21T17:12:17.396Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/93/d0eea4073adf322cf785dc6569311844d5eab67e94643214c07766847ce4/cereggii-1.0.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:59eea230c2affa5b9aaf87141187280eb6d49e66d96018388a9d5c612b9ffb0e", size = 110477, upload-time = "2026-08-21T17:11:19.345Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/48/4e23884a55aaf65a5ce211cfd6c0f716bd249b81eef1641ab08ab4dc8d5c/cereggii-1.0.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:23ad4566799ecaa6f9cc4ab65e2d16201fa82d84adc834abe900575d06d85e11", size = 110873, upload-time = "2026-08-21T17:11:20.502Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/a7/3627eb6702886887c28e730a5cf4aa51d76586525dc05c8205fb9a659670/cereggii-1.0.1-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:4bb7b55411f9d273706605846d2c7499664b1671ae21f9e5f479af8edb9af245", size = 258410, upload-time = "2026-08-21T17:11:21.528Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/3f/32cee7862433be7834f382272805cf96062c9a678bc47c5dfef1cbfd4724/cereggii-1.0.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9a45b3017b76c392a01d913ac20e8e8705e009f61e1a88bd17c230be5c3db8a2", size = 259692, upload-time = "2026-08-21T17:11:22.731Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/15/5811c8853676fb13f9e218cfa510e7dcbbd3f99d7a1596b153da8f41760e/cereggii-1.0.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:c89f328a8b96cfb4b8898bb8087e59c1f9be109f70d81e04ae57509465414ee0", size = 260672, upload-time = "2026-08-21T17:11:23.921Z" },
+    { url = "https://files.pythonhosted.org/packages/99/2a/dd50b6069a1c51521cd29f9b682714f781bcc6441264e2a99eba6088baaa/cereggii-1.0.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:939f8a7be8c4dc27fccdda5e9fca258750e785263c1b794cc723b5fd5f9b3fed", size = 259923, upload-time = "2026-08-21T17:11:25.083Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/1a/1f46cb4e3674e8fba34c4d2d3af501626cdc588576a771f8c298a39bf98a/cereggii-1.0.1-cp312-cp312-win_amd64.whl", hash = "sha256:dbeda1ed50ab30c5ff4f4357ad90293e6e9c1fd9115abe092628bab05558792e", size = 317021, upload-time = "2026-08-21T17:11:26.306Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/60/25b877a4b7c3c21330062b47b94ee728e6ae092c23c7681ff5ea65bac1a5/cereggii-1.0.1-cp312-cp312-win_arm64.whl", hash = "sha256:75ab6b204f090de156a4d9dcb19280c0f8accb3828d6544617ff800503965347", size = 327886, upload-time = "2026-08-21T17:11:27.795Z" },
+    { url = "https://files.pythonhosted.org/packages/26/56/d9b0ded0458a004dd82c9b19a55cccf41c59656cc3019ecd7649095dfa2d/cereggii-1.0.1-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:3a4d21efc0c6479d0286d3d4c6675a6692e07e8e05e9d988031bcd37790fe3d7", size = 110866, upload-time = "2026-08-21T17:11:29.002Z" },
+    { url = "https://files.pythonhosted.org/packages/48/c4/246dc2b7357e165ba6ce6619b7461bd3eb2fd973de2b5a539a9c8001a3f2/cereggii-1.0.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:fb6c0aa77145c80b1af392a4d0519bb31879f933b73bfba0afb16450373f6b5a", size = 111420, upload-time = "2026-08-21T17:11:30.127Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/22/de1e2ac4ed549d5b5687e1de5a5e350acfd18045b1cc686d1c7e9c2e7e95/cereggii-1.0.1-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:20789afe075a1ebee6fe481b999eadd8d7c0bd56cd62f57e329ce3a436e9aa32", size = 261041, upload-time = "2026-08-21T17:11:31.197Z" },
+    { url = "https://files.pythonhosted.org/packages/53/1f/33e07f0f6d600f00dcb6d4242ee08c9e01f7f8d5897bd377d6981bedd445/cereggii-1.0.1-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9c5f68056d9cf1de40a552ba3eb7e2197b277b2ea3754f185921827eb4c633bc", size = 262688, upload-time = "2026-08-21T17:11:32.585Z" },
+    { url = "https://files.pythonhosted.org/packages/71/58/f498a96732fb9dcf4fd4044acdbcd62fdb780c597734c8273cfd40c95612/cereggii-1.0.1-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:504b50adb8cdf6a94cdce290d157393b0c25f9aece5d0ca238761c0d0f94d552", size = 264973, upload-time = "2026-08-21T17:11:33.807Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/a6/75cb0c553ffeefd9c93f05cdeaa3766b78b377afa6d72155bb2f65557ab9/cereggii-1.0.1-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:2faaf225492790554902d0d86876df39b7646b6a322cdfdaeaf463ff0c97e9a8", size = 263937, upload-time = "2026-08-21T17:11:35.027Z" },
+    { url = "https://files.pythonhosted.org/packages/92/14/d7fda669c5857a67dbe6a5d8f129b9e99f3807f23c4a44f2210e3f5010c5/cereggii-1.0.1-cp313-cp313-win_amd64.whl", hash = "sha256:4303242b6e2134f2be0e04439db6089263c69d7fcea01a65c66aedd9c46fe2fc", size = 327481, upload-time = "2026-08-21T17:11:36.321Z" },
+    { url = "https://files.pythonhosted.org/packages/70/ca/66a8c18e17a4655a89753d1f9e2857febaead39a1c9562e6ba0c0b9e1267/cereggii-1.0.1-cp313-cp313-win_arm64.whl", hash = "sha256:3ccbf5805365148406961b9d9daea7c5a9cdb101fa075232c2afe74068e60264", size = 331488, upload-time = "2026-08-21T17:11:37.559Z" },
+    { url = "https://files.pythonhosted.org/packages/70/19/d22bc67d203be8a666cc060d4e812fadaf2f90561fa039eae5452c630784/cereggii-1.0.1-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:520f14f3f4f8cc74c7eb229ade09c128bea498e1cbd8a51e6b6cbbd5e0e069db", size = 110645, upload-time = "2026-08-21T17:11:39.156Z" },
+    { url = "https://files.pythonhosted.org/packages/08/4b/ed8c670d69e935fe2fa318fcc86b10883fd59bba049a69bfc6a3da8954cf/cereggii-1.0.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:a3a765726b60cb8cb79acdd317e19f65341b350c43e872ea6ad844dd2b7d99ac", size = 111158, upload-time = "2026-08-21T17:11:40.255Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/ee/23894934bd5ec0e4b420d6f3355c84739a63b44fdf6aebbb1c28e5c2dd06/cereggii-1.0.1-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:86249353fa380f4e9c2b214efed9ea5efd71b28ae88b3ec4583ef67b434c62af", size = 256742, upload-time = "2026-08-21T17:11:41.487Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/47/f6cfea1427948974a7407fb9b10fa8b0e0071c0826c55ffac8a99292f9ee/cereggii-1.0.1-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b233247329eaf6cd02373148e84495fe8dd0ac34a04f8594247f63ed557e62c8", size = 259377, upload-time = "2026-08-21T17:11:42.766Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/61/1699f5f7d7a270b0946afdb1ad29fb0b4d5dd6937185bb7e72af5f52a0a1/cereggii-1.0.1-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:3eac2e2924d26933890b634c7d3e2441a4e9f48edb2f415e4847d68d3fb5cb40", size = 263015, upload-time = "2026-08-21T17:11:43.836Z" },
+    { url = "https://files.pythonhosted.org/packages/92/0b/04b5a22dd6261eccd05575699de2555a1dd2626c08da560b64405b14f8f1/cereggii-1.0.1-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:8666137bf1eaf21b24d85f7c47860c95533d39917a3181414ce97a34d3413a9d", size = 260974, upload-time = "2026-08-21T17:11:44.953Z" },
+    { url = "https://files.pythonhosted.org/packages/be/6e/8e659c599fec00666a67095166b0a8dc55a32af746fa0ef7a06ea57ddb20/cereggii-1.0.1-cp314-cp314-win_amd64.whl", hash = "sha256:8a8193370bf4140bb043638e4a215c0a22d11d9474c78a811d3d5106dc314961", size = 323841, upload-time = "2026-08-21T17:11:46.157Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/f0/0d7a096b37eb5a967c2e5fa067cea13910dfcbffc1ffbcfd86ef7b661402/cereggii-1.0.1-cp314-cp314-win_arm64.whl", hash = "sha256:a4e001565972c8154f389e8990366d94f2ef64241a41cb8ae993523e961daf54", size = 335580, upload-time = "2026-08-21T17:11:47.461Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/6e/01f4233dfc7c06d0aa18e78e73a39ae24c05ad296b266b5a51ef5d200666/cereggii-1.0.1-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:8c4413713f5925a6a469ddcce42771a7620bdc163095937acb3d40d0dbe4d43c", size = 112280, upload-time = "2026-08-21T17:11:48.644Z" },
+    { url = "https://files.pythonhosted.org/packages/12/3a/6ba2663da2008f3316efc4c3d72248e0ddb663c8d20fc93e7107ebe4c729/cereggii-1.0.1-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:e8e3dda2c43190672a5bd65272db733033ac678194880ea0dcdd441e65560c2f", size = 112959, upload-time = "2026-08-21T17:11:49.783Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/41/68d4ec5fe5d6f5592c5863bd21103caa2e01cdd5a5a51f27b97df25e3882/cereggii-1.0.1-cp314-cp314t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:3c4cd13e38ef3cec22a864f566eafe8c8c8521772fa1325b7ad4a27677ee0c4f", size = 288037, upload-time = "2026-08-21T17:11:50.924Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/d5/27dbf47bc69826e3d347989f6e4c1530efe782e07ffa152b6cb2164660d9/cereggii-1.0.1-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ae412e3f95ceb0b408115df2cca9a3e07517b0e32713988504843180c05bd175", size = 294247, upload-time = "2026-08-21T17:11:52.051Z" },
+    { url = "https://files.pythonhosted.org/packages/df/04/b9f4e27af97f3e0c5bc2812081b5820aa05dd95d4637b4447d9a0f0c0f0a/cereggii-1.0.1-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:4a3796d622e41171e3f318f77e54bd7f50c06d27837cd17b9d25e7e97ae18602", size = 286520, upload-time = "2026-08-21T17:11:53.319Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/8c/87493678cdf23925782f9fbb1268e1fb8a9fcfc98f00928fdc2872127f34/cereggii-1.0.1-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:8287954fdce61258d6002ed00b0bdd66aeb7e752b1671e184c59b705d730f41f", size = 283646, upload-time = "2026-08-21T17:11:54.453Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/9f/0b9ffca7226b09a7f09b592dd6195f05344190ec843e216e7d7a9644739d/cereggii-1.0.1-cp314-cp314t-win_amd64.whl", hash = "sha256:876a2da0bbd04bc36e6e806cd01d089f2475c2f913e58c30146c2f111b9fae5b", size = 355744, upload-time = "2026-08-21T17:11:55.737Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/50/907496dae4d238146b3ddabd8c90433039f843dceb811fef236fef3d72ce/cereggii-1.0.1-cp314-cp314t-win_arm64.whl", hash = "sha256:9ee2a37cc1a85fbd80e885cb042cebea8f801465cee370730d9b7602181ca6f7", size = 354262, upload-time = "2026-08-21T17:11:57.119Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/8a/9ec169bfaf287a65399b6db1025f2165b6650524acd9fbef9f6b5e05aae3/cereggii-1.0.1-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:f51dbc8de38028c8a40e6aaeb636d1c4091ec70906d957e1d115be1fabad4ec5", size = 110643, upload-time = "2026-08-21T17:11:58.34Z" },
+    { url = "https://files.pythonhosted.org/packages/22/4e/52b810504e2221f41d01dc032faaa663d0da0c4a41a04ce035d45a2bcc73/cereggii-1.0.1-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:05093eef86deb8a2ba1b319f3b39b9a9a2a5ea24761bd3c03e1ba9e390d883ab", size = 111171, upload-time = "2026-08-21T17:11:59.431Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/ad/20997448c359e07d5d73137117da8560a05cebbf1b1328cf415be6067840/cereggii-1.0.1-cp315-cp315-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:0401f66c2e71e0af4879be9625dcd36fb627b6336dea442cd2020c6290bde049", size = 258328, upload-time = "2026-08-21T17:12:00.542Z" },
+    { url = "https://files.pythonhosted.org/packages/9a/0f/e594897590b48b5cd50d714f69174a4c2b75561c2a181cee1b236cafccd0/cereggii-1.0.1-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:0c51445a4b916c0f130b25a1f429669d572bc94740d24ca6d9a5de4e93be1e64", size = 260905, upload-time = "2026-08-21T17:12:01.742Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/62/26aa7796e72dedbb9031dac04c7b0871b377897949f33ac00e5d27892a74/cereggii-1.0.1-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:3140ef1d3a381975dbfbbda68ff2ff83b059beabde32f6cc3e18c8210e037751", size = 264745, upload-time = "2026-08-21T17:12:02.94Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/ff/79fc2a904e2ae06a895b09315eba2f52008ef204478d04113ce46269bc4b/cereggii-1.0.1-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:f6db307e86a0e0071bbb023f53611295246ba610e229e01a0cb9c1d0a1d98837", size = 262853, upload-time = "2026-08-21T17:12:04.115Z" },
+    { url = "https://files.pythonhosted.org/packages/18/f5/43791fbc91f16ec04c4367dd6e19b1402c66bd1aaa293651e564ecc752e8/cereggii-1.0.1-cp315-cp315-win_amd64.whl", hash = "sha256:6a159bc3987933cd75d3443d6c2f112d972a1949c98e8176a5f81aab3f8a2772", size = 324702, upload-time = "2026-08-21T17:12:05.327Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/82/3103d60ea8d6925537868515c478c17fdd017d966849a8e13550dc4f3e52/cereggii-1.0.1-cp315-cp315-win_arm64.whl", hash = "sha256:3f6c89e5ca97ec75cbb58a5ba66f3a83cb5642eed965899b27e1714fda8562ee", size = 328801, upload-time = "2026-08-21T17:12:06.646Z" },
+    { url = "https://files.pythonhosted.org/packages/40/65/71a907efe1816693bdd5a9f4d4ed9f646d002f2182a52a22cc157fafa984/cereggii-1.0.1-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:5c89179c9a2256d2fb0e82453349d88702f20b90ca1a56f320c7cc4bd93acea3", size = 112284, upload-time = "2026-08-21T17:12:07.923Z" },
+    { url = "https://files.pythonhosted.org/packages/99/23/e7e7f4e72c3ba089b99eae69f8107071460775fdfdc7cf88eaa909d50e31/cereggii-1.0.1-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:e6a8c0554220f62f9033dc0f40f61d54b4e412cf3f21d372adf33fc322f2c911", size = 112949, upload-time = "2026-08-21T17:12:08.991Z" },
+    { url = "https://files.pythonhosted.org/packages/07/86/a59d6410e742425101b5a804062432170632a2fc0df70dfba4c2db4428df/cereggii-1.0.1-cp315-cp315t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:eb318d54254506d8819fec7ad22c78c82aba712b36582af8bd909760f060fbe5", size = 288762, upload-time = "2026-08-21T17:12:10.146Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/55/b7b6396944081b1f06b7d9e4fcc54a0d92994f4791af2681c3c34d7b8603/cereggii-1.0.1-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:591013be3c7534915bd3c6d92c4c1af092a2b398c412a453633ded3d8196451c", size = 294929, upload-time = "2026-08-21T17:12:11.359Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/ff/4745e67cd60842e8bd8474cd96d50e7122d63d883f200ddd2626da8f0a59/cereggii-1.0.1-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:c4ff122c23ec62be6cd81da3dfdba225ea5b2e3306421a3331d29ce98608be06", size = 288250, upload-time = "2026-08-21T17:12:12.511Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/e5/9c82e6137892759923d248f3f0402c20d7a0febcddd5c3f4345a09ac7401/cereggii-1.0.1-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:30bf55fc3aafe65b8a5305857a7c9db1272f5e5140ba6c0fc9fc85cdeb998cfe", size = 285396, upload-time = "2026-08-21T17:12:13.768Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/61/de8826c45a52b4dc66d943c8076ab15cc02b1330752208a44be720568417/cereggii-1.0.1-cp315-cp315t-win_amd64.whl", hash = "sha256:ea1a9e5eef282cf40930e72edf1c38f1aa8dc1f50dfb5ad42e3beed7f3f584a6", size = 349080, upload-time = "2026-08-21T17:12:14.929Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/97/63ea3796dcab7c71ef0be0119c24e02296afeb438235e5e2639865479f83/cereggii-1.0.1-cp315-cp315t-win_arm64.whl", hash = "sha256:55a2d181ee20faa82ebb7de28784b39a498adc12030251fe3c8bdc8945ca9776", size = 363720, upload-time = "2026-08-21T17:12:16.276Z" },
 ]
 
 [[package]]
@@ -704,6 +775,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/13/d1/1bc61155de46f25473a06476ad1b3a94f96d40d49cfa98f82c1184117808/pytest_benchmark-5.3.1.tar.gz", hash = "sha256:c1ee70a58f9bfb1ac955cc634247a340b0df7bcb949071cfca396f16c6fc3516", size = 385467, upload-time = "2026-11-01T03:32:10.048Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/78/75/919ac85ad3f762e45aa369d2f68d40390e316474b6bb8434aeb6e3c8bf8b/pytest_benchmark-5.3.1-py3-none-any.whl", hash = "sha256:d7732a9952b1c4a4a32277adc693739126eab37afc3a711847f53805ccadc020", size = 49142, upload-time = "2026-11-01T03:32:08.359Z" },
+]
+
+[[package]]
+name = "readerwriterlock"
+version = "1.0.10"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d0/4a/a9eb837332a2a5eb8ab3d500178eadbfbc28d1588f0221a3fa45ece60537/readerwriterlock-1.0.10.tar.gz", hash = "sha256:d0e803d17569f70700137cd91c4219d2bae718794a1b0da9fd44eb189e58786d", size = 16751, upload-time = "2026-10-13T03:07:49.742Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/62/9c/d496912967d3c8d498e962f61a93bffc9304a0f09fd8e632a90a0b375d37/readerwriterlock-1.0.10-py3-none-any.whl", hash = "sha256:788c28ca2da19681e466609774252eb55a963286c6f7cf8ace13d0be21a69683", size = 10237, upload-time = "2026-10-13T03:07:48.745Z" },
 ]
 
 [[package]]
