@@ -1,6 +1,6 @@
-# Temporary: tests the release wheels. It goes
+# Temporary: tests the release wheels on ARM Macs. It goes
 # before this branch's pull request opens.
-name: Trial
+name: ARM Macs
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: trial-${{ github.ref }}
+  group: arm-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -29,10 +29,7 @@ jobs:
         include:
           - {os: macos-latest, order: forwards}
           - {os: macos-15, order: backwards}
-          - {os: macos-15-intel, order: forwards}
-          - {os: ubuntu-latest, order: forwards}
-          - {os: ubuntu-24.04-arm, order: forwards}
-          - {os: windows-latest, order: forwards}
+          - {os: macos-14, order: forwards}
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
@@ -40,8 +37,3 @@ jobs:
         run: uv run --no-project python tools/wheels.py --areas concurrency
       - name: Test each wheel on each Python
         run: uv run --no-project python .github/trial/each.py ${{ matrix.order }}
-      - name: Test the musl wheels on Alpine
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm -e TERM=dumb -v "$PWD:/aloy:ro" -w /tmp ghcr.io/astral-sh/uv:alpine sh -c \
-            'cp -r /aloy /tmp/aloy && cd /tmp/aloy && uv python install 3.12 3.13 3.14 3.14t 3.15 3.15t && uv run --no-project --python 3.12 python .github/trial/each.py forwards'
