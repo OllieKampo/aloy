@@ -366,9 +366,13 @@ async def signing_key(key_id: str) -> Key | None:
 
 - **A cooldown spaces every fetch.** No fetch of the source starts within `cooldown` seconds of the last one starting, whether a poll, a `get`, a `refresh()` or a wake-up asks for it. Without one, a caller who can trigger `refresh()`, such as a client sending tokens signed by unknown keys, makes the service fetch from its upstream as fast as the upstream answers.
 - **A call inside the cooldown waits its turn.** `refresh()` and `get()` wait for the next fetch the cooldown allows, up to their own `timeout`, then return the stored reading as it stands. When the cooldown will outlast the timeout, the wait cannot succeed, so the call returns at once. The fetch still runs when the cooldown ends, and one fetch serves every caller that asked during it.
+- **A cooldown is at most the interval.** A longer one raises `ValueError`, since the polls could not keep their rate.
+- **It stays with the source.** A source whose poller starts again, or that moves to another poller, still waits for the cooldown from its last fetch, so its first poll there can be late.
 - **There is no cooldown by default.** A `refresh()` after a command to a robot must fetch now, so the limit is set by the services that need it.
 - **An expiry stops a stale value being served for ever.** Once the stored value is older than `expires_after`, the source drops it and reads as empty again, with the error from its latest fetch. Without one, a revoked key or a withdrawn permission would be honoured for as long as the upstream stayed unreachable.
 - **Expired is empty, not a fourth status.** One check for `"empty"` covers a cold start and an expiry alike, and the dropped value is freed. A source whose value has expired is no longer ready, so `wait_until_ready` and `health().ready` report it.
+- **It can be shorter than `fresh_for`.** A value is then fresh until it expires, and is never stale.
+- **A pushed value can be too old already.** One whose `at` is further back than `expires_after` is ignored, and so is a saved value that a service starts from.
 - **There is no expiry by default.** A robot's last known pose stays available, with its age, for as long as the program runs.
 - **The names avoid `max_age`.** `max_age` is the oldest reading one call will accept. `expires_after` is the oldest value the source will hold for anyone.
 

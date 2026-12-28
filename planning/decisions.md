@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-28 · In polling, a `cooldown` longer than the `interval` raises `ValueError`. The cooldown stays with the source when its poller starts again or when it moves to another. `expires_after` may be shorter than `fresh_for`, and a value then goes from fresh to empty. A pushed value that is already older than `expires_after` is ignored.
+  Why: a cooldown longer than the interval would quietly set the rate in its place. The upstream is the same whichever poller asks it. A default `fresh_for` of two intervals should not have to be set again to give a source an expiry, and a value too old to serve must not be served because it came late.
+
 2026-12-27 · In polling, a source asleep under its idle timeout fetches at once when it is read only if it has missed a poll. A call that waits keeps its source awake, and a push, or a fetch that reads its own source, does not. A blocking fetch left running by a restart or by `remove` still counts as the source's one fetch in flight. `poller.remove` does not wait for a fetch.
   Why: a source that a client reads now and then must not be polled more often than its interval. A wait longer than the idle timeout would otherwise hang. A bus or a device that takes one request at a time gets no second one because a program restarted its poller. A call that waited for a stuck fetch would hold up whoever removes a device that has gone.
 

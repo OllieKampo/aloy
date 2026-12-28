@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-28
 
 **Goal:** [limits and health](../../roadmaps/polling-limits-health.md), phase 1
 
@@ -15,7 +15,7 @@ apart, and a value that is too old is served to nobody.
 - **In:** both settings, for every read call, subscription and stream.
 - **Out:** health and `on_fetch` (phase 2), retries and jitter (G8).
 
-Proposed, where the design is silent:
+Agreed, where the design was silent:
 
 - A `cooldown` longer than the `interval` raises `ValueError`, since the
   polls could not keep their rate.
@@ -46,4 +46,4 @@ Proposed, where the design is silent:
 
 ## Next step
 
-Agree this plan.
+Write the cooldown, in `Lane.ask` and `Lane.begin`, with its tests.
