@@ -23,6 +23,15 @@ def values_come_back_as_the_type_that_was_sent() -> None:
         assert_type(value, str)
 
 
+async def the_calls_for_asyncio_have_the_same_types(channel: Channel[str]) -> None:
+    await channel.send_async("a", timeout=1)
+    assert_type(await channel.receive_async(timeout=0.5), str)
+    assert_type(await channel.receive_many_async(10), list[str])
+    async for value in channel:
+        assert_type(value, str)
+    await channel.send_async(1)  # type: ignore[arg-type]
+
+
 def a_channel_can_name_its_type_when_it_is_made() -> None:
     assert_type(Channel[int](), Channel[int])
     assert_type(Channel[int](1, overflow="drop_oldest"), Channel[int])

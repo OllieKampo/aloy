@@ -4,10 +4,10 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::select::Turn;
-use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError};
+use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError, Waiter, Wake};
 
 /// The room for values that an empty channel keeps. More than this is given
 /// back, or one burst would hold its memory for as long as the channel lives.
@@ -209,6 +209,22 @@ impl<T: Send> Channel<T> {
         values.into_iter()
     }
 
+    /// Calls `visit` with what wakes each waiter, under the lock.
+    pub fn for_each_waker(&self, mut visit: impl FnMut(&dyn Wake)) {
+        let state = self.lock();
+        state.receivers.for_each(&mut visit);
+        state.senders.for_each(&mut visit);
+    }
+
+    /// Takes every waiter out of its line without waking it. It is for tearing
+    /// a channel down.
+    pub fn forget_waiters(&self) -> Vec<Arc<dyn Wake>> {
+        let mut state = self.lock();
+        let mut waiters = state.receivers.all();
+        waiters.extend(state.senders.all());
+        waiters
+    }
+
     /// Ends the channel. No more values can be sent, those that wait can
     /// still be received, and every waiter is woken.
     pub fn close(&self) {
@@ -260,7 +276,7 @@ impl<T: Send> Channel<T> {
     pub fn send_or_wait(
         &self,
         value: T,
-        place: Option<&mut Place>,
+        waiter: Option<Waiter<'_>>,
     ) -> Result<Option<T>, SendError<T>> {
         let mut state = self.lock();
         let mut dropped = None;
@@ -271,8 +287,8 @@ impl<T: Send> Channel<T> {
             && state.values.len() >= capacity.get()
         {
             if self.overflow == Overflow::Wait {
-                if let Some(place) = place {
-                    state.senders.join(place);
+                if let Some(waiter) = waiter {
+                    state.senders.join(waiter);
                 }
                 return Err(SendError::Full(value));
             }
@@ -280,8 +296,8 @@ impl<T: Send> Channel<T> {
         }
         state.values.push_back(value);
         self.show(&state);
-        if let Some(place) = place {
-            state.senders.leave(place);
+        if let Some(waiter) = waiter {
+            state.senders.leave(waiter.place);
         }
         self.wake(state, Side::Receivers, 1);
         Ok(dropped)
@@ -293,8 +309,8 @@ impl<T: Send> Channel<T> {
     /// # Errors
     ///
     /// If there is no value.
-    pub fn receive_or_wait(&self, place: Option<&mut Place>) -> Result<T, ReceiveError> {
-        self.take_or_wait(place, |values| {
+    pub fn receive_or_wait(&self, waiter: Option<Waiter<'_>>) -> Result<T, ReceiveError> {
+        self.take_or_wait(waiter, |values| {
             let value = values.pop_front().expect("the channel is not empty");
             (value, 1)
         })
@@ -309,18 +325,34 @@ impl<T: Send> Channel<T> {
     pub fn receive_many_or_wait(
         &self,
         limit: NonZeroUsize,
-        place: Option<&mut Place>,
+        waiter: Option<Waiter<'_>>,
     ) -> Result<Vec<T>, ReceiveError> {
-        self.take_or_wait(place, |values| {
+        self.take_or_wait(waiter, |values| {
             let count = values.len().min(limit.get());
             (values.drain(..count).collect(), count)
         })
     }
 
+    /// Puts back values that were just received, in the order they came out.
+    /// It is for a receiver that was interrupted before it could keep them.
+    ///
+    /// A bounded channel may then hold more than its capacity, if a sender
+    /// took the room in the meantime.
+    pub fn give_back(&self, values: impl DoubleEndedIterator<Item = T>) {
+        let mut state = self.lock();
+        let before = state.values.len();
+        for value in values.rev() {
+            state.values.push_front(value);
+        }
+        let count = state.values.len() - before;
+        self.show(&state);
+        self.wake(state, Side::Receivers, count);
+    }
+
     /// Calls `take` if there is a value. It returns how many it took.
     fn take_or_wait<R>(
         &self,
-        place: Option<&mut Place>,
+        waiter: Option<Waiter<'_>>,
         take: impl FnOnce(&mut VecDeque<T>) -> (R, usize),
     ) -> Result<R, ReceiveError> {
         let mut state = self.lock();
@@ -328,8 +360,8 @@ impl<T: Send> Channel<T> {
             if state.closed {
                 return Err(ReceiveError::Closed);
             }
-            if let Some(place) = place {
-                state.receivers.join(place);
+            if let Some(waiter) = waiter {
+                state.receivers.join(waiter);
             }
             return Err(ReceiveError::Empty);
         }
@@ -338,8 +370,8 @@ impl<T: Send> Channel<T> {
         if state.values.is_empty() && state.values.capacity() > KEEP {
             state.values = VecDeque::new();
         }
-        if let Some(place) = place {
-            state.receivers.leave(place);
+        if let Some(waiter) = waiter {
+            state.receivers.leave(waiter.place);
         }
         self.wake(state, Side::Senders, count);
         Ok(taken)
@@ -365,13 +397,13 @@ impl<T: Send> Channel<T> {
 
     /// Joins the line of those that wait for a value. Returns false, and may
     /// not have joined, if there is a value now.
-    pub fn join_receivers(&self, place: &mut Place) -> bool {
+    pub fn join_receivers(&self, waiter: Waiter<'_>) -> bool {
         let mut state = self.lock();
         if !state.values.is_empty() {
             return false;
         }
         if !state.closed {
-            state.receivers.join(place);
+            state.receivers.join(waiter);
         }
         true
     }
@@ -413,9 +445,9 @@ impl<T: Send> Channel<T> {
         sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     ) -> Result<Option<T>, WaitError<E>> {
         let mut unsent = Some(value);
-        let attempt = |place: Option<&mut Place>| {
+        let attempt = |waiter: Option<Waiter<'_>>| {
             let value = unsent.take().expect("a value that is refused comes back");
-            match self.send_or_wait(value, place) {
+            match self.send_or_wait(value, waiter) {
                 Ok(dropped) => Attempt::Done(dropped),
                 Err(SendError::Closed(value)) => {
                     // Kept, so that it is dropped by the caller's return.
@@ -432,7 +464,7 @@ impl<T: Send> Channel<T> {
         wait::wait(
             attempt,
             &ready,
-            || wait::alone(Sleeper::new()),
+            || (Sleeper::new(), Place::default()),
             sleep,
             |place| self.leave_senders(place),
         )
@@ -448,12 +480,12 @@ impl<T: Send> Channel<T> {
         &self,
         sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     ) -> Result<T, WaitError<E>> {
-        let attempt = |place: Option<&mut Place>| self.receive_or_wait(place).into();
+        let attempt = |waiter: Option<Waiter<'_>>| self.receive_or_wait(waiter).into();
         let ready = || self.may_receive();
         wait::wait(
             attempt,
             &ready,
-            || wait::alone(Sleeper::new()),
+            || (Sleeper::new(), Place::default()),
             sleep,
             |place| self.leave_receivers(place),
         )
@@ -470,12 +502,12 @@ impl<T: Send> Channel<T> {
         limit: NonZeroUsize,
         sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     ) -> Result<Vec<T>, WaitError<E>> {
-        let attempt = |place: Option<&mut Place>| self.receive_many_or_wait(limit, place).into();
+        let attempt = |waiter: Option<Waiter<'_>>| self.receive_many_or_wait(limit, waiter).into();
         let ready = || self.may_receive();
         wait::wait(
             attempt,
             &ready,
-            || wait::alone(Sleeper::new()),
+            || (Sleeper::new(), Place::default()),
             sleep,
             |place| self.leave_receivers(place),
         )
@@ -622,6 +654,30 @@ mod tests {
             channel.receive_many_with(NonZeroUsize::MAX, within(LONG)),
             Ok(vec![0])
         );
+        assert!(channel.is_empty());
+    }
+
+    #[test]
+    fn values_that_are_given_back_come_out_first_and_wake_their_receivers() {
+        let channel = bounded(3);
+        for value in 0..3 {
+            channel.try_send(value).unwrap();
+        }
+        let two = NonZeroUsize::new(2).unwrap();
+        let taken = channel.try_receive_many(two).unwrap();
+        channel.try_send(3).unwrap();
+        channel.give_back(taken.into_iter());
+        let all = channel.try_receive_many(NonZeroUsize::MAX);
+        assert_eq!(all, Ok(vec![0, 1, 2, 3]));
+        thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| channel.receive_with(within(LONG)).unwrap());
+            }
+            while channel.lock().receivers.len() < 2 {
+                thread::yield_now();
+            }
+            channel.give_back([4, 5].into_iter());
+        });
         assert!(channel.is_empty());
     }
 

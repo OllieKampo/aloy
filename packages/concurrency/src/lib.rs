@@ -6,7 +6,9 @@
 
 mod cancel_token;
 mod channel;
+mod exit;
 mod select;
+mod task;
 mod tick;
 mod waiting;
 
@@ -18,11 +20,13 @@ fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<cancel_token::CancelToken>()?;
     module.add_class::<channel::Channel>()?;
     module.add_class::<tick::Ticks>()?;
+    module.add_class::<task::Pending>()?;
     module.add_function(wrap_pyfunction!(select::select, module)?)?;
     module.add(
         "ChannelClosed",
         module.py().get_type::<channel::ChannelClosed>(),
     )?;
+    exit::prepare(module)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add("__core_version__", aloy_concurrency_core::VERSION)?;
     Ok(())

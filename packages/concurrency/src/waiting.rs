@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use aloy_concurrency_core::wait::Rest;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::PyDict;
 
 /// The longest `timeout` or `interval`, some 31 years, as in `aloy-polling`. A
 /// longer one is more likely to be a mistake, such as nanoseconds, than a wait.
@@ -106,4 +109,31 @@ pub(crate) fn sleep(
             false => Err(Stop::TimedOut),
         }
     }
+}
+
+/// The event loop that runs on this thread, if one does.
+pub(crate) fn running_loop(py: Python<'_>) -> PyResult<Option<Bound<'_, PyAny>>> {
+    static ASK: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    static MODULES: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+    let ask = match ASK.get(py) {
+        Some(ask) => ask,
+        None => {
+            let modules = MODULES.get_or_try_init(py, || {
+                let modules = py.import("sys")?.getattr("modules")?;
+                Ok::<_, PyErr>(modules.cast_into::<PyDict>()?.unbind())
+            })?;
+            // It takes long to import, and until somebody has, no loop runs.
+            let name = intern!(py, "asyncio.events");
+            if !modules.bind(py).contains(name)? {
+                return Ok(None);
+            }
+            // Another thread may be importing it, which this waits for.
+            let module = py.import(name)?;
+            ASK.get_or_try_init(py, || {
+                Ok::<_, PyErr>(module.getattr("_get_running_loop")?.unbind())
+            })?
+        }
+    };
+    let running = ask.bind(py).call0()?;
+    Ok((!running.is_none()).then_some(running))
 }

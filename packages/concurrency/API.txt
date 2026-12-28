@@ -7,6 +7,8 @@ class aloy.concurrency.CancelToken(*, timeout=None)
     remaining: getset_descriptor
     def wait(self, /, timeout=None)
 class aloy.concurrency.Channel(capacity=None, *, overflow='wait')
+    def __aiter__(self)
+    def __anext__(self)
     def __bool__(self, /)
     def __class_getitem__(cls, item, /)
     __contains__: NoneType
@@ -19,8 +21,11 @@ class aloy.concurrency.Channel(capacity=None, *, overflow='wait')
     def close(self, /)
     closed: getset_descriptor
     def receive(self, /, *, timeout=None)
+    def receive_async(self, *, timeout=None)
     def receive_many(self, /, limit, *, timeout=None)
+    def receive_many_async(self, limit, *, timeout=None)
     def send(self, /, value, *, timeout=None)
+    def send_async(self, value, *, timeout=None)
 class aloy.concurrency.ChannelClosed(...)
     extends builtins.RuntimeError
 aloy.concurrency.__version__: str

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aloy_concurrency_core::channel::{Channel, Overflow, ReceiveError, SendError};
-use aloy_concurrency_core::wait::{Place, Wake};
+use aloy_concurrency_core::wait::{Place, Waiter, Wake};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 
@@ -50,20 +50,20 @@ fn channel((capacity, overflow): (Option<usize>, Overflow)) -> Channel<u32> {
 }
 
 /// Stands for a thread or a task. The test decides when it runs.
-struct Waiter {
+struct Bell {
     woken: AtomicBool,
     /// A task whose event loop has closed.
     gone: bool,
 }
 
-impl Wake for Waiter {
+impl Wake for Bell {
     fn wake(&self) -> bool {
         !self.gone && !self.woken.swap(true, Ordering::Relaxed)
     }
 }
 
 struct Waiting {
-    waiter: Arc<Waiter>,
+    bell: Arc<Bell>,
     place: Place,
     sends: Option<u32>,
 }
@@ -99,9 +99,14 @@ struct Record {
 
 /// One try of a waiter's call. Returns whether it is over.
 fn attempt(channel: &Channel<u32>, waiting: &mut Waiting, record: &mut Record) -> bool {
-    waiting.waiter.woken.store(false, Ordering::Relaxed);
+    waiting.bell.woken.store(false, Ordering::Relaxed);
+    let bell = waiting.bell.clone();
+    let waiter = Some(Waiter {
+        place: &mut waiting.place,
+        waker: &|| bell.clone(),
+    });
     if let Some(value) = waiting.sends {
-        match channel.send_or_wait(value, Some(&mut waiting.place)) {
+        match channel.send_or_wait(value, waiter) {
             Ok(dropped) => {
                 record.sent.push(value);
                 record.received.extend(dropped);
@@ -110,7 +115,7 @@ fn attempt(channel: &Channel<u32>, waiting: &mut Waiting, record: &mut Record) -
             Err(error) => matches!(error, SendError::Closed(_)),
         }
     } else {
-        match channel.receive_or_wait(Some(&mut waiting.place)) {
+        match channel.receive_or_wait(waiter) {
             Ok(value) => {
                 record.received.push(value);
                 true
@@ -180,10 +185,10 @@ proptest! {
         for (value, step) in (0u32..).zip(steps) {
             match step {
                 Step::Arrive { sends, gone } => {
-                    let waiter = Arc::new(Waiter { woken: AtomicBool::new(false), gone });
+                    let bell = Arc::new(Bell { woken: AtomicBool::new(false), gone });
                     let mut arrived = Waiting {
-                        place: Place::new(waiter.clone()),
-                        waiter,
+                        place: Place::default(),
+                        bell,
                         sends: sends.then_some(value),
                     };
                     if waiting.len() < WAITERS && !attempt(&channel, &mut arrived, &mut record) {
@@ -191,7 +196,7 @@ proptest! {
                     }
                 }
                 Step::Run(index) => {
-                    let ready = waiting.get(index).is_some_and(|w| w.waiter.woken.load(Ordering::Relaxed));
+                    let ready = waiting.get(index).is_some_and(|w| w.bell.woken.load(Ordering::Relaxed));
                     if ready && attempt(&channel, &mut waiting[index], &mut record) {
                         waiting.remove(index);
                     }
@@ -221,9 +226,9 @@ proptest! {
             // Each waiter still asleep has nothing to wake for, unless
             // enough others are awake to take it all.
             let of = |sends: bool| {
-                let side = waiting.iter().filter(move |w| w.sends.is_some() == sends && !w.waiter.gone);
+                let side = waiting.iter().filter(move |w| w.sends.is_some() == sends && !w.bell.gone);
                 let (awake, asleep): (Vec<_>, Vec<_>) =
-                    side.partition(|w| w.waiter.woken.load(Ordering::Relaxed));
+                    side.partition(|w| w.bell.woken.load(Ordering::Relaxed));
                 (awake.len(), asleep.len())
             };
             let (awake, asleep) = of(false);

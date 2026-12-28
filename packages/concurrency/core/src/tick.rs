@@ -2,12 +2,12 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::channel::ReceiveError;
 use crate::select::Turn;
-use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError};
+use crate::wait::{self, Attempt, Line, Place, Rest, Sleeper, WaitError, Waiter, Wake};
 
 /// The shortest time between two ticks. No receiver can keep up with less.
 pub const SHORTEST: Duration = Duration::from_micros(1);
@@ -152,11 +152,11 @@ impl Ticks {
 
     /// Puts a waiter in the line of those that are woken when it is closed.
     /// Nobody wakes them when a tick is due. Returns false if it is closed.
-    pub fn join(&self, place: &mut Place) -> bool {
+    pub fn join(&self, waiter: Waiter<'_>) -> bool {
         let mut receivers = self.receivers();
         let open = !self.is_closed();
         if open {
-            receivers.join(place);
+            receivers.join(waiter);
         }
         open
     }
@@ -164,6 +164,38 @@ impl Ticks {
     /// Takes a waiter out of the line.
     pub fn leave(&self, place: &mut Place) {
         self.receivers().leave(place);
+    }
+
+    /// Calls `visit` with what wakes each waiter, under the lock.
+    pub fn for_each_waker(&self, mut visit: impl FnMut(&dyn Wake)) {
+        self.receivers().for_each(&mut visit);
+    }
+
+    /// Takes every waiter out of the line without waking it. It is for tearing
+    /// a timer down.
+    pub fn forget_waiters(&self) -> Vec<Arc<dyn Wake>> {
+        self.receivers().all()
+    }
+
+    /// As [`try_receive`](Self::try_receive), and if no tick is due, stands in
+    /// line. The waiter must look again when it is woken, and also at the time
+    /// that [`next_due`](Self::next_due) gives.
+    ///
+    /// # Errors
+    ///
+    /// As for [`try_receive`](Self::try_receive). Unless it is
+    /// [`ReceiveError::Empty`], the waiter has left the line.
+    pub fn receive_or_wait(&self, waiter: Option<Waiter<'_>>) -> Result<u64, ReceiveError> {
+        let Some(Waiter { place, waker }) = waiter else {
+            return self.try_receive(Instant::now());
+        };
+        // It joins first, so that closing it after the look wakes the waiter.
+        self.join(Waiter { place, waker });
+        let received = self.try_receive(Instant::now());
+        if received != Err(ReceiveError::Empty) {
+            self.leave(place);
+        }
+        received
     }
 
     /// Takes the latest tick to be due, waiting for one. `sleep` is called
@@ -177,22 +209,13 @@ impl Ticks {
         &self,
         sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     ) -> Result<u64, WaitError<E>> {
-        let attempt = |mut place: Option<&mut Place>| {
-            if let Some(place) = place.as_deref_mut() {
-                self.join(place);
-            }
-            let found = match self.try_receive(Instant::now()) {
-                Ok(tick) => Attempt::Done(tick),
-                Err(ReceiveError::Closed) => Attempt::Closed,
-                Err(ReceiveError::Empty) => return Attempt::Wait(Some(self.next_due())),
-            };
-            if let Some(place) = place {
-                self.leave(place);
-            }
-            found
+        let attempt = |waiter: Option<Waiter<'_>>| match self.receive_or_wait(waiter) {
+            Ok(tick) => Attempt::Done(tick),
+            Err(ReceiveError::Closed) => Attempt::Closed,
+            Err(ReceiveError::Empty) => Attempt::Wait(Some(self.next_due())),
         };
         let ready = || self.is_closed() || self.is_due(Instant::now());
-        let stand = || wait::alone(Sleeper::exact());
+        let stand = || (Sleeper::exact(), Place::default());
         wait::wait(attempt, &ready, stand, sleep, |place| self.leave(place))
     }
 }

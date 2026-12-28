@@ -2,8 +2,8 @@
 
 Channels with `select`, atomics and locks, for threads and asyncio.
 
-> **Status: in development.** `Channel`, `select`, `tick` and `CancelToken` work
-> between threads. The rest, and the calls for asyncio, are planned for 0.1.
+> **Status: in development.** `Channel` works between threads and asyncio tasks,
+> and `select`, `tick` and `CancelToken` between threads. The rest is planned.
 
 ## Use it when
 
