@@ -27,9 +27,9 @@ _NOTHING: Any = _Nothing()
 class EmptyReadingError(LookupError):
     """Raised by asking an empty reading for its value, its age or its time.
 
-    A reading is empty until its source's first fetch succeeds. Check
-    ``reading.status`` first, or give a fallback with ``value_or``. Asking
-    costs O(1), as does raising.
+    A reading is empty until its source's first fetch succeeds, and again once
+    the value has expired. Check ``reading.status`` first, or give a fallback
+    with ``value_or``. Asking costs O(1), as does raising.
 
     >>> from aloy.polling import EmptyReadingError, Reading
     >>> try:
@@ -54,8 +54,8 @@ class Reading(Generic[_T_co]):  # noqa: UP046
     >>> reading.value, reading.age, reading.status, reading.error
     (21.5, 0.4, 'fresh', None)
 
-    An empty reading, from a source that has no value yet, has only a status
-    and an error:
+    An empty reading, from a source that has no value yet or whose value has
+    expired, has only a status and an error:
 
     >>> empty = Reading(error=TimeoutError("no reply"))
     >>> empty.status, empty.error, empty.value_or(0.0)
@@ -74,8 +74,8 @@ class Reading(Generic[_T_co]):  # noqa: UP046
     - ``age``: the seconds since then, when the reading was handed out. It is
       measured on a clock that a change of the system's time does not move.
     - ``status``: ``"fresh"``, ``"stale"`` once the value is as old as the
-      source's ``fresh_for``, or ``"empty"``. It describes the value, not
-      the last fetch.
+      source's ``fresh_for``, or ``"empty"`` if there is none or it is as old
+      as ``expires_after``. It describes the value, not the last fetch.
     - ``error``: the exception from the latest fetch if it failed, otherwise
       ``None``. A failed fetch keeps the last value, so a reading can hold
       both.

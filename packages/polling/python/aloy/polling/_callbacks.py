@@ -10,6 +10,7 @@ import heapq
 import inspect
 import itertools
 import logging
+import math
 import sys
 import threading
 import weakref
@@ -222,7 +223,7 @@ class Call:
 class Caller:
     """Calls a poller's callbacks, one at a time, in the order readings came.
 
-    It also notices when a value turns stale, for the sources that have any.
+    It also notices when a value turns stale or expires, for those sources.
     """
 
     def __init__(self, clock: Clock) -> None:
@@ -233,10 +234,11 @@ class Caller:
         # The turns to call back, as a heap: the number of a reading, how often
         # its subscription had moved by then, and the subscription.
         self.waiting: list[tuple[int, int, Subscription[Any]]] = []
-        # When a source's value may turn stale, as a heap. Each has one entry,
-        # which is put off when it falls due if a newer value has come.
+        # When a source's value may be too old to be fresh, or to be kept, as a
+        # heap. Each has one entry, which is put off when it falls due if a newer
+        # value has come.
         self.dues: list[tuple[int, int, Source[Any]]] = []
-        self.expected: set[Source[Any]] = set()
+        self.expected: dict[Source[Any], int] = {}
         self.stopped = False
         # The one that is running, or ran last.
         self.call: Call | None = None
@@ -244,7 +246,7 @@ class Caller:
         self.context = contextvars.copy_context()
 
     def open(self) -> None:
-        """Let the manual clock say when a value turns stale, if there is one."""
+        """Let the manual clock say when a value is too old, if there is one."""
         if self.by_hand is not None:
             self.by_hand.drive(self)
 
@@ -258,20 +260,25 @@ class Caller:
             self._begin_call()
 
     def expect(self, source: Source[Any], due: int) -> None:
-        """Look at a source again at that time, for a value turned stale."""
+        """Look at a source again by that time, for a value that grows too old."""
         with self.changed:
-            if source not in self.expected and not self.stopped:
-                self.expected.add(source)
-                heapq.heappush(self.dues, (due, next(_arrivals), source))
-                self._begin_watch()
+            # One look is enough, since it finds out when the next is due.
+            if self.stopped or due >= self.expected.get(source, math.inf):
+                return
+            self._forget(source)
+            self.expected[source] = due
+            heapq.heappush(self.dues, (due, next(_arrivals), source))
+            self._begin_watch()
 
     def forget(self, source: Source[Any]) -> None:
         """Look at a source no longer. O(n) for n sources."""
         with self.changed:
-            if source in self.expected:
-                self.expected.remove(source)
-                self.dues = [due for due in self.dues if due[2] is not source]
-                heapq.heapify(self.dues)
+            self._forget(source)
+
+    def _forget(self, source: Source[Any]) -> None:
+        if self.expected.pop(source, None) is not None:
+            self.dues = [due for due in self.dues if due[2] is not source]
+            heapq.heapify(self.dues)
 
     def _begin_call(self) -> None:
         """See to it that ``call_next`` is called once more."""
@@ -316,7 +323,7 @@ class Caller:
     # What a manual clock calls.
 
     def next_due(self) -> float | None:
-        """Return when a value may next turn stale."""
+        """Return when a value may next be too old."""
         with self.changed:
             return self.dues[0][0] / SECOND if self.dues else None
 
@@ -326,8 +333,8 @@ class Caller:
         with self.changed:
             while self.dues and self.dues[0][0] / SECOND <= now:
                 due, _, source = heapq.heappop(self.dues)
-                self.expected.remove(source)
-                look = functools.partial(source._look_stale, self)
+                del self.expected[source]
+                look = functools.partial(source._look, self)
                 taken.append((due / SECOND, sys.maxsize, look))
         return taken
 

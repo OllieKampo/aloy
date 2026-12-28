@@ -36,10 +36,10 @@ class aloy.polling.Reading(value=..., *, at=None, age=0.0, status='fresh', error
     status: property
     value: property
     def value_or(self, default)
-class aloy.polling.Source(fetch=None, *, interval=None, timeout=None, idle_timeout=None, cooldown=None, fresh_for=None, name=None)
+class aloy.polling.Source(fetch=None, *, interval=None, timeout=None, idle_timeout=None, cooldown=None, fresh_for=None, expires_after=None, name=None)
     extends typing.Generic
     __final__: bool
-    def __init__(self, fetch=None, *, interval=None, timeout=None, idle_timeout=None, cooldown=None, fresh_for=None, name=None)
+    def __init__(self, fetch=None, *, interval=None, timeout=None, idle_timeout=None, cooldown=None, fresh_for=None, expires_after=None, name=None)
     def __reduce__(self)
     def __repr__(self)
     def get(self, *, max_age=None, timeout=None)

@@ -17,15 +17,15 @@ A fresh local copy of remote state, with its age and status.
   once for all who ask, and `wait_for(...)` waits for one.
 - Values also arrive unasked, over MQTT or a stream, or code must act on each
   change: `push`, and `subscribe` or iterate `updates()`.
-- Devices come and go, with `poller.add` and `remove`, or are worth polling only
-  while someone looks, with `idle_timeout`.
-- You want to test such code without waiting: move a `ManualClock` by hand.
-- A service, on threads or asyncio, answers quickly from data it polls.
+- Devices come and go, with `poller.add` and `remove`, or are polled only while
+  someone looks, with `idle_timeout`. In tests, a `ManualClock` moves by hand.
+- A service, on threads or asyncio, answers quickly from data it polls. Its
+  clients cannot flood the upstream, with `cooldown`, and are never given data
+  that is too old to trust, with `expires_after`.
 
 ## Not when
 
-- You want to cache the result of a function call by its arguments: use
-  cachebox or advanced-caching.
+- You want to cache calls by their arguments: use cachebox or advanced-caching.
 - A job must run at a time of day or on a calendar: use a job scheduler.
 - Readings must be shared between processes: use an external store.
 

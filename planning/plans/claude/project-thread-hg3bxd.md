@@ -42,8 +42,8 @@ Agreed, where the design was silent:
 ## Commit points
 
 - [x] `feat(polling): keep a source's fetches apart with a cooldown`
-- [ ] `feat(polling): drop a value once it is too old to serve`
+- [x] `feat(polling): drop a value once it is too old to serve`
 
 ## Next step
 
-Write the expiry, in `Source._read` and what follows a value as it ages.
+Finish the branch: every check on all three systems, then the review.

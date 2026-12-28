@@ -76,7 +76,7 @@ class Poller:
     - ``Poller(*sources, clock=None)``: ``clock`` is a ``ManualClock``, for a
       test that moves time by hand.
     - ``wait_until_ready(timeout)``: block until every source has a value,
-      however old, and return ``True``, or ``False`` if one still has none
+      fresh or stale, and return ``True``, or ``False`` if one still has none
       after ``timeout`` seconds or when the poller stops. The ``latest()`` of
       that one says why in its ``error``. ``None`` waits for as long as it
       takes. A source that is added meanwhile is not waited for. O(n) for n
@@ -220,20 +220,26 @@ class Poller:
         if _get_running_loop() is not None:
             refuse_to_block("poller.wait_until_ready")
         with self._until_ready("wait_until_ready", timeout) as (wait, is_ready):
-            wait.block()
-            return is_ready()
+            while is_ready() is None and wait.block():
+                pass
+            return is_ready() is True
 
     async def wait_until_ready_async(self, timeout: float | None) -> bool:
         """Do as ``wait_until_ready`` does, without blocking the event loop."""
         with self._until_ready("wait_until_ready_async", timeout) as (wait, is_ready):
-            await wait.pause()
-            return is_ready()
+            while is_ready() is None and await wait.pause():
+                pass
+            return is_ready() is True
 
     @contextmanager
     def _until_ready(
         self, call: str, timeout: float | None
-    ) -> Iterator[tuple[Wait, Callable[[], bool]]]:
-        """Give a wait for each source to have a value, and what tells if so."""
+    ) -> Iterator[tuple[Wait, Callable[[], bool | None]]]:
+        """Give a wait for each source to have a value, and what tells if so.
+
+        That is to be asked before each wait, and gives ``None`` if there is
+        something to wait for.
+        """
         if timeout is not None:
             check_timeout(timeout)
         here = fetch_here.get()
@@ -244,43 +250,38 @@ class Poller:
             )
         with self._lock:
             sources = list(self._sources)
-        empty = set(sources)
+        empty: set[Source[Any]] = set()
+        ears: dict[Source[Any], Ear] = {}
 
-        def is_ready() -> bool:
-            # Others may still be taking from the set.
-            return all(
-                each not in empty or each._held.at is not None for each in sources
-            )
+        def hear(source: Source[Any], ended: object) -> bool:
+            if ended is not None and source._held.at is None:
+                return False
+            # It has a value, or will be given none.
+            empty.discard(source)
+            if not empty:
+                wait.wake()
+            return True
+
+        def is_ready() -> bool | None:
+            # A value can expire while the others are waited for.
+            missing: list[Source[Any]] = []
+            for source in sources:
+                with source._lock:
+                    has_value = not source._is_empty(source._held)
+                    if has_value or source in empty or source not in self._sources:
+                        continue
+                    if source._poller is not self or source._fetcher is None:
+                        return False
+                    ears[source] = ear = partial(hear, source)
+                    empty.add(source)
+                    source._ears[ear] = None
+                missing.append(source)
+            for source in missing:
+                source._touch()
+            return None if empty else True
 
         with Wait(self._clock, timeout) as wait:
-
-            def hear(source: Source[Any], ended: object) -> bool:
-                if ended is not None and source._held.at is None:
-                    return False
-                if ended is None and source in self._sources:
-                    # The poller has stopped.
-                    wait.wake()
-                else:
-                    empty.discard(source)
-                    if not empty:
-                        wait.wake()
-                return True
-
-            ears: dict[Source[Any], Ear] = {}
             try:
-                for source in sources:
-                    ear: Ear = partial(hear, source)
-                    with source._lock:
-                        # A source with a value, or that the poller does not
-                        # run, has no more to tell than that.
-                        runs = source._poller is self and source._fetcher is not None
-                        if not ear(source if runs else None):
-                            source._ears[ear] = None
-                            ears[source] = ear
-                if not empty:
-                    wait.wake()
-                for source in ears:
-                    source._touch()
                 yield wait, is_ready
             finally:
                 for source, ear in ears.items():
