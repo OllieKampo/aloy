@@ -431,7 +431,7 @@ def test_the_idle_timeout_is_checked() -> None:
 
 
 def test_a_read_always_wakes_a_source_however_short_its_time() -> None:
-    source = Source(time.monotonic, interval=0.01, idle_timeout=1e-9)
+    source = Source(time.monotonic, interval=0.01, timeout=LIMIT, idle_timeout=1e-9)
     with Poller(source) as poller:
         assert poller.wait_until_ready(LIMIT)
         for count in range(1, 5):
@@ -442,7 +442,8 @@ def test_a_read_always_wakes_a_source_however_short_its_time() -> None:
 
 
 def test_a_source_wakes_in_real_time() -> None:
-    source = Source(time.monotonic, interval=0.02, idle_timeout=0.05)
+    # A fetch can take longer than the interval on a machine that is busy.
+    source = Source(time.monotonic, interval=0.02, timeout=LIMIT, idle_timeout=0.05)
     with Poller(source):
         wait_until(lambda: source._asleep)
         last = source._held.number

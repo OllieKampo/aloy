@@ -306,7 +306,10 @@ def test_no_two_fetches_start_too_close_in_real_time(
         return calls
 
     source: Source[int] = Source(
-        World("threads", fetches).fetch(fetch), interval=interval, cooldown=0.02
+        World("threads", fetches).fetch(fetch),
+        interval=interval,
+        timeout=LIMIT,
+        cooldown=0.02,
     )
 
     def flood() -> None:
