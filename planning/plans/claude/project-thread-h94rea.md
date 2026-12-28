@@ -42,8 +42,8 @@ Agreed, where the design is silent:
 - [x] `feat(concurrency): add async twins to Channel`
 - [x] `feat(concurrency): add select_async, and twins to tick and CancelToken`
 - [x] `feat(concurrency): refuse to block an event loop`
-- [ ] `test(concurrency): race threads against tasks`
+- [x] `test(concurrency): race threads against tasks`
 
 ## Next step
 
-Race threads against tasks in `benches/`.
+Race the release wheels on GitHub's machines, for `benches/README.md`.

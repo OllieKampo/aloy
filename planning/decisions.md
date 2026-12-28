@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-28 · In concurrency, a task whose calls find a value each time lets the other tasks run once about 10 ms have gone by. A call with `timeout=0` never does. A tick on a task is as late as asyncio's own timers, up to 16 ms on Windows. Whether a call may block an event loop is judged by the call, not by what the channel holds, so a plain loop over a closed channel is refused too.
+  Why: a thread that sent without a pause froze every other task, and giving way costs 1%. A finer tick would take a hidden thread behind every event loop. A blocking call that fails only once the channel is empty passes its test and freezes the program later.
+
 2026-12-27 · In concurrency, `select` given only ticks and tokens keeps waiting, and does not raise `ChannelClosed`. A receiver that fell behind gets the latest tick to fall due, not the first it missed. `close()` ends a tick, and `send` on one raises `TypeError`.
   Why: `select(heartbeat, stop)` is the plainest loop on a timer that stops when told to. The time of a tick is of use only if it is recent. A loop over a tick on another thread needs an end.
 
