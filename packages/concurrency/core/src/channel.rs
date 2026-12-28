@@ -397,6 +397,9 @@ impl<T: Send> Channel<T> {
             if waiter.wake() {
                 count -= 1;
             }
+            // It can be the last that knows of an event loop, whose end runs
+            // Python code, so not under the lock either.
+            drop(waiter);
             if count == 0 {
                 return;
             }
@@ -688,6 +691,31 @@ mod tests {
             channel.give_back([4, 5].into_iter());
         });
         assert!(channel.is_empty());
+    }
+
+    #[test]
+    fn a_waiter_that_cannot_be_woken_is_dropped_outside_the_lock() {
+        struct Gone(Arc<Channel<u32>>);
+        impl Wake for Gone {
+            fn wake(&self) -> bool {
+                false
+            }
+        }
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                assert!(self.0.shared.state.try_lock().is_ok());
+            }
+        }
+        let channel = Arc::new(bounded(1));
+        for _ in 0..2 {
+            let waiter = Waiter {
+                place: &mut Place::default(),
+                waker: &|| Arc::new(Gone(Arc::clone(&channel))),
+            };
+            let received = channel.receive_or_wait(Some(waiter));
+            assert_eq!(received, Err(ReceiveError::Empty));
+        }
+        assert_eq!(channel.try_send(0), Ok(None));
     }
 
     #[test]

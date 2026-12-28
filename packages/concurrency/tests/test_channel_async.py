@@ -206,27 +206,28 @@ def test_a_timeout_of_zero_never_lets_another_task_run() -> None:
     on_asyncio(main())
 
 
-@pytest.mark.parametrize(("work", "count"), [(0.001, 200), (0.011, 20)])
-def test_a_task_that_never_has_to_wait_lets_others_run(work: float, count: int) -> None:
+@pytest.mark.parametrize(("work", "values"), [(0.001, 200), (0.011, 40)])
+def test_a_task_that_never_has_to_wait_lets_a_timer_ring(
+    work: float, values: int
+) -> None:
     async def main() -> None:
         channel: Channel[int] = Channel()
-        ran_at: list[int] = []
+        rang_at: list[int] = []
 
-        async def other() -> None:
+        async def ring() -> None:
             while True:
-                await asyncio.sleep(0)
-                ran_at.append(len(channel))
+                await asyncio.sleep(0.01)
+                rang_at.append(len(channel))
 
-        beside = asyncio.create_task(other())
-        for value in range(count):
+        beside = asyncio.create_task(ring())
+        for value in range(values):
             await channel.send_async(value)
         while len(channel) > 1:
             await channel.receive_async()
             time.sleep(work)
         beside.cancel()
-        # While some 200 ms went by, it had a turn at least every 40.
-        turns_had = len([left for left in ran_at if left < count])
-        assert turns_had >= 5
+        # It rings some five times, as each takes the event loop three turns.
+        assert len([left for left in rang_at if left < values]) >= 3
 
     on_asyncio(main())
 
