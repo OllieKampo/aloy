@@ -39,8 +39,8 @@ fn not_an_int(name: &str, object: &Bound<'_, PyAny>, error: PyErr) -> PyErr {
     }
 }
 
-/// A counter. The private compiled class behind `aloy.concurrency.AtomicInt`.
-#[pyclass(frozen, subclass, weakref, module = "aloy.concurrency._core")]
+/// A counter. Python makes this class public as it is, and adds the docstring.
+#[pyclass(frozen, subclass, weakref, module = "aloy.concurrency")]
 pub struct AtomicInt {
     /// Every access is in one order that all threads agree on, so that a
     /// program can use a counter to say that something else has been done.
