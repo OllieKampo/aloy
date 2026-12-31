@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-31 · In concurrency, `AtomicInt.add` takes its argument from Python by a function written by hand, with two short `unsafe` blocks. It does the sum for an `int`, and passes every other call on to the method that PyO3 makes. It takes `delta` by position only. This is the second use of `unsafe` in the repository, after that of 2026-12-26 for `Channel`, and it stays denied everywhere else.
+  Why: PyO3 takes longer to unpack one argument than the sum takes. Python 3.15 made its own locks a third faster, and `add` was then 1.5 times as fast as a lock around an `int`, short of the 2 it has to be. By hand it is 2.1 to 2.6 times as fast. No way without `unsafe` gained anything.
+
 2026-12-28 · In concurrency, readers and writers of an `RWLock` take turns: a waiting writer holds back new readers, and after a writer the readers that wait go before the next. To ask for a lock that the thread or task holds raises `RuntimeError`, even to read twice. There is no way to turn a read lock into a write lock. A lock is also let go once the object that took it is thrown away. An `AtomicInt` that is compared with a number raises `TypeError`, as `count += 1` does.
   Why: writers first, as the design had it, starved readers in a trial. A second read works until a writer comes in between, and then hangs. Two readers who both waited to write would wait for each other. A signal's handler that raises just as a lock is taken can keep a `with` statement from ending, as it can with `threading.Lock` on Python 3.14. `count == 5` would always be false, and hide the missing `.value`.
 

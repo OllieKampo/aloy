@@ -201,43 +201,44 @@ from three Linux machines and one of each of the others:
 ## AtomicInt and AtomicRef
 
 A program guards a value with a `threading.Lock` today. The gate is twice the
-speed of that for one thread, to add to a counter and to read a reference. The
-reference meets it everywhere. The counter meets it at the median, but misses it
-on Python 3.15 with the GIL.
+speed of that for one thread, to add to a counter and to read a reference. Both
+meet it everywhere.
 
 aloy's time in ns for one call and the loop around it, then the times of a lock
 and of cereggii as multiples of it. With four threads, the time is that of all
 their calls together divided by how many there were. Medians of nine rounds of
-the release wheels on GitHub's runners, 28 December 2026. Linux is the median
+the release wheels on GitHub's runners, 31 December 2026. Linux is the median
 of five machines and Windows of two, and Linux on ARM is one:
 
 | Race | Linux 3.14 | Linux 3.14t | Linux 3.15 | Linux 3.15t | Windows 3.14 | Windows 3.14t | Linux ARM 3.14 | Linux ARM 3.14t |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Add | 39 / 2.1 / 1.1 | 40 / 2.8 / 1.1 | 45 / 1.5 / 0.9 | 40 / 2.0 / 1.0 | 63 / 2.9 / 1.1 | 66 / 3.3 / 1.2 | 53 / 2.4 / 1.0 | 53 / 2.9 / 1.1 |
-| Add, 4 threads | 41 / 2.1 / 1.1 | 79 / 4.5 / 1.2 | 46 / 1.5 / 0.9 | 55 / 3.3 / 1.3 | 71 / 2.6 / 1.0 | 46 / 18 / 1.8 | 54 / 2.4 / 1.0 | 97 / 2.5 / 0.9 |
-| Read a counter | 25 / 2.9 / 0.7 | 25 / 3.4 / 0.7 | 33 / 1.8 / 0.6 | 25 / 2.4 / 0.8 | 36 / 4.1 / 0.9 | 47 / 3.5 / 0.8 | 33 / 3.4 / 0.6 | 38 / 3.4 / 0.6 |
-| Read a reference | 13 / 5.7 / 1.3 | 13 / 6.4 / 1.3 | 12 / 4.5 / 1.4 | 14 / 4.3 / 1.4 | 31 / 5.1 / 1.0 | 29 / 6.4 / 1.3 | 16 / 7.0 / 1.3 | 17 / 7.6 / 1.3 |
-| Read a reference, 4 threads | 14 / 5.6 / 1.3 | 66 / 3.2 / 1.6 | 13 / 4.3 / 1.4 | 72 / 2.1 / 1.5 | 26 / 6.0 / 1.3 | 96 / 6.4 / 1.1 | 19 / 6.1 / 1.3 | 72 / 2.7 / 1.0 |
-| Update a reference | 204 / 0.5 / 0.5 | 194 / 0.5 / 0.7 | 186 / 0.4 / 0.4 | 202 / 0.4 / 0.6 | 384 / 0.5 / 0.4 | 420 / 0.6 / 0.5 | 263 / 0.6 / 0.5 | 280 / 0.6 / 0.6 |
-| Update a reference, 4 threads | 189 / 0.5 / 0.5 | 1,082 / 0.3 / 0.6 | 188 / 0.4 / 0.5 | 1,091 / 0.2 / 0.6 | 397 / 0.6 / 0.4 | 1,375 / 0.7 / 0.5 | 271 / 0.6 / 0.5 | 1,021 / 0.3 / 0.6 |
+| Add | 35 / 2.8 / 1.5 | 30 / 3.7 / 1.4 | 31 / 2.2 / 1.3 | 30 / 2.6 / 1.3 | 42 / 3.9 / 1.5 | 53 / 3.6 / 1.4 | 37 / 3.4 / 1.4 | 37 / 4.3 / 1.5 |
+| Add, 4 threads | 31 / 2.9 / 1.5 | 45 / 4.2 / 1.5 | 32 / 2.2 / 1.2 | 37 / 5.2 / 2.0 | 44 / 3.7 / 1.4 | 56 / 16 / 1.6 | 39 / 3.4 / 1.4 | 78 / 3.2 / 0.9 |
+| Read a counter | 29 / 3.0 / 0.7 | 25 / 3.5 / 0.7 | 34 / 1.9 / 0.5 | 25 / 2.5 / 0.8 | 33 / 4.1 / 0.9 | 40 / 3.6 / 0.8 | 32 / 3.4 / 0.6 | 37 / 3.4 / 0.6 |
+| Read a reference | 14 / 5.2 / 1.3 | 13 / 6.8 / 1.3 | 12 / 4.7 / 1.5 | 14 / 4.4 / 1.4 | 22 / 6.4 / 1.4 | 25 / 6.1 / 1.2 | 16 / 6.9 / 1.3 | 17 / 7.5 / 1.3 |
+| Read a reference, 4 threads | 15 / 5.5 / 1.3 | 65 / 3.3 / 1.6 | 13 / 4.4 / 1.5 | 69 / 2.1 / 1.7 | 24 / 6.1 / 1.3 | 101 / 6.4 / 1.0 | 17 / 6.5 / 1.4 | 69 / 2.8 / 0.9 |
+| Update a reference | 212 / 0.5 / 0.4 | 194 / 0.5 / 0.5 | 192 / 0.4 / 0.5 | 212 / 0.4 / 0.5 | 347 / 0.5 / 0.4 | 398 / 0.5 / 0.5 | 263 / 0.5 / 0.5 | 282 / 0.6 / 0.6 |
+| Update a reference, 4 threads | 190 / 0.5 / 0.5 | 852 / 0.3 / 0.6 | 197 / 0.4 / 0.5 | 879 / 0.3 / 0.6 | 364 / 0.5 / 0.4 | 1,601 / 0.7 / 0.4 | 271 / 0.6 / 0.5 | 995 / 0.3 / 0.5 |
 
-- **Python 3.15 made its own lock faster.** With the GIL, a lock took 1.4 to 1.8
-  times as long as `add` there, and 1.8 to 2.4 times without it. Before 3.15 it
-  took 2.0 to 3.3 times. On one machine `with lock: count += 1` took 71 ns
-  on 3.14 and 52 on 3.15, and `add` 30 and 31. Even `set.add(1)`, which has no
-  other work to do than to call C, took 18, so little is left to gain.
-- **The counter and cereggii's are level.** With one thread, cereggii took 0.8 to
-  1.3 times as long to add. To read a counter it took 0.5 to 0.9 times as long.
+- **Python 3.15 made its own lock faster.** With the GIL, a lock took 2.1 to 2.6
+  times as long as `add` there, and 2.7 to 3.9 times on 3.14. Without the GIL it
+  took 2.6 to 4.3 times.
+- **`add` needs a call written by hand for that.** On one machine with 3.15,
+  a lock took 78 ns, `add` 54 as PyO3 calls it, and 38 as `src/atomic.rs` does,
+  with two `unsafe` blocks. Most of the difference is what PyO3 needs to unpack
+  one argument. `set.add(1)`, which does little more than to call C, took 28.
+- **The counter adds faster than cereggii's, and is read more slowly.** With one
+  thread, cereggii took 1.2 to 1.8 times as long to add. To read a counter it
+  took 0.5 to 0.9 times as long.
 - **To read a reference costs what an attribute does.** A plain attribute with no
-  lock took 0.6 to 1.2 times as long for one thread, and 0.9 to 2.0 times for
+  lock took 0.9 to 1.1 times as long for one thread, and 0.9 to 2.2 times for
   four. The object is in a slot of a Python class, which Python reads itself.
 - **To replace the object is what pays for that.** An `update` takes about twice
   as long as one by hand under a lock. Four threads that do nothing else, without
   the GIL, often find that another was first and call `fn` again.
-- **Macs give the same picture.** On one ARM and one Intel Mac, a lock took 2.4
-  and 2.5 times as long as `add` with the GIL on 3.14, 1.75 and 1.8 times on 3.15,
-  and at least 2.1 times without the GIL. To read a reference with one thread it
-  took at least 3.5 times as long.
+- **Macs meet the gate too.** On one ARM and one Intel Mac, a lock took 2.3 to
+  4.8 times as long as `add` with one thread, and 2.8 to 7.8 times as long to read
+  a reference.
 
 ## RWLock
 
@@ -248,8 +249,8 @@ a `threading.Lock` lets one thread read at a time.
 In *sums*, four threads each add up a dictionary of their own, of 20 numbers in
 about 0.1 µs or of 1,000 in about 4. In *waits*, four threads each hold the lock
 to read for 0.2 ms without the GIL, as if they waited for a file, and a fifth
-writes ten times. The figures are as above, from the same machines, and the rivals
-are readerwriterlock and `threading.Lock`. On a task they are aiorwlock and
+writes ten times. The figures are as above, from as many machines on 28 December
+2026, and the rivals are readerwriterlock and `threading.Lock`. On a task they are aiorwlock and
 `asyncio.Lock`:
 
 | Race | Linux 3.14 | Linux 3.14t | Linux 3.15 | Linux 3.15t | Windows 3.14 | Windows 3.14t | Linux ARM 3.14 | Linux ARM 3.14t |

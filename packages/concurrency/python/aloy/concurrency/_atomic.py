@@ -35,7 +35,7 @@ class AtomicInt(_core.AtomicInt):
     Use it to count across threads, such as for requests served or jobs left,
     or to hand out numbers. ``count += 1`` on a plain ``int`` reads and writes
     in two steps, and loses what other threads add in between. A lock around it
-    works too, and takes about twice as long.
+    works too, and takes two to four times as long.
 
     >>> import threading
     >>> served = AtomicInt()
