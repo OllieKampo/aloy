@@ -98,7 +98,7 @@ class Fetch:
 
     def fail(self, error: BaseException) -> None:
         """Store the error beside the last value, unless the fetch is over."""
-        self._settle(self._failed(error))
+        self._settle(self._failed(error), error)
 
     def expire(self) -> bool:
         """End the fetch as failed, unless it is over, because its time is up."""
@@ -114,7 +114,7 @@ class Fetch:
             self.hangs = not self.cancels
             if self.left is not None:
                 self.left.hangs = True
-            self._store(self._failed(error))
+            self._store(self._failed(error), error)
             return True
 
     def abandon(self) -> None:
@@ -127,19 +127,35 @@ class Fetch:
             error=error, order=self.began, news=held.news + 1
         )
 
-    def _settle(self, change: Callable[[Held], Held]) -> None:
-        with self.source._lock:
+    def _settle(
+        self, change: Callable[[Held], Held], error: BaseException | None = None
+    ) -> None:
+        source = self.source
+        with source._lock:
             # The function has returned, so a poller that takes the source from
             # now on can call it, though this thread has yet to clear up.
-            if self.source._running is self:
-                self.source._running = None
+            if source._running is self:
+                source._running = None
+                vitals = source._vitals
+                if vitals.stuck is not None:
+                    # It holds up no more polls, nor one that is due just now.
+                    failures = source._failures(vitals, ago=1)
+                    source._vitals = vitals._replace(failures=failures, stuck=None)
             if not self.over:
-                self._store(change)
+                self._store(change, error)
 
-    def _store(self, change: Callable[[Held], Held]) -> None:
+    def _store(
+        self, change: Callable[[Held], Held], error: BaseException | None = None
+    ) -> None:
         self.over = True
-        held = self.source._held
-        self.source._change(held if self.outdated else change(held), self)
+        source, began = self.source, self.began[0]
+        held = source._held if self.outdated else change(source._held)
+        took = self.clock.now() - began
+        # Until its function returns, it holds up each poll that is due after now.
+        last_due = began + took // source._every * source._every
+        stuck = last_due if self.expired else None
+        source._note(held, stuck, took / SECOND, error)
+        source._change(held, self)
 
     def will_do(self, enough: Callable[[], bool] | None) -> bool:
         """Return whether what comes of it is new enough for a call."""
@@ -182,12 +198,15 @@ class Lane:
     def take(self, source: Source[Any], rank: int) -> None:
         """Poll a source from now on, once no earlier fetch of it is running."""
         with self.lock:
-            source._fetcher = self
-            fetch = None
+            fetch = stuck = None
             with source._lock:
                 left = source._running
                 if left is not None:
                     left.heir = fetch = Fetch(source, self, left)
+                    if left.hangs:
+                        # The first poll is due now, and is missed.
+                        stuck = self.clock.now() - source._every
+                source._join(self, stuck)
             self._schedule(source, rank, self.now() if fetch is None else NEVER)
             # It starts awake, as if it were read now.
             source._read_at = self.clock.now()
@@ -281,7 +300,7 @@ class Lane:
             with entry._lock:
                 if entry not in self.wanted and not entry._is_wanted(due * SECOND):
                     # It has no more polls until it is read.
-                    entry._asleep = True
+                    entry._sleep(True)
                     self.schedule.remove(key)
                     return None
                 if entry._cooled - self.clock.now() > MOMENT:
@@ -337,7 +356,9 @@ class Lane:
 
     def _schedule(self, source: Source[Any], rank: int, due: float) -> int:
         """Poll a source from then on, or from the end of its cooldown."""
-        source._asleep = False
+        if source._asleep:
+            with source._lock:
+                source._sleep(False)
         due = max(due, source._cooled / SECOND)
         key = self.schedule.add(source._interval, due)
         self.entries[key] = (rank, source)

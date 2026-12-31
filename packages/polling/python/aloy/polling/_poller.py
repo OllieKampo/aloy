@@ -7,6 +7,7 @@ import atexit
 import itertools
 import threading
 from asyncio import _get_running_loop
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
 from functools import partial
@@ -15,6 +16,7 @@ from typing import Any, Self, final
 
 from aloy.polling._callbacks import LoopCaller, ThreadCaller
 from aloy.polling._clock import REAL_CLOCK, Clock, fetch_here
+from aloy.polling._health import Health, SourceHealth
 from aloy.polling._lanes import Lane, LoopLane, ThreadLane
 from aloy.polling._manual_clock import ManualClock
 from aloy.polling._source import Ear, NoFetcher, Source
@@ -84,6 +86,8 @@ class Poller:
       sources.
     - ``wait_until_ready_async(timeout)``: the same, awaited. Use it on a
       running event loop, where the other raises ``RuntimeError``.
+    - ``health()``: how every source is doing, as a ``Health``, for a probe or a
+      dashboard. It is no read of any source. O(n).
     - ``add(source)``: run a source as well. If the poller is running, that
       begins at once. A source that it has already is left as it is. O(log n).
     - ``remove(source)``: run a source no longer, or raise ``KeyError`` if the
@@ -234,6 +238,22 @@ class Poller:
                     return is_ready() is True
             return ready
 
+    def health(self) -> Health:
+        """Return how every source is doing, which is no read of any."""
+        with self._lock:
+            sources = list(self._sources)
+        ready = all(not source._is_empty(source._held) for source in sources)
+        named: dict[str, SourceHealth] = {}
+        # How many had each name before.
+        seen: Counter[str] = Counter()
+        for source in sources:
+            name = source._name
+            while name in named:
+                seen[source._name] += 1
+                name = f"{source._name} ({seen[source._name] + 1})"
+            named[name] = source.health()
+        return Health(ready=ready, sources=named)
+
     @contextmanager
     def _until_ready(
         self, call: str, timeout: float | None
@@ -330,7 +350,8 @@ class Poller:
         source._attach(self._caller)
         lane: Lane | None = None
         if source._fetch is None:
-            source._fetcher = NoFetcher()
+            with source._lock:
+                source._join(NoFetcher())
         elif source._is_async:
             lane = self._loop = self._loop or LoopLane(self._clock)
         else:

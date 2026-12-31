@@ -1,5 +1,22 @@
 class aloy.polling.EmptyReadingError(...)
     extends builtins.LookupError
+class aloy.polling.Health(*, ready, sources)
+    __dataclass_fields__: dict
+    __dataclass_params__: _DataclassParams
+    def __delattr__(self, name)
+    def __eq__(self, other)
+    __final__: bool
+    def __getstate__(self)
+    def __hash__(self)
+    def __init__(self, *, ready, sources)
+    __match_args__: tuple
+    def __repr__(self)
+    def __setattr__(self, name, value)
+    def __setstate__(self, state)
+    def as_dict(self)
+    ok: property
+    ready: member_descriptor
+    sources: member_descriptor
 class aloy.polling.ManualClock()
     __final__: bool
     def __init__(self)
@@ -19,6 +36,7 @@ class aloy.polling.Poller(*sources, clock=None)
     def __reduce__(self)
     def __repr__(self)
     def add(self, source)
+    def health(self)
     def remove(self, source)
     def wait_until_ready(self, timeout)
     def wait_until_ready_async(self, timeout)
@@ -44,6 +62,7 @@ class aloy.polling.Source(fetch=None, *, interval=None, timeout=None, idle_timeo
     def __repr__(self)
     def get(self, *, max_age=None, timeout=None)
     def get_async(self, *, max_age=None, timeout=None)
+    def health(self)
     def latest(self)
     name: property
     def push(self, value, *, at=None)
@@ -53,4 +72,22 @@ class aloy.polling.Source(fetch=None, *, interval=None, timeout=None, idle_timeo
     def updates(self, *, changed=False)
     def wait_for(self, predicate, *, timeout)
     def wait_for_async(self, predicate, *, timeout)
+class aloy.polling.SourceHealth(*, state, since, consecutive_failures=0, last_error=None, last_duration=None)
+    __dataclass_fields__: dict
+    __dataclass_params__: _DataclassParams
+    def __delattr__(self, name)
+    def __eq__(self, other)
+    __final__: bool
+    def __getstate__(self)
+    def __hash__(self)
+    def __init__(self, *, state, since, consecutive_failures=0, last_error=None, last_duration=None)
+    __match_args__: tuple
+    def __repr__(self)
+    def __setattr__(self, name, value)
+    def __setstate__(self, state)
+    consecutive_failures: member_descriptor
+    last_duration: member_descriptor
+    last_error: member_descriptor
+    since: member_descriptor
+    state: member_descriptor
 aloy.polling.__version__: str

@@ -34,11 +34,13 @@ from aloy.polling._clock import (
     check_seconds,
     fetch_here,
 )
+from aloy.polling._health import SourceHealth, Vitals
 from aloy.polling._reading import Reading, empty_reading, in_utc
 from aloy.polling._updates import Updates
 from aloy.polling._waits import Wait, check_max_age, check_timeout, refuse_to_block
 
 if TYPE_CHECKING:
+    from aloy.polling._health import _State
     from aloy.polling._lanes import Fetch
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
@@ -294,6 +296,9 @@ class Source(Generic[_T]):  # noqa: UP046
       poller runs. With no ``fetch``, one that is made after that waits for the
       next push. It is also an async context manager, which closes it. O(1) for
       each reading.
+    - ``health()``: how the source is doing, as a ``SourceHealth``: whether its
+      fetches work, since when, and how many have failed in a row. It is no
+      read, so monitoring does not keep a source awake. O(1).
     - ``subscribe(callback, *, changed=False)``: call ``callback(reading)`` for
       the stored reading and then for each that comes, as with ``updates`` but
       for every one, as it was when it came. The poller calls back on a thread
@@ -406,6 +411,8 @@ class Source(Generic[_T]):  # noqa: UP046
         # None for a source whose values are all pushed.
         self._fetch: Any = fetch
         self._interval = self._timeout = math.inf
+        # The interval in nanoseconds, by which to count polls.
+        self._every = 1
         # How long with no read it is polled for, in nanoseconds.
         self._idle_after: int | None = None
         # The least time from one fetch to the next, in nanoseconds.
@@ -431,6 +438,7 @@ class Source(Generic[_T]):  # noqa: UP046
             )
         else:
             self._interval = self._timeout = _seconds("interval", interval)
+            self._every = max(1, round(self._interval * SECOND))
             if timeout is not None:
                 self._timeout = _seconds("timeout", timeout)
             if idle_timeout is not None:
@@ -484,6 +492,8 @@ class Source(Generic[_T]):  # noqa: UP046
         self._asleep = False
         # The streams that are open, which keep it from sleeping.
         self._streams: dict[object, weakref.ref[Updates[_T]]] = {}
+        # What is asked of its health. A read of it takes no lock either.
+        self._vitals = Vitals(REAL_CLOCK.wall())
 
     @property
     def name(self) -> str:
@@ -605,6 +615,9 @@ class Source(Generic[_T]):  # noqa: UP046
             error = held.error if order < held.order else None
             order = max(order, held.order)
             held = Held(clock, value, at, arrived, error, order, number, held.news + 1)
+            vitals = self._vitals
+            if error is None and (vitals.failures or vitals.state == "starting"):
+                self._note(held)
             is_fresh = (now - arrived) / SECOND < self._fresh_for
             self._change(held, Pushed.FRESH if is_fresh else Pushed.STALE)
 
@@ -634,6 +647,17 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._publish([subscription])
         self._touch()
         return subscription
+
+    def health(self) -> SourceHealth:
+        """Return how the source is doing, which is no read of it."""
+        vitals = self._vitals
+        return SourceHealth(
+            state=vitals.state,
+            since=vitals.since,
+            consecutive_failures=self._failures(vitals),
+            last_error=vitals.last_error,
+            last_duration=vitals.last_duration,
+        )
 
     @contextmanager
     def _watching(
@@ -953,6 +977,11 @@ class Source(Generic[_T]):  # noqa: UP046
             if due is not None:
                 caller.expect(self, due)
 
+    def _join(self, fetcher: Fetcher, stuck: int | None = None) -> None:
+        """Begin to be run by a poller. The caller holds the lock."""
+        self._fetcher = fetcher
+        self._note(self._held, stuck)
+
     def _part(self) -> None:
         """Release every call that waits, because the poller is to stop."""
         with self._lock:
@@ -961,7 +990,58 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._stops += 1
                 self._asleep = False
                 self._streams.clear()
+                self._note(self._held)
                 self._tell(None)
+
+    def _sleep(self, asleep: bool) -> None:
+        """Note whether its polls have stopped. The caller holds the lock."""
+        self._asleep = asleep
+        self._note(self._held)
+
+    def _state(self, held: Held) -> _State:
+        """Return the state that it is in if this is what it holds."""
+        if self._fetcher is None:
+            return "stopped"
+        if self._asleep:
+            return "idle"
+        if held.error is not None:
+            return "failing"
+        return "ok" if held.number > 0 else "starting"
+
+    def _failures(self, vitals: Vitals, ago: int = 0) -> int:
+        """Return how many fetches have failed in a row, polls missed included.
+
+        That is of the polls due by now, or by so many nanoseconds ago.
+        """
+        if vitals.stuck is None:
+            return vitals.failures
+        since = self._held.clock.now() - ago - vitals.stuck
+        return vitals.failures + max(0, since // self._every)
+
+    def _note(
+        self,
+        held: Held,
+        stuck: int | None = None,
+        duration: float | None = None,
+        error: BaseException | None = None,
+    ) -> None:
+        """Note how the source is doing, now that it holds this.
+
+        With a duration, a fetch has ended, and with an error it failed. The
+        caller holds the lock.
+        """
+        was, state = self._vitals, self._state(held)
+        # It holds an error for as long as its fetches fail. One that a push has
+        # made old news is not held, and does not count.
+        fails = held.error is not None
+        self._vitals = Vitals(
+            was.since if state == was.state else held.clock.wall(),
+            state,
+            self._failures(was) + (error is not None) if fails else 0,
+            was.last_error if error is None else error,
+            was.last_duration if duration is None else duration,
+            stuck if fails else None,
+        )
 
     def _listen(self, ear: Ear) -> None:
         with self._lock:

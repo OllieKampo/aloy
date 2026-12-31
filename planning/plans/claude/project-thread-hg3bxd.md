@@ -43,10 +43,10 @@ Agreed where the design was silent:
 
 ## Commit points
 
-- [ ] `feat(polling): report the health of a source and of a poller`
+- [x] `feat(polling): report the health of a source and of a poller`
 - [ ] `feat(polling): tell a hook of every fetch that finishes`
 - [ ] `feat(polling): log when a source starts to fail and recovers`
 
 ## Next step
 
-First commit point.
+The hook.
