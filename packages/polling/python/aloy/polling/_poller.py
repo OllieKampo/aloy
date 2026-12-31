@@ -353,6 +353,7 @@ class Poller:
                 # All, before any fetch starts, since it may ask for another.
                 for source, rank in self._sources.items():
                     self._take(source, rank)
+                caller.begin()
                 self._open_lanes()
                 self._taking = True
         except BaseException:

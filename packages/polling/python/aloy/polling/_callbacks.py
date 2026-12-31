@@ -289,6 +289,9 @@ class Caller:
         # its subscription had moved by then, and the subscription. The hook's
         # are numbered with them, and it never moves.
         self.waiting: list[tuple[int, int, Turn]] = []
+        # Those from before every source was there, when an older reading may be
+        # yet to come from another. None from then on.
+        self.early: list[tuple[int, int, Turn]] | None = []
         # When a source's value may be too old to be fresh, or to be kept, as a
         # heap. Each has one entry, which is put off when it falls due if a newer
         # value has come.
@@ -305,14 +308,28 @@ class Caller:
         if self.by_hand is not None:
             self.by_hand.drive(self)
 
+    def begin(self) -> None:
+        """Call back from now on, now that every source is there."""
+        with self.changed:
+            early, self.early = self.early, None
+            for turn in early or ():
+                self._add(turn)
+
     def post(self, number: int, moves: int, subscription: Subscription[Any]) -> None:
         """Have a subscription called, for a reading that waits in it."""
         with self.changed:
             if self.stopped:
                 # The reading waits for the next poller.
                 return
-            heapq.heappush(self.waiting, (number, moves, subscription))
-            self._begin_call()
+            turn = (number, moves, subscription)
+            if self.early is None:
+                self._add(turn)
+            else:
+                self.early.append(turn)
+
+    def _add(self, turn: tuple[int, int, Turn]) -> None:
+        heapq.heappush(self.waiting, turn)
+        self._begin_call()
 
     def tell(self, event: FetchEvent) -> None:
         """Have the hook called, if there is one, for a fetch that has ended."""
@@ -326,8 +343,7 @@ class Caller:
                 waiting.popleft()
                 self.hook.behind = True
             else:
-                heapq.heappush(self.waiting, (next(_arrivals), 0, self.hook))
-                self._begin_call()
+                self._add((next(_arrivals), 0, self.hook))
 
     def expect(self, source: Source[Any], due: int) -> None:
         """Look at a source again by that time, for a value that grows too old."""
