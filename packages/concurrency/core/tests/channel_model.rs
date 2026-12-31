@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aloy_concurrency_core::channel::{Channel, Overflow, ReceiveError, SendError};
-use aloy_concurrency_core::wait::{Place, Wake};
+use aloy_concurrency_core::wait::{Place, Waiter, Wake};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 
@@ -50,20 +50,20 @@ fn channel((capacity, overflow): (Option<usize>, Overflow)) -> Channel<u32> {
 }
 
 /// Stands for a thread or a task. The test decides when it runs.
-struct Waiter {
+struct Bell {
     woken: AtomicBool,
     /// A task whose event loop has closed.
     gone: bool,
 }
 
-impl Wake for Waiter {
+impl Wake for Bell {
     fn wake(&self) -> bool {
         !self.gone && !self.woken.swap(true, Ordering::Relaxed)
     }
 }
 
 struct Waiting {
-    waiter: Arc<Waiter>,
+    bell: Arc<Bell>,
     place: Place,
     sends: Option<u32>,
 }
@@ -78,6 +78,10 @@ enum Step {
     GiveUp(usize),
     /// A call that does not wait gets in first.
     Barge(Call),
+    /// A receiver takes values, and is interrupted before it can keep them.
+    Take(usize),
+    /// It gives them back.
+    GiveBack,
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -87,6 +91,8 @@ fn step() -> impl Strategy<Value = Step> {
         10 => (0..WAITERS).prop_map(Step::Run),
         4 => (0..WAITERS).prop_map(Step::GiveUp),
         10 => call().prop_map(Step::Barge),
+        2 => (1..4usize).prop_map(Step::Take),
+        4 => Just(Step::GiveBack),
     ]
 }
 
@@ -99,9 +105,14 @@ struct Record {
 
 /// One try of a waiter's call. Returns whether it is over.
 fn attempt(channel: &Channel<u32>, waiting: &mut Waiting, record: &mut Record) -> bool {
-    waiting.waiter.woken.store(false, Ordering::Relaxed);
+    waiting.bell.woken.store(false, Ordering::Relaxed);
+    let bell = waiting.bell.clone();
+    let waiter = Some(Waiter {
+        place: &mut waiting.place,
+        waker: &|| bell.clone(),
+    });
     if let Some(value) = waiting.sends {
-        match channel.send_or_wait(value, Some(&mut waiting.place)) {
+        match channel.send_or_wait(value, waiter) {
             Ok(dropped) => {
                 record.sent.push(value);
                 record.received.extend(dropped);
@@ -110,7 +121,7 @@ fn attempt(channel: &Channel<u32>, waiting: &mut Waiting, record: &mut Record) -
             Err(error) => matches!(error, SendError::Closed(_)),
         }
     } else {
-        match channel.receive_or_wait(Some(&mut waiting.place)) {
+        match channel.receive_or_wait(waiter) {
             Ok(value) => {
                 record.received.push(value);
                 true
@@ -164,6 +175,10 @@ proptest! {
                 }
             }
             prop_assert_eq!((channel.len(), channel.is_closed()), (model.len(), closed));
+            let has_value = (!closed || !model.is_empty()).then_some(!model.is_empty());
+            prop_assert_eq!(channel.has_value(), has_value);
+            let full = !closed && overflow == Overflow::Wait && capacity == Some(model.len());
+            prop_assert_eq!(channel.has_room(), !full);
         }
     }
 
@@ -177,13 +192,16 @@ proptest! {
         let channel = channel(kind);
         let mut waiting: Vec<Waiting> = Vec::new();
         let mut record = Record::default();
+        let mut held = Vec::new();
+        let mut overtaken = false;
         for (value, step) in (0u32..).zip(steps) {
+            let before = record.received.len();
             match step {
                 Step::Arrive { sends, gone } => {
-                    let waiter = Arc::new(Waiter { woken: AtomicBool::new(false), gone });
+                    let bell = Arc::new(Bell { woken: AtomicBool::new(false), gone });
                     let mut arrived = Waiting {
-                        place: Place::new(waiter.clone()),
-                        waiter,
+                        place: Place::default(),
+                        bell,
                         sends: sends.then_some(value),
                     };
                     if waiting.len() < WAITERS && !attempt(&channel, &mut arrived, &mut record) {
@@ -191,7 +209,7 @@ proptest! {
                     }
                 }
                 Step::Run(index) => {
-                    let ready = waiting.get(index).is_some_and(|w| w.waiter.woken.load(Ordering::Relaxed));
+                    let ready = waiting.get(index).is_some_and(|w| w.bell.woken.load(Ordering::Relaxed));
                     if ready && attempt(&channel, &mut waiting[index], &mut record) {
                         waiting.remove(index);
                     }
@@ -217,23 +235,36 @@ proptest! {
                     record.received.extend(taken.into_iter().flatten());
                 }
                 Step::Barge(Call::Close) => channel.close(),
+                Step::Take(limit) if held.is_empty() => {
+                    let taken = channel.try_receive_many(NonZeroUsize::new(limit).unwrap());
+                    held = taken.unwrap_or_default();
+                }
+                Step::Take(_) => {}
+                Step::GiveBack => channel.give_back(held.drain(..)),
             }
+            overtaken |= !held.is_empty() && record.received.len() > before;
             // Each waiter still asleep has nothing to wake for, unless
             // enough others are awake to take it all.
             let of = |sends: bool| {
-                let side = waiting.iter().filter(move |w| w.sends.is_some() == sends && !w.waiter.gone);
+                let side = waiting.iter().filter(move |w| w.sends.is_some() == sends && !w.bell.gone);
                 let (awake, asleep): (Vec<_>, Vec<_>) =
-                    side.partition(|w| w.waiter.woken.load(Ordering::Relaxed));
+                    side.partition(|w| w.bell.woken.load(Ordering::Relaxed));
                 (awake.len(), asleep.len())
             };
             let (awake, asleep) = of(false);
             prop_assert!(asleep == 0 || channel.len() <= awake && !channel.is_closed());
             let (awake, asleep) = of(true);
-            let room = kind.0.map_or(usize::MAX, |capacity| capacity - channel.len());
+            let room = kind.0.map_or(usize::MAX, |capacity| capacity.saturating_sub(channel.len()));
             prop_assert!(asleep == 0 || room <= awake && !channel.is_closed());
         }
+        channel.give_back(held.drain(..));
         while let Ok(value) = channel.try_receive() {
             record.received.push(value);
+        }
+        if overtaken {
+            // Later values came out before those that were given back.
+            record.received.sort_unstable();
+            record.sent.sort_unstable();
         }
         prop_assert_eq!(record.received, record.sent);
     }

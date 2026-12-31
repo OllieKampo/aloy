@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aloy_concurrency_core::channel::{Channel, Overflow, ReceiveError, SendError};
-use aloy_concurrency_core::select::{Received, Source, leave, select_or_wait, try_select};
+use aloy_concurrency_core::select::{Received, Source, leave, places, select_or_wait, try_select};
 use aloy_concurrency_core::token::Token;
-use aloy_concurrency_core::wait::{Place, Wake};
+use aloy_concurrency_core::wait::{Place, Waiter, Wake};
 use proptest::prelude::*;
 use proptest::sample::subsequence;
 use proptest::test_runner::{Config, RngSeed};
@@ -59,13 +59,13 @@ fn group() -> impl Strategy<Value = Vec<usize>> {
 }
 
 /// Stands for a thread or a task. The test decides when it runs.
-struct Waiter {
+struct Bell {
     woken: AtomicBool,
     /// A task whose event loop has closed.
     gone: bool,
 }
 
-impl Wake for Waiter {
+impl Wake for Bell {
     fn wake(&self) -> bool {
         !self.gone && !self.woken.swap(true, Ordering::Relaxed)
     }
@@ -81,7 +81,7 @@ enum Wants {
 }
 
 struct Waiting {
-    waiter: Arc<Waiter>,
+    bell: Arc<Bell>,
     wants: Wants,
     places: Vec<Place>,
     value: u32,
@@ -89,7 +89,7 @@ struct Waiting {
 
 impl Waiting {
     fn is_awake(&self) -> bool {
-        self.waiter.woken.load(Ordering::Relaxed)
+        self.bell.woken.load(Ordering::Relaxed)
     }
 
     fn receives_from(&self, channel: usize) -> bool {
@@ -159,11 +159,17 @@ impl World {
 
     /// One try of a waiter's call. Returns whether it is over.
     fn attempt(&mut self, waiting: &mut Waiting) -> bool {
-        waiting.waiter.woken.store(false, Ordering::Relaxed);
+        waiting.bell.woken.store(false, Ordering::Relaxed);
+        let bell = waiting.bell.clone();
+        let waker: &dyn Fn() -> Arc<dyn Wake> = &|| bell.clone();
         match &waiting.wants {
             Wants::Any { group, token } => {
                 let sources = self.sources(group, *token);
-                match select_or_wait(&sources, Some(&mut waiting.places)) {
+                let waiter = Waiter {
+                    place: waiting.places.as_mut_slice(),
+                    waker,
+                };
+                match select_or_wait(&sources, Some(waiter)) {
                     Ok((index, Received::Value(value))) => {
                         self.received[group[index]].push(value);
                         true
@@ -173,8 +179,11 @@ impl World {
                 }
             }
             &Wants::Room(index) => {
-                let place = Some(&mut waiting.places[0]);
-                match self.channels[index].send_or_wait(waiting.value, place) {
+                let waiter = Waiter {
+                    place: &mut waiting.places[0],
+                    waker,
+                };
+                match self.channels[index].send_or_wait(waiting.value, Some(waiter)) {
                     Ok(_) => {
                         self.sent[index].push(waiting.value);
                         true
@@ -312,9 +321,8 @@ proptest! {
         for (value, step) in (0u32..).zip(steps) {
             match step {
                 Step::Arrive { wants, gone } => {
-                    let waiter = Arc::new(Waiter { woken: AtomicBool::new(false), gone });
-                    let places = (0..=CHANNELS).map(|_| Place::new(waiter.clone())).collect();
-                    let mut arrived = Waiting { waiter, wants, places, value };
+                    let bell = Arc::new(Bell { woken: AtomicBool::new(false), gone });
+                    let mut arrived = Waiting { bell, wants, places: places(CHANNELS + 1), value };
                     if waiting.len() < WAITERS && !world.attempt(&mut arrived) {
                         waiting.push(arrived);
                     }
@@ -333,7 +341,7 @@ proptest! {
             }
             // Each waiter still asleep has nothing to wake for, unless
             // enough others are awake to take it all.
-            let reachable = || waiting.iter().filter(|waiting| !waiting.waiter.gone);
+            let reachable = || waiting.iter().filter(|waiting| !waiting.bell.gone);
             for (index, channel) in world.channels.iter().enumerate() {
                 let count = |of: &dyn Fn(&Waiting) -> bool| {
                     let (awake, asleep): (Vec<_>, Vec<_>) =

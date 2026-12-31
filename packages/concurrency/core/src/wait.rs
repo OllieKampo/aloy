@@ -4,6 +4,7 @@
 //! takes what it finds itself. So a waiter that has given up holds nothing
 //! that could be lost.
 
+use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,33 +14,40 @@ use std::time::{Duration, Instant};
 use crate::alarm::Alarm;
 
 /// Something that waits and can be woken, such as a thread or a task.
-pub trait Wake: Send + Sync {
+///
+/// It is `Any`, so that whoever makes one can find it again in a line.
+pub trait Wake: Any + Send + Sync {
     /// Wakes the waiter. Returns false if it was awake already or can no
     /// longer be reached, so that another is woken in its place.
     fn wake(&self) -> bool;
 }
 
-/// A waiter's place in one line.
+/// A waiter's place in one line. A new one has not joined the line yet.
+#[derive(Debug, Default)]
 pub struct Place {
-    waiter: Arc<dyn Wake>,
     /// Given when it first joins, and kept, so that a waiter which was woken
     /// and found nothing goes back to where it stood.
     ticket: Option<u64>,
 }
 
 impl Place {
-    /// Makes a place for a waiter that has not joined the line yet.
-    pub fn new(waiter: Arc<dyn Wake>) -> Self {
-        Self {
-            waiter,
-            ticket: None,
-        }
-    }
-
     /// Whether it stands in the line, or did until it was woken.
     pub(crate) fn has_joined(&self) -> bool {
         self.ticket.is_some()
     }
+}
+
+/// A waiter that stands in line if there is nothing for it: its place there,
+/// or its places in several, and what makes that which wakes it.
+///
+/// Only the line keeps what `waker` makes, and only for as long as the waiter
+/// stands there. So the owner of a line can tell a garbage collector all that
+/// the line refers to.
+pub struct Waiter<'a, P: ?Sized = Place> {
+    /// Its place in the line. It is for one line alone.
+    pub place: &'a mut P,
+    /// Makes that which wakes it.
+    pub waker: &'a dyn Fn() -> Arc<dyn Wake>,
 }
 
 /// The waiters for one thing, the first to come at the front.
@@ -56,14 +64,13 @@ impl Line {
     }
 
     /// Puts a waiter in line, unless it stands there already.
-    pub(crate) fn join(&mut self, place: &mut Place) {
-        let ticket = *place.ticket.get_or_insert_with(|| {
+    pub(crate) fn join(&mut self, waiter: Waiter<'_>) {
+        let ticket = *waiter.place.ticket.get_or_insert_with(|| {
             self.tickets += 1;
             self.tickets
         });
         if let Err(index) = self.find(ticket) {
-            let entry = (ticket, place.waiter.clone());
-            self.waiting.insert(index, entry);
+            self.waiting.insert(index, (ticket, (waiter.waker)()));
         }
     }
 
@@ -91,6 +98,13 @@ impl Line {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.waiting.len()
+    }
+
+    /// Calls `visit` with what wakes each waiter.
+    pub(crate) fn for_each(&self, visit: &mut dyn FnMut(&dyn Wake)) {
+        for (_, waiter) in &self.waiting {
+            visit(&**waiter);
+        }
     }
 
     /// Empties the line.
@@ -271,9 +285,9 @@ pub(crate) enum Attempt<R> {
 /// Tries until an attempt is done, resting in between. `stand` makes the
 /// sleeper and its place in line, or its places.
 pub(crate) fn wait<P, R, E>(
-    mut attempt: impl FnMut(Option<&mut P>) -> Attempt<R>,
+    mut attempt: impl FnMut(Option<Waiter<'_, P>>) -> Attempt<R>,
     ready: &(dyn Fn() -> bool + Sync),
-    stand: impl FnOnce() -> (Arc<Sleeper>, P),
+    stand: impl FnOnce() -> (Sleeper, P),
     mut sleep: impl FnMut(Rest<'_>) -> Result<(), E>,
     leave: impl FnOnce(&mut P),
 ) -> Result<R, WaitError<E>> {
@@ -285,9 +299,15 @@ pub(crate) fn wait<P, R, E>(
     }
     sleep(Rest::Spin(ready)).map_err(WaitError::GaveUp)?;
     let (sleeper, mut place) = stand();
+    let sleeper = Arc::new(sleeper);
+    let waker = || -> Arc<dyn Wake> { sleeper.clone() };
     loop {
         sleeper.reset();
-        let due = match attempt(Some(&mut place)) {
+        let waiter = Waiter {
+            place: &mut place,
+            waker: &waker,
+        };
+        let due = match attempt(Some(waiter)) {
             Attempt::Done(result) => return Ok(result),
             Attempt::Closed => return Err(WaitError::Closed),
             Attempt::Wait(due) => due,
@@ -299,47 +319,64 @@ pub(crate) fn wait<P, R, E>(
     }
 }
 
-/// Makes a place in line for a sleeper that stands in no other.
-pub(crate) fn alone(sleeper: Sleeper) -> (Arc<Sleeper>, Place) {
-    let sleeper = Arc::new(sleeper);
-    let place = Place::new(sleeper.clone());
-    (sleeper, place)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
 
-    fn place() -> Place {
-        Place::new(Arc::new(Sleeper::new()))
+    /// Joins the line, and says what stands there for the waiter.
+    fn join(line: &mut Line, place: &mut Place) -> Arc<dyn Wake> {
+        let sleeper: Arc<dyn Wake> = Arc::new(Sleeper::new());
+        let waker: &dyn Fn() -> Arc<dyn Wake> = &|| sleeper.clone();
+        line.join(Waiter { place, waker });
+        sleeper
     }
 
     #[test]
     fn a_waiter_that_rejoins_goes_back_to_where_it_stood() {
         let mut line = Line::default();
-        let (mut first, mut second) = (place(), place());
-        line.join(&mut first);
-        line.join(&mut second);
-        assert!(Arc::ptr_eq(&line.next().unwrap(), &first.waiter));
-        line.join(&mut first);
-        assert!(Arc::ptr_eq(&line.next().unwrap(), &first.waiter));
-        assert!(Arc::ptr_eq(&line.next().unwrap(), &second.waiter));
+        let (mut first, mut second) = (Place::default(), Place::default());
+        let early = join(&mut line, &mut first);
+        let late = join(&mut line, &mut second);
+        assert!(Arc::ptr_eq(&line.next().unwrap(), &early));
+        let early = join(&mut line, &mut first);
+        // It stands there already, so nothing more is made for it.
+        join(&mut line, &mut first);
+        assert!(Arc::ptr_eq(&line.next().unwrap(), &early));
+        assert!(Arc::ptr_eq(&line.next().unwrap(), &late));
         assert!(line.next().is_none());
     }
 
     #[test]
     fn leaving_says_whether_the_waiter_had_been_woken() {
         let mut line = Line::default();
-        let (mut stays, mut woken, mut never) = (place(), place(), place());
-        line.join(&mut woken);
-        line.join(&mut stays);
+        let [mut stays, mut woken, mut never] = [(); 3].map(|()| Place::default());
+        join(&mut line, &mut woken);
+        join(&mut line, &mut stays);
         line.next();
         assert!(!line.leave(&mut woken));
         assert!(line.leave(&mut stays));
         assert!(line.leave(&mut never));
         assert!(line.next().is_none());
+    }
+
+    #[test]
+    fn only_the_line_keeps_what_wakes_a_waiter() {
+        let mut line = Line::default();
+        let mut place = Place::default();
+        let sleeper = join(&mut line, &mut place);
+        let mut seen = 0;
+        line.for_each(&mut |waiter| {
+            let waiter: &dyn Any = waiter;
+            seen += usize::from(waiter.is::<Sleeper>());
+        });
+        assert_eq!((seen, Arc::strong_count(&sleeper)), (1, 2));
+        line.leave(&mut place);
+        assert_eq!(Arc::strong_count(&sleeper), 1);
+        join(&mut line, &mut place);
+        drop(line.next());
+        line.for_each(&mut |_| panic!("the line is empty"));
     }
 
     #[test]

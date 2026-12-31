@@ -1,16 +1,19 @@
 //! The binding for the channel that `tick` makes.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use aloy_concurrency_core::channel::Overflow;
+use aloy_concurrency_core::channel::{Overflow, ReceiveError};
 use aloy_concurrency_core::tick as core;
-use aloy_concurrency_core::wait::WaitError;
+use aloy_concurrency_core::wait::{Place, WaitError, Waiter, Wake};
 use pyo3::exceptions::{PyTimeoutError, PyTypeError, PyValueError};
-use pyo3::intern;
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
+use pyo3::{IntoPyObjectExt, PyTraverseError, intern};
 
 use crate::channel::{Channel, ChannelClosed, limit_from};
+use crate::task::{Call, Look, begin, raised, visit_tasks};
 use crate::waiting::{LONGEST, Stop, describe, seconds_from, sleep, timeout_from};
 
 /// Reads the `interval` of a tick, in seconds.
@@ -90,21 +93,91 @@ impl Ticks {
         Ok(known + self.core.offset(tick))
     }
 
-    fn receive_within(&self, py: Python<'_>, timeout: Option<Duration>) -> PyResult<f64> {
-        match self.core.receive_with(sleep(py, timeout)) {
+    fn receive_within(
+        &self,
+        py: Python<'_>,
+        name: &'static str,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<f64> {
+        let timeout = timeout_from(timeout)?;
+        let sleep = sleep(py, Some(name), timeout, true)?;
+        match self.core.receive_with(sleep) {
             Ok(tick) => self.time(py, tick),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
-            Err(WaitError::GaveUp(Stop::TimedOut)) => Err(PyTimeoutError::new_err(format!(
-                "no tick was due within timeout={} seconds; catch TimeoutError, or give a \
-                 timeout longer than the interval of {} seconds",
-                timeout.unwrap_or_default().as_secs_f64(),
-                self.core.interval()
-            ))),
-            Err(WaitError::Closed) => Err(ChannelClosed::new_err(
-                "the tick is closed, so no more will come; receive with `for due in tick`, \
-                 which ends here, or catch ChannelClosed",
-            )),
+            Err(WaitError::GaveUp(Stop::TimedOut)) => {
+                Err(self.not_yet(timeout.unwrap_or_default()))
+            }
+            Err(WaitError::Closed) => Err(has_ended()),
         }
+    }
+
+    fn not_yet(&self, timeout: Duration) -> PyErr {
+        PyTimeoutError::new_err(format!(
+            "no tick was due within timeout={} seconds; catch TimeoutError, or give a \
+             timeout longer than the interval of {} seconds",
+            timeout.as_secs_f64(),
+            self.core.interval()
+        ))
+    }
+
+    fn refuse(value: &Bound<'_, PyAny>) -> PyErr {
+        PyTypeError::new_err(format!(
+            "a tick cannot be sent to, but got {}; it receives from the clock alone, so make \
+             a Channel() for values of your own, also to stand in for a tick in a test",
+            describe(value)
+        ))
+    }
+}
+
+fn has_ended() -> PyErr {
+    ChannelClosed::new_err(
+        "the tick is closed, so no more will come; loop over the tick, which ends here, or \
+         catch ChannelClosed",
+    )
+}
+
+/// A task that receives a tick.
+struct Receiving {
+    ticks: Py<Ticks>,
+    place: Place,
+    /// Whether it gives a list, as `receive_many_async` does.
+    many: bool,
+}
+
+impl Call for Receiving {
+    fn look(
+        &mut self,
+        py: Python<'_>,
+        waker: Option<&dyn Fn() -> Arc<dyn Wake>>,
+    ) -> PyResult<Look> {
+        let ticks = self.ticks.get();
+        let place = &mut self.place;
+        let waiter = waker.map(|waker| Waiter { place, waker });
+        match ticks.core.receive_or_wait(waiter) {
+            Ok(tick) => {
+                let time = ticks.time(py, tick)?;
+                let received = if self.many {
+                    [time].into_py_any(py)
+                } else {
+                    time.into_py_any(py)
+                };
+                received.map(Look::Found)
+            }
+            Err(ReceiveError::Empty) => Ok(Look::Nothing(Some(ticks.core.next_due()))),
+            Err(ReceiveError::Closed) => Err(has_ended()),
+        }
+    }
+
+    fn leave(&mut self, _py: Python<'_>) {
+        self.ticks.get().core.leave(&mut self.place);
+    }
+
+    fn time_out(&self, _py: Python<'_>, timeout: Duration) -> PyResult<Py<PyAny>> {
+        Err(self.ticks.get().not_yet(timeout))
+    }
+
+    fn visit(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.ticks)
     }
 }
 
@@ -127,11 +200,7 @@ impl Ticks {
     #[pyo3(signature = (value, *, timeout = None))]
     fn send(&self, value: &Bound<'_, PyAny>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         let _ = timeout;
-        Err(PyTypeError::new_err(format!(
-            "a tick cannot be sent to, but got {}; it receives from the clock alone, so make \
-             a Channel() for values of your own, also to stand in for a tick in a test",
-            describe(value)
-        )))
+        Err(Self::refuse(value))
     }
 
     /// Take the latest tick, waiting until one is due.
@@ -142,7 +211,7 @@ impl Ticks {
     /// Cost: O(1).
     #[pyo3(signature = (*, timeout = None))]
     fn receive(&self, py: Python<'_>, timeout: Option<&Bound<'_, PyAny>>) -> PyResult<f64> {
-        self.receive_within(py, timeout_from(timeout)?)
+        self.receive_within(py, "receive", timeout)
     }
 
     /// Take the latest tick as a list of one, waiting until one is due.
@@ -159,14 +228,57 @@ impl Ticks {
         timeout: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Vec<f64>> {
         limit_from(limit)?;
-        Ok(vec![self.receive_within(py, timeout_from(timeout)?)?])
+        Ok(vec![self.receive_within(py, "receive_many", timeout)?])
+    }
+
+    // The calls for asyncio, as those of the channel.
+
+    #[pyo3(signature = (value, timeout))]
+    fn _begin_send(
+        &self,
+        value: &Bound<'_, PyAny>,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let _ = timeout;
+        Err(Self::refuse(value))
+    }
+
+    #[pyo3(signature = (timeout))]
+    fn _begin_receive(
+        slf: &Bound<'_, Self>,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let timeout = timeout_from(timeout)?;
+        let call = Receiving {
+            ticks: slf.clone().unbind(),
+            place: Place::default(),
+            many: false,
+        };
+        begin(slf.py(), "receive_async", call, timeout)
+    }
+
+    #[pyo3(signature = (limit, timeout))]
+    fn _begin_receive_many(
+        slf: &Bound<'_, Self>,
+        limit: &Bound<'_, PyAny>,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        limit_from(limit)?;
+        let timeout = timeout_from(timeout)?;
+        let call = Receiving {
+            ticks: slf.clone().unbind(),
+            place: Place::default(),
+            many: true,
+        };
+        begin(slf.py(), "receive_many_async", call, timeout)
     }
 
     /// End the tick. Closing twice does no harm.
     ///
-    /// Cost: O(k) for k threads that wait.
-    fn close(&self) {
+    /// Cost: O(k) for k threads and tasks that wait.
+    fn close(&self) -> PyResult<()> {
         self.core.close();
+        raised()
     }
 
     /// Whether the tick has been closed.
@@ -184,7 +296,8 @@ impl Ticks {
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<f64>> {
         // A loop in C, such as that of `list(tick)`, never looks itself.
         py.check_signals()?;
-        match self.core.receive_with(sleep(py, None)) {
+        let sleep = sleep(py, None, None, true)?;
+        match self.core.receive_with(sleep) {
             Ok(tick) => self.time(py, tick).map(Some),
             Err(WaitError::GaveUp(Stop::Raised(error))) => Err(error),
             Err(_) => Ok(None),
@@ -198,5 +311,13 @@ impl Ticks {
             ""
         };
         format!("<Channel: a tick every {} s{closed}>", self.core.interval())
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit_tasks(&visit, |each| self.core.for_each_waker(each))
+    }
+
+    fn __clear__(&self) {
+        drop(self.core.forget_waiters());
     }
 }

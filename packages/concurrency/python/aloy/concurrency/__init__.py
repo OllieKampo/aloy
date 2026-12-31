@@ -8,9 +8,20 @@ example. The compiled module ``_core`` is private.
 True
 """
 
+# Waking a task needs `_task`, and is no time for an import.
+from aloy.concurrency import _task as _task
 from aloy.concurrency._cancel_token import CancelToken
 from aloy.concurrency._channel import Channel
 from aloy.concurrency._core import ChannelClosed, __version__, select
+from aloy.concurrency._select import select_async
 from aloy.concurrency._tick import tick
 
-__all__ = ["CancelToken", "Channel", "ChannelClosed", "__version__", "select", "tick"]
+__all__ = [
+    "CancelToken",
+    "Channel",
+    "ChannelClosed",
+    "__version__",
+    "select",
+    "select_async",
+    "tick",
+]

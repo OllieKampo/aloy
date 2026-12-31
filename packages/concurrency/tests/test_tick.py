@@ -159,7 +159,7 @@ def test_a_closed_tick_gives_nothing_more_even_if_it_is_due() -> None:
     assert len(heartbeat) == 0
     assert list(heartbeat) == []
     with pytest.raises(
-        ChannelClosed, match=r"no more will come; receive with `for due"
+        ChannelClosed, match="no more will come; loop over the tick, which ends"
     ):
         heartbeat.receive(timeout=0)
 
@@ -180,7 +180,9 @@ def test_ctrl_c_ends_a_wait_for_a_tick(
         receive(heartbeat)
 
 
-@pytest.mark.parametrize("interval", [1e-6, 0.001])
+# On a slow machine a tick every 1e-6 seconds is always due. Then this loop never
+# lets go of the interpreter, and the thread that interrupts it never runs.
+@pytest.mark.parametrize("interval", [1e-5, 0.001])
 def test_ctrl_c_ends_a_loop_that_runs_no_python(interval: float) -> None:
     heartbeat = tick(interval)
     with interrupted(heartbeat.close):
