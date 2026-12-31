@@ -1,5 +1,22 @@
 class aloy.polling.EmptyReadingError(...)
     extends builtins.LookupError
+class aloy.polling.FetchEvent(*, source, started, duration, error=None)
+    __dataclass_fields__: dict
+    __dataclass_params__: _DataclassParams
+    def __delattr__(self, name)
+    def __eq__(self, other)
+    __final__: bool
+    def __getstate__(self)
+    def __hash__(self)
+    def __init__(self, *, source, started, duration, error=None)
+    __match_args__: tuple
+    def __repr__(self)
+    def __setattr__(self, name, value)
+    def __setstate__(self, state)
+    duration: member_descriptor
+    error: member_descriptor
+    source: member_descriptor
+    started: member_descriptor
 class aloy.polling.Health(*, ready, sources)
     __dataclass_fields__: dict
     __dataclass_params__: _DataclassParams
@@ -26,13 +43,13 @@ class aloy.polling.ManualClock()
     def advance_async(self, seconds)
     def sleep(self, seconds)
     def sleep_async(self, seconds)
-class aloy.polling.Poller(*sources, clock=None)
+class aloy.polling.Poller(*sources, clock=None, on_fetch=None)
     def __aenter__(self)
     def __aexit__(self, kind, error, trace)
     def __enter__(self)
     def __exit__(self, kind, error, trace)
     __final__: bool
-    def __init__(self, *sources, clock=None)
+    def __init__(self, *sources, clock=None, on_fetch=None)
     def __reduce__(self)
     def __repr__(self)
     def add(self, source)

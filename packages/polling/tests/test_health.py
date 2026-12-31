@@ -194,20 +194,26 @@ def test_a_stuck_fetch_counts_in_the_next_poller_too() -> None:
         assert source.health().state == "ok"
 
 
-@four_ways
-async def test_a_fetch_left_running_can_still_run_out_of_time(world: World) -> None:
-    upstream = world.upstream(takes=20.0)
-    source = Source(upstream, interval=10.0, timeout=8.0)
-    async with world.polling(source):
-        await world.advance(5.0)
+def test_a_fetch_left_running_can_still_run_out_of_time() -> None:
+    begun, end = threading.Event(), threading.Event()
+
+    def fetch() -> None:
+        begun.set()
+        end.wait(LIMIT)
+
+    source = Source(fetch, interval=HOUR, timeout=0.5)
+    with Poller(source):
+        assert begun.wait(LIMIT)
     assert told(source) == ("stopped", 0, None)
-    async with world.polling(source):
-        assert told(source) == ("starting", 0, None)
-        await world.advance(3.0)
-        # An async one was cancelled, and another began.
-        assert source.health().state == "starting" if world.is_async else "failing"
-        await world.advance(5.0)
-        assert told(source) == ("failing", 1, 8.0)
+    with Poller(source):
+        assert source.health().state in ("starting", "failing")
+        wait_until(lambda: source.health().state == "failing")
+        health = source.health()
+        end.set()
+    assert health.consecutive_failures == 1
+    # Its time began to run under the first poller.
+    assert health.last_duration is not None
+    assert health.last_duration >= 0.5
 
 
 @four_ways

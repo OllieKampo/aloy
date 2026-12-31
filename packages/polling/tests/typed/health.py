@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from typing import Any, Literal, assert_type
 
-from aloy.polling import Health, Poller, Source, SourceHealth
+from aloy.polling import FetchEvent, Health, Poller, Source, SourceHealth
 
 
 def uses(source: Source[float], poller: Poller) -> None:
@@ -30,3 +30,20 @@ def makes() -> None:
     SourceHealth(state="fine", since=datetime.now(UTC))  # type: ignore[arg-type]
     overall = Health(ready=True, sources={"battery": made})
     overall.sources["pose"] = made  # type: ignore[index]
+
+
+def record(event: FetchEvent) -> None:
+    assert_type(event.source, Source[Any])
+    assert_type(event.started, datetime)
+    assert_type(event.duration, float)
+    assert_type(event.error, BaseException | None)
+
+
+def hooks(source: Source[float]) -> None:
+    events: list[FetchEvent] = []
+    Poller(source, on_fetch=record)
+    Poller(source, on_fetch=events.append)
+    Poller(source, on_fetch=record_name)  # type: ignore[arg-type]
+
+
+def record_name(name: str) -> None: ...

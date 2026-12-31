@@ -467,7 +467,7 @@ class Source(Generic[_T]):  # noqa: UP046
         if name is None:
             name = "pushed" if fetch is None else _name_of(fetch)
         self._name = name
-        self._is_async = fetch is not None and _is_async(fetch)
+        self._is_async = fetch is not None and is_async(fetch)
         self._held = Held(REAL_CLOCK)
         # Held to change what the source holds or who runs it, never to read.
         self._lock = threading.Lock()
@@ -635,7 +635,7 @@ class Source(Generic[_T]):  # noqa: UP046
                 f"callback must be a function of a reading, but was {callback!r}. "
                 "Pass one, as in source.subscribe(lambda reading: print(reading))"
             )
-        if _is_async(callback):
+        if is_async(callback):
             raise TypeError(
                 f"callback is an async function, {callback!r}, and is called with "
                 "nothing to await it. Use `async for reading in source.updates()`"
@@ -1110,7 +1110,8 @@ def _unbound(fetch: Callable[..., Any]) -> Callable[..., Any]:
     return fetch
 
 
-def _is_async(fetch: Callable[..., Any]) -> bool:
+def is_async(fetch: Callable[..., Any]) -> bool:
+    """Return whether calling it gives a coroutine."""
     fetch = _unbound(fetch)
     # An object can be called as an async def too, by its class's method.
     return inspect.iscoroutinefunction(fetch) or inspect.iscoroutinefunction(

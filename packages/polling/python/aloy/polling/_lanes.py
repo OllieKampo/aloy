@@ -17,6 +17,7 @@ import threading
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
 from aloy.polling._clock import (
@@ -30,6 +31,7 @@ from aloy.polling._clock import (
     start_thread,
 )
 from aloy.polling._core import Schedule
+from aloy.polling._hook import FetchEvent
 from aloy.polling._loop import polls
 from aloy.polling._source import Ear, Held, Pushed, Source
 from aloy.polling._waits import Wait
@@ -151,11 +153,20 @@ class Fetch:
         source, began = self.source, self.began[0]
         held = source._held if self.outdated else change(source._held)
         took = self.clock.now() - began
+        seconds = took / SECOND
         # Until its function returns, it holds up each poll that is due after now.
         last_due = began + took // source._every * source._every
         stuck = last_due if self.expired else None
-        source._note(held, stuck, took / SECOND, error)
+        source._note(held, stuck, seconds, error)
         source._change(held, self)
+        caller = source._caller
+        if caller is not None and caller.hook is not None:
+            started = self.clock.wall() - timedelta(seconds=seconds)
+            caller.tell(
+                FetchEvent(
+                    source=source, started=started, duration=seconds, error=error
+                )
+            )
 
     def will_do(self, enough: Callable[[], bool] | None) -> bool:
         """Return whether what comes of it is new enough for a call."""
