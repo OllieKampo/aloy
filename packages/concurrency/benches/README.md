@@ -233,9 +233,9 @@ of five machines and Windows of two, and Linux on ARM is one:
 - **To read a reference costs what an attribute does.** A plain attribute with no
   lock took 0.9 to 1.1 times as long for one thread, and 0.9 to 2.2 times for
   four. The object is in a slot of a Python class, which Python reads itself.
-- **To replace the object is what pays for that.** An `update` takes about twice
-  as long as one by hand under a lock. Four threads that do nothing else, without
-  the GIL, often find that another was first and call `fn` again.
+- **To replace the object is what pays for that.** An `update` takes two to
+  three times as long as one by hand under a lock. Four threads that do nothing
+  else, without the GIL, often find that another was first and call `fn` again.
 - **Macs meet the gate too.** On two ARM Macs and one Intel Mac, a lock took 2.3
   to 4.8 times as long as `add` with one thread, and 2.3 to 7.8 times as long to
   read a reference.
