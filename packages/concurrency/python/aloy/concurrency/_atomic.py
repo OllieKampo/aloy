@@ -64,7 +64,7 @@ class AtomicInt(_core.AtomicInt):
       ``2**63 - 1``. A larger one raises ``OverflowError``.
     - ``count.value``: the number it holds. It is read-only: ``count.value += 1``
       raises ``AttributeError``. O(1).
-    - ``add(delta)``: add a number, which may be negative, and return the new
+    - ``add(delta, /)``: add a number, which may be negative, and return the new
       value. If that does not fit in 64 bits it raises ``OverflowError``, and
       nothing changes. O(1).
     - ``set(value)``: replace the value, and return the one it replaced. O(1).

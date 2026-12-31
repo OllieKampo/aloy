@@ -6,17 +6,27 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use pyo3::basic::CompareOp;
-use pyo3::exceptions::{PyAttributeError, PyOverflowError, PyRuntimeError, PyTypeError};
+use pyo3::exceptions::{PyAttributeError, PyOverflowError, PyTypeError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::{MutexExt, PyOnceLock};
 use pyo3::types::{PyFloat, PyGenericAlias, PyInt, PyType};
 
+use crate::exit::CallToPython;
 use crate::waiting::describe;
 
 /// Reads a number that has to fit in 64 bits.
 #[inline]
 fn int_from(name: &str, object: &Bound<'_, PyAny>) -> PyResult<i64> {
+    // Anything but an int may have an `__index__` in Python.
+    let _call =
+        (!object.is_exact_instance_of::<PyInt>()).then(|| CallToPython::begin_or_stop(object.py()));
+    int_from_within(name, object)
+}
+
+/// As `int_from`, within a `CallToPython`.
+#[inline]
+fn int_from_within(name: &str, object: &Bound<'_, PyAny>) -> PyResult<i64> {
     object
         .extract::<i64>()
         .map_err(|error| not_an_int(name, object, error))
@@ -139,9 +149,10 @@ impl AtomicInt {
     ///
     /// Cost: O(1), and a call of fn for each try.
     fn update(&self, r#fn: &Bound<'_, PyAny>) -> PyResult<i64> {
+        let _call = CallToPython::begin_or_stop(r#fn.py());
         let mut value = self.value();
         loop {
-            let new = int_from("what fn returns", &r#fn.call1((value,))?)?;
+            let new = int_from_within("what fn returns", &r#fn.call1((value,))?)?;
             match self
                 .value
                 .compare_exchange(value, new, Ordering::SeqCst, Ordering::SeqCst)
@@ -247,9 +258,10 @@ pub fn quicken_add(py: Python<'_>) -> PyResult<()> {
 
 /// Adds an `int`, if the sum fits. Any other call goes on to `ADD`.
 ///
-/// PyO3 does not know that the thread is in here, and a panic in here would
-/// end the program. So this does only what cannot panic, and leaves every
-/// error to `ADD`, around which PyO3 puts its usual guards.
+/// PyO3 has no guard around this function, and a panic in here would end the
+/// program. PyO3 panics when Python has no memory left for an object, and when
+/// an error that it takes from Python was a panic before. So what Python gives
+/// goes back as it is: an object, or null when Python has set an error.
 #[allow(unsafe_code)]
 unsafe extern "C" fn quick_add(
     count: *mut ffi::PyObject,
@@ -257,30 +269,28 @@ unsafe extern "C" fn quick_add(
 ) -> *mut ffi::PyObject {
     // SAFETY: only Python calls this, so the thread holds the interpreter, and
     // the caller keeps both objects until this returns. Python looks at the
-    // type of `count` before it calls, as for a method of any class in C.
-    let (count, delta) = unsafe {
+    // type of `count` before it calls, as for a method of any class in C. The
+    // functions of Python's take live objects, and `delta` where it has to be
+    // an int is one. Each returns a new reference, or null with an error set.
+    unsafe {
         let py = Python::assume_attached();
-        let count = Borrowed::from_ptr(py, count).cast_unchecked::<AtomicInt>();
-        (count, Borrowed::from_ptr(py, delta))
-    };
-    let py = count.py();
-    let number = delta.cast_exact::<PyInt>().ok();
-    let number = number.and_then(|delta| delta.extract::<i64>().ok());
-    if let Some(Ok(sum)) = number.map(|delta| count.get().sum(delta)) {
-        let Ok(sum) = sum.into_pyobject(py);
-        return sum.into_ptr();
+        if ffi::PyLong_CheckExact(delta) != 0 {
+            let mut too_large = 0;
+            let number = ffi::PyLong_AsLongLongAndOverflow(delta, &mut too_large);
+            let count = Borrowed::from_ptr(py, count).cast_unchecked::<AtomicInt>();
+            if too_large == 0
+                && let Ok(sum) = count.get().sum(number)
+            {
+                return ffi::PyLong_FromLongLong(sum);
+            }
+        }
+        // It is there before anything can call this.
+        let Some(add) = ADD.get(py) else {
+            return ptr::null_mut();
+        };
+        let arguments = [count, delta];
+        ffi::PyObject_Vectorcall(add.as_ptr(), arguments.as_ptr(), 2, ptr::null_mut())
     }
-    let added = match ADD.get(py) {
-        Some(add) => add.bind(py).call1((count, delta)),
-        None => Err(PyRuntimeError::new_err("aloy.concurrency is not ready")),
-    };
-    added.map_or_else(
-        |error| {
-            error.restore(py);
-            ptr::null_mut()
-        },
-        Bound::into_ptr,
-    )
 }
 
 /// What changes a reference. The private compiled base of
@@ -388,6 +398,7 @@ impl AtomicRef {
         slf: &Bound<'py, Self>,
         r#fn: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let _call = CallToPython::begin_or_stop(slf.py());
         let mut value = Self::read(slf)?;
         loop {
             let new = r#fn.call1((&value,))?;

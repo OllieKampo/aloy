@@ -5,6 +5,7 @@ import gc
 import inspect
 import itertools
 import pickle
+import subprocess
 import sys
 import threading
 import weakref
@@ -21,11 +22,95 @@ from hypothesis import strategies as st
 
 from aloy.concurrency import AtomicInt, AtomicRef
 
-from .threads import finish, start
+from .threads import LONG, finish, start
 
 LARGEST = 2**63 - 1
 SMALLEST = -(2**63)
 in_64_bits = st.integers(SMALLEST, LARGEST)
+
+
+# Each is a program of its own, since a fault here would end the tests too.
+RUNS_OUT_OF_MEMORY = """
+import resource
+from aloy.concurrency import AtomicInt
+
+count = AtomicInt(1_000)
+# To put a sum into one of these takes no memory but for the sum.
+sums = [[None] for _ in range(1_000_000)]
+pages = int(open("/proc/self/statm").read().split()[0])
+limit = pages * resource.getpagesize() + 10_000_000
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+try:
+    for sum in sums:
+        sum[0] = count.add(1)
+    print("never ran out")
+except MemoryError:
+    sums.clear()
+    print("went on")
+"""
+
+HAS_A_PANIC_PASS_THROUGH = """
+from aloy.concurrency import AtomicInt
+
+count = AtomicInt()
+try:
+    count.set("1")
+except TypeError:
+    pass
+# PyO3 makes this class, and starts the panic again when it is raised.
+[Panic] = [c for c in BaseException.__subclasses__() if c.__name__ == "PanicException"]
+
+class Broken:
+    def __index__(self):
+        raise Panic("something in Rust")
+
+for call in (count.add, count.set):
+    try:
+        call(Broken())
+    except Panic:
+        print("went on")
+"""
+
+IMPORTS_IT_TWICE = """
+import sys
+
+for _ in range(2):
+    from aloy.concurrency import AtomicInt
+    count = AtomicInt()
+    print(count.add(1), count.add(True))
+    for name in [name for name in sys.modules if name.startswith("aloy")]:
+        del sys.modules[name]
+"""
+
+EXITS_WHILE_THREADS_UPDATE = """
+import threading, time
+from aloy.concurrency import AtomicInt, AtomicRef
+
+class Slow:
+    def __index__(self):
+        return sum(range(300)) and 1
+
+def again(call, argument):
+    while True:
+        call(argument)
+
+def slow(value):
+    return sum(range(300)) and value + 1
+
+count, ref = AtomicInt(), AtomicRef(0)
+for call in (count.update, ref.update):
+    threading.Thread(target=again, args=(call, slow), daemon=True).start()
+for call in (count.add, count.set):
+    threading.Thread(target=again, args=(call, Slow()), daemon=True).start()
+time.sleep(0.02)
+"""
+
+
+def run(program: str) -> tuple[int, str]:
+    result = subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True, timeout=LONG
+    )
+    return result.returncode, result.stdout + result.stderr
 
 
 def together(*targets: Callable[[], object]) -> None:
@@ -163,6 +248,20 @@ class TestAtomicInt:
             with pytest.raises((TypeError, OverflowError)):
                 count.add(wrong)
         assert errors() <= before
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="sets a limit as Linux does")
+    def test_add_raises_when_memory_runs_out(self) -> None:
+        code, output = run(RUNS_OUT_OF_MEMORY)
+        # Without the GIL, Python can have more memory in reserve than it needs.
+        gil = getattr(sys, "_is_gil_enabled", lambda: True)()
+        assert (code, output) == (0, "went on\n") or (code == 0 and not gil)
+
+    def test_a_panic_that_comes_through_add_is_raised(self) -> None:
+        code, output = run(HAS_A_PANIC_PASS_THROUGH)
+        assert (code, output.count("went on")) == (0, 2)
+
+    def test_add_is_put_in_place_once(self) -> None:
+        assert run(IMPORTS_IT_TWICE) == (0, "1 2\n1 2\n")
 
     def test_a_change_in_two_steps_is_refused(self) -> None:
         count: Any = AtomicInt(1)
@@ -341,6 +440,11 @@ atomics: list[Callable[[], AtomicInt | AtomicRef[int]]] = [
     lambda: AtomicInt(1),
     lambda: AtomicRef(1),
 ]
+
+
+def test_a_program_exits_cleanly_while_daemon_threads_update() -> None:
+    for _ in range(5):
+        assert run(EXITS_WHILE_THREADS_UPDATE) == (0, "")
 
 
 @pytest.mark.parametrize("make", atomics)

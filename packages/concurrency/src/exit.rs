@@ -33,6 +33,18 @@ impl CallToPython {
         let ends = EXITING.load(Ordering::SeqCst) && LAST.get() != Some(&thread::current().id());
         (!ends).then_some(call)
     }
+
+    /// Says that a call begins. A thread that the program may end sleeps here
+    /// for good instead, as Python 3.14 has such a thread do.
+    pub(crate) fn begin_or_stop(py: Python<'_>) -> Self {
+        Self::begin().unwrap_or_else(|| {
+            py.detach(|| {
+                loop {
+                    thread::park();
+                }
+            })
+        })
+    }
 }
 
 impl Drop for CallToPython {
