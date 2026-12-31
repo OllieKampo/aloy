@@ -121,6 +121,10 @@ class Poller:
     the block waits for the calls that are left, so a callback that hangs holds
     it up, and so it does the end of a program that never leaves the block.
 
+    The ``aloy.polling`` logger has one warning when a source starts to fail, and
+    one line when it recovers, however many fetches fail in between. A poll that
+    works logs nothing.
+
     One poller at a time runs a source: a second raises ``RuntimeError``.
     Share the sources between threads, and enter and leave the poller in one.
     It owns threads and tasks, so it does not pickle or copy.

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import functools
 import inspect
+import logging
 import math
 import threading
 import weakref
 from asyncio import _get_running_loop
 from collections import deque
 from collections.abc import Callable, Coroutine, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
 from enum import Enum
 from fractions import Fraction
@@ -42,6 +43,8 @@ from aloy.polling._waits import Wait, check_max_age, check_timeout, refuse_to_bl
 if TYPE_CHECKING:
     from aloy.polling._health import _State
     from aloy.polling._lanes import Fetch
+
+log = logging.getLogger("aloy.polling")
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
 _T = TypeVar("_T")
@@ -494,6 +497,8 @@ class Source(Generic[_T]):  # noqa: UP046
         self._streams: dict[object, weakref.ref[Updates[_T]]] = {}
         # What is asked of its health. A read of it takes no lock either.
         self._vitals = Vitals(REAL_CLOCK.wall())
+        # What to log once no lock is held: a level, a message and its detail.
+        self._unsaid: deque[tuple[int, str, object]] = deque()
 
     @property
     def name(self) -> str:
@@ -620,6 +625,7 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._note(held)
             is_fresh = (now - arrived) / SECOND < self._fresh_for
             self._change(held, Pushed.FRESH if is_fresh else Pushed.STALE)
+        self._report()
 
     def updates(self, *, changed: bool = False) -> Updates[_T]:
         """Return an async iterator over the readings, from the stored one."""
@@ -982,6 +988,17 @@ class Source(Generic[_T]):  # noqa: UP046
         self._fetcher = fetcher
         self._note(self._held, stuck)
 
+    def _report(self) -> None:
+        """Log that it has started to fail, or recovered, if it has.
+
+        The caller holds no lock, since a log can have handlers of any kind. One
+        that raises must not end the thread that polls.
+        """
+        while self._unsaid:
+            with suppress(Exception):
+                level, message, detail = self._unsaid.popleft()
+                log.log(level, message, self._name, detail)
+
     def _part(self) -> None:
         """Release every call that waits, because the poller is to stop."""
         with self._lock:
@@ -1033,11 +1050,17 @@ class Source(Generic[_T]):  # noqa: UP046
         was, state = self._vitals, self._state(held)
         # It holds an error for as long as its fetches fail. One that a push has
         # made old news is not held, and does not count.
-        fails = held.error is not None
+        fails, failures = held.error is not None, self._failures(was)
+        if fails and failures == 0:
+            message = "source %r has started to fail: %r"
+            self._unsaid.append((logging.WARNING, message, error))
+        elif failures > 0 and not fails:
+            message = "source %r has recovered. Its failures in a row were %d"
+            self._unsaid.append((logging.INFO, message, failures))
         self._vitals = Vitals(
             was.since if state == was.state else held.clock.wall(),
             state,
-            self._failures(was) + (error is not None) if fails else 0,
+            failures + (error is not None) if fails else 0,
             was.last_error if error is None else error,
             was.last_duration if duration is None else duration,
             stuck if fails else None,

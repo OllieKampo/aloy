@@ -145,6 +145,7 @@ class Fetch:
                     source._vitals = vitals._replace(failures=failures, stuck=None)
             if not self.over:
                 self._store(change, error)
+        source._report()
 
     def _store(
         self, change: Callable[[Held], Held], error: BaseException | None = None
@@ -505,6 +506,7 @@ class ThreadLane(Lane):
             fetch = self.begin(*poll)
             if fetch is not None:
                 if fetch.deadline == poll[0]:
+                    fetch.source._report()
                     fetch = None
                 else:
                     self._fetch(fetch)
@@ -664,6 +666,7 @@ class LoopLane(Lane):
             return
         if fetch.deadline == key:
             self._cancel(fetch)
+            fetch.source._report()
         else:
             running = self._fetch(key, due, fetch)
             asyncio.Task(running, loop=self.loop, eager_start=True)

@@ -45,8 +45,8 @@ Agreed where the design was silent:
 
 - [x] `feat(polling): report the health of a source and of a poller`
 - [x] `feat(polling): tell a hook of every fetch that finishes`
-- [ ] `feat(polling): log when a source starts to fail and recovers`
+- [x] `feat(polling): log when a source starts to fail and recovers`
 
 ## Next step
 
-The log.
+Finish the branch.

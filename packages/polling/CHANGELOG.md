@@ -19,6 +19,7 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 - `Source(idle_timeout=...)`, which stops polling a source that nothing has read for that long, and starts again at the next read. An open subscription or a call that waits keeps it polled.
 - `Source.health` and `Poller.health`, which say whether each source works, since when, and how many of its fetches have failed in a row. `Health.as_dict` gives plain values for a service's health endpoint. Asking is no read, so monitoring keeps no source awake.
 - `Poller(on_fetch=...)`, which is called with a `FetchEvent` for each fetch that finishes: its source, when it started, how long it took and its error. It feeds any metrics library.
+- One warning on the `aloy.polling` logger when a source starts to fail, and one line when it recovers, however many fetches fail in between.
 - `Poller.wait_until_ready`, which waits until every source has a value, and its async twin.
 - `ManualClock`, on which a test runs hours of polls, timeouts included, with no real wait.
 - `Reading`, a value with its age, the time it arrived, its status and the error of the latest fetch. An empty one raises `EmptyReadingError`.
