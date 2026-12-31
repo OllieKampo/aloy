@@ -1,10 +1,13 @@
 //! The bindings for `AtomicInt` and `AtomicRef`.
 
+use std::ffi::CString;
+use std::ptr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use pyo3::basic::CompareOp;
-use pyo3::exceptions::{PyAttributeError, PyOverflowError, PyTypeError};
+use pyo3::exceptions::{PyAttributeError, PyOverflowError, PyRuntimeError, PyTypeError};
+use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::{MutexExt, PyOnceLock};
 use pyo3::types::{PyFloat, PyGenericAlias, PyInt, PyType};
@@ -47,6 +50,18 @@ pub struct AtomicInt {
     value: AtomicI64,
 }
 
+impl AtomicInt {
+    /// Adds a number. Returns the sum, or the value it left alone, if the sum
+    /// does not fit.
+    #[inline]
+    fn sum(&self, delta: i64) -> Result<i64, i64> {
+        let sum = |value: i64| value.checked_add(delta);
+        self.value
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, sum)
+            .map(|before| before.wrapping_add(delta))
+    }
+}
+
 #[pymethods]
 impl AtomicInt {
     #[new]
@@ -81,18 +96,16 @@ impl AtomicInt {
     /// in 64 bits.
     ///
     /// Cost: O(1).
+    // `quicken_add` puts a quicker one in front of this.
+    #[pyo3(signature = (delta, /))]
     fn add(&self, delta: &Bound<'_, PyAny>) -> PyResult<i64> {
         let delta = int_from("delta", delta)?;
-        let sum = |value: i64| value.checked_add(delta);
-        self.value
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, sum)
-            .map(|before| before.wrapping_add(delta))
-            .map_err(|value| {
-                PyOverflowError::new_err(format!(
-                    "{value} + {delta} does not fit in 64 bits, so the AtomicInt still holds \
-                     {value}; keep a larger number in an AtomicRef, and change it with update()"
-                ))
-            })
+        self.sum(delta).map_err(|value| {
+            PyOverflowError::new_err(format!(
+                "{value} + {delta} does not fit in 64 bits, so the AtomicInt still holds \
+                 {value}; keep a larger number in an AtomicRef, and change it with update()"
+            ))
+        })
     }
 
     /// Replace the value. Returns the one it replaced.
@@ -192,6 +205,82 @@ impl AtomicInt {
              it; pass the AtomicInt itself to a thread, or send count.value",
         ))
     }
+}
+
+/// The `add` that PyO3 made, which takes any object and raises the errors.
+static ADD: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
+/// Puts a quicker `add` in front of the one that PyO3 made.
+///
+/// To unpack the one argument, PyO3 takes longer than the sum does. Python can
+/// hand a method its argument as it is (`METH_O`), but PyO3 has no way to ask
+/// for that, so the quicker one is written by hand.
+#[allow(unsafe_code)]
+pub fn quicken_add(py: Python<'_>) -> PyResult<()> {
+    ADD.get_or_try_init(py, || {
+        let class = py.get_type::<AtomicInt>();
+        let add = class.getattr("add")?;
+        let signature = add.getattr("__text_signature__")?;
+        let doc = format!("add{signature}\n--\n\n{}", add.getattr("__doc__")?);
+        let method = ffi::PyMethodDef {
+            ml_name: c"add".as_ptr(),
+            ml_meth: ffi::PyMethodDefPointer {
+                PyCFunction: quick_add,
+            },
+            ml_flags: ffi::METH_O,
+            ml_doc: CString::new(doc)?.into_raw(),
+        };
+        // SAFETY: the class is a type. Python keeps the pointer to `method`,
+        // which is never freed, like its texts, and names a function of the
+        // kind that its flags say. What comes back is a new reference, or null
+        // with an exception set.
+        let quick = unsafe {
+            let method = Box::into_raw(Box::new(method));
+            let quick = ffi::PyDescr_NewMethod(class.as_type_ptr(), method);
+            Bound::from_owned_ptr_or_err(py, quick)?
+        };
+        class.setattr("add", quick)?;
+        Ok(add.unbind())
+    })
+    .map(drop)
+}
+
+/// Adds an `int`, if the sum fits. Any other call goes on to `ADD`.
+///
+/// PyO3 does not know that the thread is in here, and a panic in here would
+/// end the program. So this does only what cannot panic, and leaves every
+/// error to `ADD`, around which PyO3 puts its usual guards.
+#[allow(unsafe_code)]
+unsafe extern "C" fn quick_add(
+    count: *mut ffi::PyObject,
+    delta: *mut ffi::PyObject,
+) -> *mut ffi::PyObject {
+    // SAFETY: only Python calls this, so the thread holds the interpreter, and
+    // the caller keeps both objects until this returns. Python looks at the
+    // type of `count` before it calls, as for a method of any class in C.
+    let (count, delta) = unsafe {
+        let py = Python::assume_attached();
+        let count = Borrowed::from_ptr(py, count).cast_unchecked::<AtomicInt>();
+        (count, Borrowed::from_ptr(py, delta))
+    };
+    let py = count.py();
+    let number = delta.cast_exact::<PyInt>().ok();
+    let number = number.and_then(|delta| delta.extract::<i64>().ok());
+    if let Some(Ok(sum)) = number.map(|delta| count.get().sum(delta)) {
+        let Ok(sum) = sum.into_pyobject(py);
+        return sum.into_ptr();
+    }
+    let added = match ADD.get(py) {
+        Some(add) => add.bind(py).call1((count, delta)),
+        None => Err(PyRuntimeError::new_err("aloy.concurrency is not ready")),
+    };
+    added.map_or_else(
+        |error| {
+            error.restore(py);
+            ptr::null_mut()
+        },
+        Bound::into_ptr,
+    )
 }
 
 /// What changes a reference. The private compiled base of

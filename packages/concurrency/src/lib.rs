@@ -34,6 +34,7 @@ fn core_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "ChannelClosed",
         module.py().get_type::<channel::ChannelClosed>(),
     )?;
+    atomic::quicken_add(module.py())?;
     exit::prepare(module)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add("__core_version__", aloy_concurrency_core::VERSION)?;

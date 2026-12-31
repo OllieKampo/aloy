@@ -2,6 +2,7 @@
 
 import copy
 import gc
+import inspect
 import itertools
 import pickle
 import sys
@@ -122,9 +123,46 @@ class TestAtomicInt:
             def __index__(self) -> int:
                 raise LookupError("no port")
 
-        assert AtomicInt(Port()).add(True) == 81  # type: ignore[arg-type]
-        with pytest.raises(LookupError, match="no port"):
-            AtomicInt(Broken())  # type: ignore[arg-type]
+        count = AtomicInt(Port())  # type: ignore[arg-type]
+        assert count.add(True) == 81
+        assert count.add(Port()) == 161  # type: ignore[arg-type]
+        for call in (AtomicInt, count.add):
+            with pytest.raises(LookupError, match="no port"):
+                call(Broken())  # type: ignore[arg-type]
+        assert count.value == 161
+
+    def test_add_is_a_method_like_any_other(self) -> None:
+        class Requests(AtomicInt):
+            def add(self, delta: int, /) -> int:
+                return super().add(delta * 2)
+
+        count: Any = Requests()
+        assert count.add(2) == 4
+        assert AtomicInt.add(count, 1) == 5
+        assert str(inspect.signature(AtomicInt.add)) == "(self, delta, /)"
+        assert str(AtomicInt.add.__doc__).startswith("Add a number, which may be")
+        # Its Rust trusts Python to have looked at both of these.
+        with pytest.raises(TypeError, match=r"'add' .* doesn't apply to a 'int'"):
+            AtomicInt.add(5, 1)  # type: ignore[arg-type]
+        for arguments in ((), (1, 2)):
+            with pytest.raises(TypeError, match="takes exactly one argument"):
+                AtomicInt().add(*arguments)
+        with pytest.raises(TypeError, match="takes no keyword arguments"):
+            AtomicInt().add(delta=1)  # type: ignore[call-arg]
+        assert count.value == 5
+
+    def test_an_error_of_add_goes_away_once_it_is_dealt_with(self) -> None:
+        def errors() -> int:
+            gc.collect()
+            kinds = [type(each) for each in gc.get_objects()]
+            return kinds.count(TypeError) + kinds.count(OverflowError)
+
+        count: Any = AtomicInt(1)
+        before = errors()
+        for wrong in ("1", 2**64, LARGEST):
+            with pytest.raises((TypeError, OverflowError)):
+                count.add(wrong)
+        assert errors() <= before
 
     def test_a_change_in_two_steps_is_refused(self) -> None:
         count: Any = AtomicInt(1)
