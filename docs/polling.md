@@ -407,6 +407,9 @@ overall.as_dict()                   # plain JSON types, for a health endpoint
 - **`ready` is for a readiness probe.** It asks whether every source has a value to serve. A source that is failing while it still holds a value stays ready, so one upstream outage does not take the service out of rotation. A source that is empty, at a cold start or after an expiry, is not ready.
 - **`ok` is for a dashboard or an alert.** It turns false on the first failed fetch of any source.
 - **There are no streak thresholds.** A caller who wants to ignore a single failure compares `consecutive_failures` with its own limit.
+- **A fetch that hangs goes on counting.** A blocking fetch that timed out and still runs holds up the source's later polls. Each poll missed counts in `consecutive_failures`, or a dead upstream would show one failure for ever.
+- **Counts outlast the poller.** A source keeps them when its poller starts again. If it had succeeded it is then `ok` at once, and not `starting`.
+- **Names are made unique.** A second source of the same name is `"name (2)"` in `sources`.
 - **`as_dict()` is safe to serialise.** It holds strings, numbers, booleans and `None`, with no `nan` or `inf`, and each error as its type and message.
 
 A poller's `on_fetch` hook is the route to metrics. It is called once for each fetch that finishes, whether it worked or not.
@@ -429,7 +432,9 @@ poller = Poller(fleet, jobs, summary, on_fetch=record)
 | `error` | The exception if it failed, otherwise `None` |
 
 - **One hook serves any metrics library.** A Prometheus histogram and an OpenTelemetry span are each a few lines in a recipe, and the package depends on neither.
-- **There is no callback for transitions.** `subscribe(callback, changed=True)` already reports a source that starts to fail or recovers, and the `aloy.polling` logger records the same transitions.
+- **A timeout is told as it happens, and once.** What becomes of the fetch later is not told, and neither is a fetch that was cut short because the poller stopped or removed its source: that says nothing about the upstream.
+- **It runs as a callback does.** The poller calls it on the thread, or the event loop, that calls back its subscribers, one call at a time and in order. What it raises is logged.
+- **There is no callback for transitions.** `subscribe(callback, changed=True)` already reports a source that starts to fail or recovers, and the `aloy.polling` logger records the same transitions: one `WARNING` with the error, and no traceback, as a source starts to fail, and one `INFO` as it recovers.
 
 ## Polling only while the data is wanted
 

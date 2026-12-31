@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2026-12-31
 
 **Goal:** [limits and health](../../roadmaps/polling-limits-health.md), phase 2
 
@@ -15,7 +15,7 @@ when a source starts to fail or recovers.
 - **In:** `SourceHealth`, `Health` and `FetchEvent`, as designed.
 - **Out:** metrics recipes, groups and `max_keys`.
 
-Proposed, where the design is silent:
+Agreed where the design was silent:
 
 - A blocking fetch that timed out and still runs holds up later polls. Each
   poll missed counts in `consecutive_failures`, or a dead upstream shows
@@ -25,7 +25,7 @@ Proposed, where the design is silent:
 - A source keeps its counts when its poller restarts. If it had succeeded, it
   is `ok` at once, not `starting`.
 - In `poller.health()`, a second source of the same name is `"name (2)"`.
-- Failing logs one `WARNING` with the error but no traceback, and recovering
+- Failing logs one `WARNING` with the error, no traceback, and recovering
   one `INFO`.
 
 ## Acceptance criteria
@@ -49,4 +49,4 @@ Proposed, where the design is silent:
 
 ## Next step
 
-Agree this plan.
+First commit point.

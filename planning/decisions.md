@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-31 · In polling, a blocking fetch that timed out and still runs adds one to `consecutive_failures` for each poll that it holds up. `on_fetch` hears of a timeout once, as it happens, and not of a fetch cut short because its poller stopped or removed the source. A source keeps its counts when its poller starts again. In `poller.health()`, a second source of the same name is `"name (2)"`. A source that starts to fail logs one `WARNING` with the error and no traceback, and one that recovers logs one `INFO`.
+  Why: a dead upstream that never answers would otherwise show one failure for ever, and pass any limit on failures in a row. A deployment that stops a poller is no fault of the upstream, and must not raise an alert. Two sources of one name must both be seen. An outage of an hour is two lines in a log, not thousands.
+
 2026-12-28 · In concurrency, a task whose calls find a value each time lets the other tasks run once about 10 ms have gone by. A call with `timeout=0` never does. A tick on a task is as late as asyncio's own timers, up to 16 ms on Windows. Whether a call may block an event loop is judged by the call, not by what the channel holds, so a plain loop over a closed channel is refused too.
   Why: a thread that sent without a pause froze every other task, and giving way costs 1%. A finer tick would take a hidden thread behind every event loop. A blocking call that fails only once the channel is empty passes its test and freezes the program later.
 
