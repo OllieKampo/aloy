@@ -409,6 +409,7 @@ overall.as_dict()                   # plain JSON types, for a health endpoint
 - **There are no streak thresholds.** A caller who wants to ignore a single failure compares `consecutive_failures` with its own limit.
 - **A fetch that hangs goes on counting.** A blocking fetch that timed out and still runs holds up the source's later polls. Each poll missed counts in `consecutive_failures`, or a dead upstream would show one failure for ever.
 - **Counts outlast the poller.** A source keeps them when its poller starts again. If it had succeeded it is then `ok` at once, and not `starting`.
+- **A fetch that a push overtook is no failure.** Its error is dropped, as the reading's is, so the source stays `ok`. It is still the latest fetch, so `last_error`, `last_duration` and `on_fetch` have it.
 - **Names are made unique.** A second source of the same name is `"name (2)"` in `sources`.
 - **`as_dict()` is safe to serialise.** It holds strings, numbers, booleans and `None`, with no `nan` or `inf`, and each error as its type and message.
 
@@ -433,7 +434,7 @@ poller = Poller(fleet, jobs, summary, on_fetch=record)
 
 - **One hook serves any metrics library.** A Prometheus histogram and an OpenTelemetry span are each a few lines in a recipe, and the package depends on neither.
 - **A timeout is told as it happens, and once.** What becomes of the fetch later is not told, and neither is a fetch that was cut short because the poller stopped or removed its source: that says nothing about the upstream.
-- **It runs as a callback does.** The poller calls it on the thread, or the event loop, that calls back its subscribers, one call at a time and in order. What it raises is logged.
+- **It runs as a callback does.** The poller calls it on the thread, or the event loop, that calls back its subscribers, one call at a time and in order. What it raises is logged. It must be a plain function, and it loses the oldest event when 1,000 wait for it.
 - **There is no callback for transitions.** `subscribe(callback, changed=True)` already reports a source that starts to fail or recovers, and the `aloy.polling` logger records the same transitions: one `WARNING` with the error, and no traceback, as a source starts to fail, and one `INFO` as it recovers.
 
 ## Polling only while the data is wanted

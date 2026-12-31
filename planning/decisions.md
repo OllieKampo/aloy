@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2026-12-31 · In polling, a fetch that a push overtook counts as no failure, though `last_error`, `last_duration` and `on_fetch` still have it. A blocking fetch that is stuck as its poller starts again has missed the first poll there too. `on_fetch` must be a plain function, and it loses the oldest event when 1,000 wait. `SourceHealth`, `Health` and `FetchEvent` can be made by hand.
+  Why: what a source reports has to agree with its reading, which drops that error, while a program's metrics are about the upstream. A slow hook must not fill the memory, and a coroutine that nothing awaits would be lost. A service's health endpoint needs a test with no poller.
+
 2026-12-31 · In polling, a blocking fetch that timed out and still runs adds one to `consecutive_failures` for each poll that it holds up. `on_fetch` hears of a timeout once, as it happens, and not of a fetch cut short because its poller stopped or removed the source. A source keeps its counts when its poller starts again. In `poller.health()`, a second source of the same name is `"name (2)"`. A source that starts to fail logs one `WARNING` with the error and no traceback, and one that recovers logs one `INFO`.
   Why: a dead upstream that never answers would otherwise show one failure for ever, and pass any limit on failures in a row. A deployment that stops a poller is no fault of the upstream, and must not raise an alert. Two sources of one name must both be seen. An outage of an hour is two lines in a log, not thousands.
 
