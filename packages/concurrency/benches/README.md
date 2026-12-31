@@ -236,9 +236,9 @@ of five machines and Windows of two, and Linux on ARM is one:
 - **To replace the object is what pays for that.** An `update` takes about twice
   as long as one by hand under a lock. Four threads that do nothing else, without
   the GIL, often find that another was first and call `fn` again.
-- **Macs meet the gate too.** On one ARM and one Intel Mac, a lock took 2.3 to
-  4.8 times as long as `add` with one thread, and 2.8 to 7.8 times as long to read
-  a reference.
+- **Macs meet the gate too.** On two ARM Macs and one Intel Mac, a lock took 2.3
+  to 4.8 times as long as `add` with one thread, and 2.3 to 7.8 times as long to
+  read a reference.
 
 ## RWLock
 
