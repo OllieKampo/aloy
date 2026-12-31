@@ -87,11 +87,11 @@ class Fetch:
     def succeed(self, value: Any) -> None:
         """Store the value, unless the fetch is over already."""
         self._settle(
-            lambda held: Held(
+            lambda held, now: Held(
                 self.clock,
                 value,
                 self.clock.wall(),
-                self.clock.now(),
+                now,
                 order=self.began,
                 number=held.number + 1,
                 news=held.news + 1,
@@ -124,13 +124,13 @@ class Fetch:
         with self.source._lock:
             self.over = True
 
-    def _failed(self, error: BaseException) -> Callable[[Held], Held]:
-        return lambda held: held._replace(
+    def _failed(self, error: BaseException) -> Callable[[Held, int], Held]:
+        return lambda held, _: held._replace(
             error=error, order=self.began, news=held.news + 1
         )
 
     def _settle(
-        self, change: Callable[[Held], Held], error: BaseException | None = None
+        self, change: Callable[[Held, int], Held], error: BaseException | None = None
     ) -> None:
         source = self.source
         with source._lock:
@@ -145,29 +145,30 @@ class Fetch:
                     source._vitals = vitals._replace(failures=failures, stuck=None)
             if not self.over:
                 self._store(change, error)
-        source._report()
+        if source._unsaid:
+            source._report()
 
     def _store(
-        self, change: Callable[[Held], Held], error: BaseException | None = None
+        self, change: Callable[[Held, int], Held], error: BaseException | None = None
     ) -> None:
         self.over = True
-        source, began = self.source, self.began[0]
-        held = source._held if self.outdated else change(source._held)
-        took = self.clock.now() - began
-        seconds = took / SECOND
-        # Until its function returns, it holds up each poll that is due after now.
-        last_due = began + took // source._every * source._every
-        stuck = last_due if self.expired else None
-        source._note(held, stuck, seconds, error)
+        source, began, now = self.source, self.began[0], self.clock.now()
+        held = source._held if self.outdated else change(source._held, now)
+        source._took = took = now - began
+        if error is not None or source._awaits_success:
+            # One that has run out of time holds up each poll that is due after
+            # this, until its function returns.
+            last_due = began + took // source._every * source._every
+            source._note(held, last_due if self.expired else None, error)
         source._change(held, self)
         caller = source._caller
         if caller is not None and caller.hook is not None:
+            seconds = took / SECOND
             started = self.clock.wall() - timedelta(seconds=seconds)
-            caller.tell(
-                FetchEvent(
-                    source=source, started=started, duration=seconds, error=error
-                )
+            event = FetchEvent(
+                source=source, started=started, duration=seconds, error=error
             )
+            caller.tell(event)
 
     def will_do(self, enough: Callable[[], bool] | None) -> bool:
         """Return whether what comes of it is new enough for a call."""

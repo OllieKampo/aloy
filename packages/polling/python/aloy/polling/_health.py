@@ -15,13 +15,15 @@ if TYPE_CHECKING:
 
 
 class Vitals(NamedTuple):
-    """What a source notes of itself. It is replaced whole, as ``Held`` is."""
+    """What a source notes as its state or a failure changes it.
+
+    It is replaced whole, as ``Held`` is.
+    """
 
     since: datetime
     state: _State = "stopped"
     failures: int = 0
     last_error: BaseException | None = None
-    last_duration: float | None = None
     # When the last poll was due before its fetch ran out of time, if that has
     # yet to end. Each interval from then on is a poll missed, and a failure.
     stuck: int | None = None

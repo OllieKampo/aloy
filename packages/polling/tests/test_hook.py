@@ -92,7 +92,8 @@ def test_a_fetch_left_running_is_told_of_as_its_time_runs_out() -> None:
         wait_until(lambda: len(then) == 1)
         end.set()
     assert first == []
-    [event] = then
+    # The poll that it held up may have been told of too, by the end.
+    event = then[0]
     assert isinstance(event.error, TimeoutError)
     # It counts from when the fetch began, under the first poller.
     slack = timedelta(seconds=0.1)
@@ -194,23 +195,35 @@ async def test_a_hook_can_use_what_it_is_told_of(world: World) -> None:
 def test_a_hook_that_is_far_behind_loses_the_oldest(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    durations: list[int] = []
+    heard: list[int] = []
     goes_on = threading.Event()
     counts = itertools.count()
-    source = Source(lambda: next(counts), interval=HOUR)
+
+    def fetch() -> None:
+        raise LookupError(next(counts))
 
     def record(event: FetchEvent) -> None:
-        durations.append(event.source.latest().value)
+        assert event.error is not None
+        heard.append(event.error.args[0])
         goes_on.wait(LIMIT)
 
+    source = Source(fetch, interval=HOUR)
     with Poller(source, on_fetch=record):
-        wait_until(lambda: len(durations) == 1)
+        wait_until(lambda: heard == [0])
         for _ in range(1010):
             source.refresh(timeout=LIMIT)
         goes_on.set()
-    assert len(durations) == 1 + 1000
-    [record_] = caplog.records
-    assert "1000 fetches behind" in record_.getMessage()
+        wait_until(lambda: heard == [0, *range(11, 1011)])
+        # Once it has caught up, the next time is another.
+        goes_on.clear()
+        heard.clear()
+        for _ in range(1002):
+            source.refresh(timeout=LIMIT)
+        goes_on.set()
+    assert heard == [1011, *range(1013, 2013)]
+    behind = [each.getMessage() for each in caplog.records if "behind" in each.msg]
+    assert len(behind) == 2
+    assert "on_fetch is 1000 fetches behind" in behind[0]
 
 
 def test_every_fetch_is_told_of_in_real_time() -> None:

@@ -497,6 +497,11 @@ class Source(Generic[_T]):  # noqa: UP046
         self._streams: dict[object, weakref.ref[Updates[_T]]] = {}
         # What is asked of its health. A read of it takes no lock either.
         self._vitals = Vitals(REAL_CLOCK.wall())
+        # How long the latest fetch took, in nanoseconds.
+        self._took: int | None = None
+        # A success would change its state, so it is to be noted. Most do not,
+        # and cost a poll nothing.
+        self._awaits_success = False
         # What to log once no lock is held: a level, a message and its detail.
         self._unsaid: deque[tuple[int, str, object]] = deque()
 
@@ -620,8 +625,7 @@ class Source(Generic[_T]):  # noqa: UP046
             error = held.error if order < held.order else None
             order = max(order, held.order)
             held = Held(clock, value, at, arrived, error, order, number, held.news + 1)
-            vitals = self._vitals
-            if error is None and (vitals.failures or vitals.state == "starting"):
+            if self._awaits_success and error is None:
                 self._note(held)
             is_fresh = (now - arrived) / SECOND < self._fresh_for
             self._change(held, Pushed.FRESH if is_fresh else Pushed.STALE)
@@ -656,13 +660,13 @@ class Source(Generic[_T]):  # noqa: UP046
 
     def health(self) -> SourceHealth:
         """Return how the source is doing, which is no read of it."""
-        vitals = self._vitals
+        vitals, took = self._vitals, self._took
         return SourceHealth(
             state=vitals.state,
             since=vitals.since,
             consecutive_failures=self._failures(vitals),
             last_error=vitals.last_error,
-            last_duration=vitals.last_duration,
+            last_duration=None if took is None else took / SECOND,
         )
 
     @contextmanager
@@ -1039,13 +1043,11 @@ class Source(Generic[_T]):  # noqa: UP046
         self,
         held: Held,
         stuck: int | None = None,
-        duration: float | None = None,
         error: BaseException | None = None,
     ) -> None:
         """Note how the source is doing, now that it holds this.
 
-        With a duration, a fetch has ended, and with an error it failed. The
-        caller holds the lock.
+        With an error, a fetch has failed. The caller holds the lock.
         """
         was, state = self._vitals, self._state(held)
         # It holds an error for as long as its fetches fail. One that a push has
@@ -1062,9 +1064,9 @@ class Source(Generic[_T]):  # noqa: UP046
             state,
             failures + (error is not None) if fails else 0,
             was.last_error if error is None else error,
-            was.last_duration if duration is None else duration,
             stuck if fails else None,
         )
+        self._awaits_success = fails or state == "starting"
 
     def _listen(self, ear: Ear) -> None:
         with self._lock:

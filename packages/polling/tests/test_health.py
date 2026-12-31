@@ -142,6 +142,17 @@ def test_each_poll_that_a_stuck_fetch_holds_up_is_a_failure(timeout: float) -> N
         assert told(source) == ("failing", failures + 1, timeout)
 
 
+@four_ways
+async def test_a_fetch_whose_time_is_the_interval_fails_once_a_poll(
+    world: World,
+) -> None:
+    source = Source(world.upstream(takes=HOUR), interval=10.0)
+    async with world.polling(source):
+        for failures in range(1, 5):
+            await world.advance(10.0)
+            assert told(source) == ("failing", failures, 10.0)
+
+
 def test_a_push_ends_the_count_of_a_stuck_fetch() -> None:
     clock = ManualClock()
     takes = [55.0, 0.0]
@@ -262,6 +273,20 @@ async def test_a_fetch_that_a_push_outdates_counts_for_nothing(world: World) -> 
         await world.advance(12.0)
         assert told(source) == ("ok", 0, 5.0)
         assert source.health().since == since
+
+
+@four_ways
+async def test_a_source_whose_value_has_expired_is_still_ok(world: World) -> None:
+    upstream = world.upstream()
+    source = Source(upstream, interval=10.0, expires_after=5.0)
+    async with world.polling(source) as poller:
+        await world.advance(9.0)
+        assert source.latest().status == "empty"
+        assert source.health().state == "ok"
+        assert not poller.health().ready
+    upstream.takes = 1.0
+    async with world.polling(source):
+        assert source.health().state == "ok"
 
 
 def test_a_source_with_no_fetch_is_ok_once_pushed_to() -> None:
@@ -406,6 +431,9 @@ def test_sources_of_one_name_are_told_apart() -> None:
     assert list(named) == ["a", "b", "a (2)", "a (2) (2)", "a (3)", "b (2)"]
     assert [name for name, each in named.items() if each.state == "ok"] == ["a (2)"]
     assert Poller().health() == Health(ready=True, sources={})
+    # One that is called so already keeps its name.
+    sources = [Source(name=name) for name in ("a (2)", "a", "a", "a")]
+    assert list(Poller(*sources).health().sources) == ["a (2)", "a", "a (3)", "a (4)"]
     # However many there are.
     many = Poller(*(Source[int](name="a") for _ in range(5000)))
     began = time.monotonic()

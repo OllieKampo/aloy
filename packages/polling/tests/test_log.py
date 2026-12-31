@@ -67,6 +67,25 @@ async def test_a_timeout_is_logged_as_it_happens(world: World) -> None:
         assert lines(world.log) == []
 
 
+def test_a_timeout_is_logged_before_a_fetch_that_clears_up_slowly_ends(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = ManualClock()
+
+    async def fetch() -> None:
+        try:
+            await clock.sleep_async(HOUR)
+        finally:
+            await clock.sleep_async(5.0)  # say goodbye to the server
+
+    source = Source(fetch, name="battery", interval=10.0, timeout=4.0)
+    with Poller(source, clock=clock):
+        clock.advance(4.0)
+        assert [level for level, _ in lines(caplog)] == ["WARNING"]
+        clock.advance(5.5)
+        assert source.health().consecutive_failures == 1
+
+
 @four_ways
 async def test_an_outage_that_outlasts_a_poller_is_logged_once(world: World) -> None:
     upstream = world.upstream()
