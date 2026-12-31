@@ -53,11 +53,13 @@ class SourceHealth:
 
     - ``state``: one of these.
 
-      - ``"starting"``: its first fetch has not finished.
+      - ``"starting"``: its first fetch has not finished or, if it has none,
+        nothing has been pushed to it.
       - ``"ok"``: its latest fetch succeeded, or it was pushed to since.
       - ``"failing"``: its latest fetch failed. It is polled as before.
       - ``"idle"``: it is asleep, since nothing has read it for as long as its
-        ``idle_timeout``.
+        ``idle_timeout``. It falls asleep at a poll, so one whose fetch is stuck
+        is failing until that ends.
       - ``"stopped"``: no poller is running it.
 
     - ``since``: when it entered that state, as a UTC ``datetime``.
@@ -75,7 +77,7 @@ class SourceHealth:
     A poller makes these, and a test makes its own, from ``state`` and
     ``since`` at least. One pickles, copies and hashes if its error does. Two
     are equal if their members are, where errors are compared by type and
-    arguments. Every member costs O(1).
+    arguments. It can be shared between threads. Every member costs O(1).
     """
 
     state: Literal["starting", "ok", "failing", "idle", "stopped"]
@@ -84,24 +86,18 @@ class SourceHealth:
     last_error: BaseException | None = None
     last_duration: float | None = None
 
-    def _members(self) -> tuple[object, ...]:
-        return (
-            self.state,
-            self.since,
-            self.consecutive_failures,
-            self.last_duration,
-        )
+    def _members(self) -> object:
+        failures = self.consecutive_failures, self.last_error
+        return comparable((self.state, self.since, failures, self.last_duration))
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SourceHealth):
             return NotImplemented
-        return self._members() == other._members() and (
-            comparable(self.last_error) == comparable(other.last_error)
-        )
+        return self._members() == other._members()
 
     def __hash__(self) -> int:
-        # As with a reading, an error's arguments may not hash.
-        return hash((self._members(), type(self.last_error)))
+        # An error's arguments may not hash, and equal records still agree.
+        return hash((self.state, self.since, type(self.last_error)))
 
 
 @final
@@ -134,14 +130,15 @@ class Health:
       it turns false at the first fetch that fails. O(n) for n sources.
     - ``sources``: a ``SourceHealth`` for each source, by name, in the order in
       which the poller took them. A second source of one name is
-      ``"name (2)"``.
+      ``"name (2)"``. It is a dict, so copy it before changing it.
     - ``as_dict()``: all of it as plain values that ``json.dumps`` takes: each
       ``since`` as an ISO 8601 string, and each error as its ``type`` and
       ``message``. O(n).
 
     A poller makes these, and a test makes its own from ``ready`` and
     ``sources``. One pickles and copies if its errors do, and two are equal if
-    their members are. It does not hash, since ``sources`` is a dict.
+    their members are. It does not hash, since ``sources`` is a dict. It can be
+    shared between threads.
     """
 
     ready: bool

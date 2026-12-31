@@ -125,8 +125,15 @@ class Fetch:
             self.over = True
 
     def _failed(self, error: BaseException) -> Callable[[Held, int], Held]:
-        return lambda held, _: held._replace(
-            error=error, order=self.began, news=held.news + 1
+        return lambda held, _: Held(
+            held.clock,
+            held.value,
+            held.at,
+            held.arrived,
+            error,
+            self.began,
+            held.number,
+            held.news + 1,
         )
 
     def _settle(

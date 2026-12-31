@@ -504,6 +504,8 @@ class Source(Generic[_T]):  # noqa: UP046
         self._awaits_success = False
         # What to log once no lock is held: a level, a message and its detail.
         self._unsaid: deque[tuple[int, str, object]] = deque()
+        # A thread is logging that, and goes on until there is no more.
+        self._reporting = False
 
     @property
     def name(self) -> str:
@@ -629,7 +631,8 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._note(held)
             is_fresh = (now - arrived) / SECOND < self._fresh_for
             self._change(held, Pushed.FRESH if is_fresh else Pushed.STALE)
-        self._report()
+        if self._unsaid:
+            self._report()
 
     def updates(self, *, changed: bool = False) -> Updates[_T]:
         """Return an async iterator over the readings, from the stored one."""
@@ -996,12 +999,26 @@ class Source(Generic[_T]):  # noqa: UP046
         """Log that it has started to fail, or recovered, if it has.
 
         The caller holds no lock, since a log can have handlers of any kind. One
-        that raises must not end the thread that polls.
+        thread at a time does this, or a recovery could be logged before the
+        failure. A handler that raises must not end the thread that polls.
         """
-        while self._unsaid:
-            with suppress(Exception):
-                level, message, detail = self._unsaid.popleft()
-                log.log(level, message, self._name, detail)
+        with self._lock:
+            if self._reporting:
+                return
+            self._reporting = True
+        try:
+            while True:
+                with self._lock:
+                    if not self._unsaid:
+                        self._reporting = False
+                        return
+                    level, message, detail = self._unsaid.popleft()
+                with suppress(Exception):
+                    log.log(level, message, self._name, detail)
+        except BaseException:
+            # Ctrl-C, on the program's own thread.
+            self._reporting = False
+            raise
 
     def _part(self) -> None:
         """Release every call that waits, because the poller is to stop."""

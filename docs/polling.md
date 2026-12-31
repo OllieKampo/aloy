@@ -397,7 +397,7 @@ overall.as_dict()                   # plain JSON types, for a health endpoint
 
 | State | The source |
 | --- | --- |
-| `starting` | Is awake, and its first fetch has not finished |
+| `starting` | Is awake, and its first fetch has not finished, or it has none and nothing was pushed yet |
 | `ok` | Succeeded at its latest fetch. A pushed value counts as a success |
 | `failing` | Failed at its latest fetch, and is retrying |
 | `idle` | Is asleep under its idle timeout |

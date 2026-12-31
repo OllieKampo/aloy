@@ -283,5 +283,12 @@ def test_an_event_is_a_fixed_record() -> None:
     assert event == FetchEvent(source=source, started=at, duration=0.5)
     assert hash(event) == hash(FetchEvent(source=source, started=at, duration=0.5))
     assert "battery" in repr(event)
+    failed, again, other = (
+        FetchEvent(source=source, started=at, duration=0.5, error=ValueError(why))
+        for why in ("no", "no", "yes")
+    )
+    assert failed == again != other
+    assert hash(failed) == hash(again)
+    assert failed not in (event, "battery")
     with pytest.raises(AttributeError):
         event.duration = 1.0  # type: ignore[misc]

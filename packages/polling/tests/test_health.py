@@ -1,6 +1,7 @@
 """What ``source.health()`` and ``poller.health()`` say of how sources are doing."""
 
 import copy
+import datetime as dates
 import json
 import pickle
 import threading
@@ -482,10 +483,14 @@ def test_health_is_a_fixed_record() -> None:
     overall = Health(ready=False, sources={"pose": health})
     assert overall.ok is False
     assert Health(ready=False, sources={}).ok is True
+    names = {"SourceHealth": SourceHealth, "Health": Health, "datetime": dates}
     for record in (health, overall):
-        for twin in (pickle.loads(pickle.dumps(record)), copy.deepcopy(record)):
+        for twin in (
+            pickle.loads(pickle.dumps(record)),
+            copy.deepcopy(record),
+            eval(repr(record), names),
+        ):
             assert twin == record
-            assert repr(twin) == repr(record)
     with pytest.raises(AttributeError, match="cannot assign to field 'state'"):
         health.state = "ok"  # type: ignore[misc]
     with pytest.raises(AttributeError, match="cannot assign to field 'ready'"):

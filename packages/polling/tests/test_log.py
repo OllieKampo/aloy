@@ -2,13 +2,14 @@
 
 import itertools
 import logging
+import threading
 from collections.abc import Iterator
 
 import pytest
 
 from aloy.polling import ManualClock, Poller, Source
 
-from .worlds import HOUR, LIMIT, World, four_ways
+from .worlds import HOUR, LIMIT, World, four_ways, wait_until
 
 FAILS = "source 'battery' has started to fail: ConnectionError('no route')"
 
@@ -149,6 +150,36 @@ def test_a_handler_can_use_the_source_that_it_is_told_of() -> None:
             assert len(poller.health().sources) == 5
     finally:
         logging.getLogger("aloy.polling").removeHandler(handler)
+
+
+def test_a_recovery_is_never_logged_before_the_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    failing, pushed = threading.Event(), threading.Event()
+
+    def fetch() -> None:
+        raise ConnectionError("no route")
+
+    def wait(record: logging.LogRecord) -> bool:
+        # The fetch's thread stops short of logging, for as long as the push
+        # takes on another thread.
+        if record.levelno == logging.WARNING:
+            failing.set()
+            assert pushed.wait(LIMIT)
+        return True
+
+    source = Source(fetch, name="battery", interval=HOUR)
+    logger = logging.getLogger("aloy.polling")
+    logger.addFilter(wait)
+    try:
+        with Poller(source):
+            assert failing.wait(LIMIT)
+            source.push(1)
+            pushed.set()
+            wait_until(lambda: len(caplog.records) == 2)
+    finally:
+        logger.removeFilter(wait)
+    assert [level for level, _ in lines(caplog)] == ["WARNING", "INFO"]
 
 
 def test_a_filter_that_raises_stops_no_poll() -> None:
