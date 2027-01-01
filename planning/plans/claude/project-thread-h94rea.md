@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-h94rea`
 
-**Status:** Draft
+**Status:** Agreed 1 January 2027
 
 **Goal:** [Concurrency 0.1](../../milestones/concurrency-0.1.md), G5
 
