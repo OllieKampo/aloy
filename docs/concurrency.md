@@ -215,7 +215,7 @@ This is how each type does as threads are added, up to 16, on machines with four
 | `ConcurrentMap` | Functions at different keys run side by side: 16 threads got through work of 1 ms 10 to 13 times as fast as under one lock. Reads and short changes do not gain from more threads |
 
 - **A lock is better for a reference that many threads replace.** `update` calls `fn` again whenever another thread got in first. From two threads on that do nothing else, a `Lock` mostly takes a fifth to a half as long. An `AtomicRef` is for an object that is read often and replaced now and then.
-- **A lock is better for short changes to one key.** To add 1 to a value under a lock takes at most two thirds as long as with `update_value`, and a fifth or less with 16 threads.
+- **A lock is better for short changes to one key.** To add 1 to a value under a lock takes at most 0.7 times as long as with `update_value`, and a fifth or less with 16 threads.
 - **Share less.** A counter that every thread adds to is one place that they all have to reach, whatever guards it. A thread that counts in a variable of its own, and adds that to the `AtomicInt` now and then, holds nobody up.
 - **Keep what a loop shares in a local variable.** To read an attribute or a global that holds a shared object counts a reference to it, and threads get in each other's way there. So `add = server.served.add` before a loop is worth a line. For an `AtomicInt` that threads fight over, Python soon leaves that count alone, and `server.served.add(1)` is then about as fast. The price is that such a counter is freed at a garbage collection, and not as soon as nothing refers to it.
 
