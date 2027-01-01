@@ -35,6 +35,11 @@ impl Place {
     pub(crate) fn has_joined(&self) -> bool {
         self.ticket.is_some()
     }
+
+    /// The number it was given when it joined. A lower one is further ahead.
+    pub(crate) fn ticket(&self) -> Option<u64> {
+        self.ticket
+    }
 }
 
 /// A waiter that stands in line if there is nothing for it: its place there,
@@ -89,13 +94,16 @@ impl Line {
         }
     }
 
-    /// Takes the first waiter out of the line, for the caller to wake once
-    /// it has let go of its lock.
-    pub(crate) fn next(&mut self) -> Option<Arc<dyn Wake>> {
-        self.waiting.pop_front().map(|(_, waiter)| waiter)
+    /// Takes the first waiter out of the line, with its ticket, for the caller
+    /// to wake once it has let go of its lock.
+    pub(crate) fn next(&mut self) -> Option<(u64, Arc<dyn Wake>)> {
+        self.waiting.pop_front()
     }
 
-    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.waiting.len()
     }
@@ -339,12 +347,12 @@ mod tests {
         let (mut first, mut second) = (Place::default(), Place::default());
         let early = join(&mut line, &mut first);
         let late = join(&mut line, &mut second);
-        assert!(Arc::ptr_eq(&line.next().unwrap(), &early));
+        assert!(Arc::ptr_eq(&line.next().unwrap().1, &early));
         let early = join(&mut line, &mut first);
         // It stands there already, so nothing more is made for it.
         join(&mut line, &mut first);
-        assert!(Arc::ptr_eq(&line.next().unwrap(), &early));
-        assert!(Arc::ptr_eq(&line.next().unwrap(), &late));
+        assert!(Arc::ptr_eq(&line.next().unwrap().1, &early));
+        assert!(Arc::ptr_eq(&line.next().unwrap().1, &late));
         assert!(line.next().is_none());
     }
 

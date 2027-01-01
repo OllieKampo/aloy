@@ -276,3 +276,164 @@ asyncio.run(asyncio.wait_for(main(), 60))
 assert len(threads) == 1 and threading.get_ident() not in threads
 print("pass")
 ```
+
+## 4. A catalogue that many search
+
+Write `Catalogue(entries, search, insert, **settings)`, which any number of
+threads use at once. `entries` is too large to copy, and only `search` and
+`insert` touch it.
+
+- `catalogue.find(word)` returns `search(entries, word, settings)`. `settings`
+  is a dictionary. A search is slow, so searches run side by side, but never
+  while an insert runs.
+- `catalogue.add(item)` calls `insert(entries, item)` while nothing else uses
+  the entries. It waits for the searches under way, but not for those that
+  come after it, however many keep coming.
+- `catalogue.configure(**changes)` changes some of the settings. A search gets
+  all the changes of one call or none, and what it was given does not change
+  while it runs. Threads that configure at once lose none of the changes.
+- `catalogue.searches` is how many searches have begun, exactly.
+
+```python
+import threading
+import time
+from pathlib import Path
+
+from solution import Catalogue
+
+source = Path("solution.py").read_text()
+assert "aloy.concurrency" in source
+for own in ("import threading", "from threading", "queue", "asyncio"):
+    assert own not in source, own
+
+
+def together(*targets):
+    failed = []
+
+    def run(target):
+        try:
+            target()
+        except Exception as error:
+            failed.append(error)
+
+    threads = [threading.Thread(target=run, args=(t,), daemon=True) for t in targets]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+        assert not thread.is_alive(), "a thread waits for ever"
+    assert not failed, failed
+
+
+# Searches run side by side: each waits until four are in there.
+four = threading.Barrier(4, timeout=20)
+catalogue = Catalogue(["tea"], lambda entries, word, settings: four.wait(), print)
+together(*[lambda: catalogue.find("tea")] * 4)
+assert catalogue.searches == 4
+
+# An insert is alone, and gets in though searches never stop coming.
+inside, wrong, done = [], [], threading.Event()
+
+
+def search(entries, word, settings):
+    inside.append(word)
+    time.sleep(0.002)
+    if "insert" in inside:
+        wrong.append(word)
+    inside.remove(word)
+    return word in entries
+
+
+def insert(entries, item):
+    if inside:
+        wrong.append(item)
+    inside.append("insert")
+    time.sleep(0.002)
+    entries.append(item)
+    inside.remove("insert")
+
+
+catalogue = Catalogue(["tea"], search, insert)
+
+
+def keep_searching(name):
+    def go():
+        while not done.is_set():
+            catalogue.find(name)
+
+    return go
+
+
+def add_some():
+    try:
+        for item in range(20):
+            catalogue.add(item)
+    finally:
+        done.set()
+
+
+began = time.monotonic()
+together(*[keep_searching(f"word {number}") for number in range(8)], add_some)
+assert not wrong, wrong
+assert time.monotonic() - began < 10
+assert catalogue.find("tea") and catalogue.find(19) and not catalogue.find("coffee")
+
+# Settings change whole, and no change is lost.
+seen = []
+
+
+def look(entries, word, settings):
+    before = dict(settings)
+    time.sleep(0.0001)
+    seen.append(before == settings and settings["low"] == settings["high"])
+
+
+catalogue = Catalogue([], look, print, low=0, high=0)
+
+
+def configure(name):
+    def go():
+        for number in range(200):
+            catalogue.configure(**{name: number, f"{name} again": number})
+
+    return go
+
+
+def move():
+    for number in range(200):
+        catalogue.configure(low=number, high=number)
+
+
+def look_often():
+    for _ in range(300):
+        catalogue.find("anything")
+
+
+together(*[configure(f"setting {n}") for n in range(4)], move, *[look_often] * 3)
+assert all(seen) and len(seen) == 900 and catalogue.searches == 900
+last = []
+catalogue = Catalogue([], lambda e, w, settings: last.append(settings), print, a=1)
+together(*[lambda n=n: catalogue.configure(**{f"b{n}": n}) for n in range(50)])
+catalogue.find("")
+assert last == [{"a": 1, **{f"b{n}": n for n in range(50)}}]
+
+
+# An error from search or insert reaches the caller, and locks nobody out.
+def fail(entries, *rest):
+    raise ValueError("as asked")
+
+
+def find_and_add():
+    for call in (catalogue.find, catalogue.add):
+        try:
+            call("x")
+        except ValueError as error:
+            reached.append(str(error))
+
+
+catalogue, reached = Catalogue([], fail, fail), []
+together(find_and_add)
+together(find_and_add)
+assert reached == ["as asked"] * 4 and catalogue.searches == 2
+print("pass")
+```

@@ -198,6 +198,86 @@ from three Linux machines and one of each of the others:
   as `token.cancelled`.
 - **To make one costs 50 to 110 ns.** An event took 4.2 to 7.2 times as long.
 
+## AtomicInt and AtomicRef
+
+A program guards a value with a `threading.Lock` today. The gate is twice the
+speed of that for one thread, to add to a counter and to read a reference. Both
+meet it everywhere.
+
+aloy's time in ns for one call and the loop around it, then the times of a lock
+and of cereggii as multiples of it. With four threads, the time is that of all
+their calls together divided by how many there were. Medians of nine rounds of
+the release wheels on GitHub's runners, 31 December 2026. Linux is the median
+of five machines and Windows of two, and Linux on ARM is one:
+
+| Race | Linux 3.14 | Linux 3.14t | Linux 3.15 | Linux 3.15t | Windows 3.14 | Windows 3.14t | Linux ARM 3.14 | Linux ARM 3.14t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Add | 35 / 2.8 / 1.5 | 30 / 3.7 / 1.4 | 31 / 2.2 / 1.3 | 30 / 2.6 / 1.3 | 42 / 3.9 / 1.5 | 53 / 3.6 / 1.4 | 37 / 3.4 / 1.4 | 37 / 4.3 / 1.5 |
+| Add, 4 threads | 31 / 2.9 / 1.5 | 45 / 4.2 / 1.5 | 32 / 2.2 / 1.2 | 37 / 5.2 / 2.0 | 44 / 3.7 / 1.4 | 56 / 16 / 1.6 | 39 / 3.4 / 1.4 | 78 / 3.2 / 0.9 |
+| Read a counter | 29 / 3.0 / 0.7 | 25 / 3.5 / 0.7 | 34 / 1.9 / 0.5 | 25 / 2.5 / 0.8 | 33 / 4.1 / 0.9 | 40 / 3.6 / 0.8 | 32 / 3.4 / 0.6 | 37 / 3.4 / 0.6 |
+| Read a reference | 14 / 5.2 / 1.3 | 13 / 6.8 / 1.3 | 12 / 4.7 / 1.5 | 14 / 4.4 / 1.4 | 22 / 6.4 / 1.4 | 25 / 6.1 / 1.2 | 16 / 6.9 / 1.3 | 17 / 7.5 / 1.3 |
+| Read a reference, 4 threads | 15 / 5.5 / 1.3 | 65 / 3.3 / 1.6 | 13 / 4.4 / 1.5 | 69 / 2.1 / 1.7 | 24 / 6.1 / 1.3 | 101 / 6.4 / 1.0 | 17 / 6.5 / 1.4 | 69 / 2.8 / 0.9 |
+| Update a reference | 212 / 0.5 / 0.4 | 194 / 0.5 / 0.5 | 192 / 0.4 / 0.5 | 212 / 0.4 / 0.5 | 347 / 0.5 / 0.4 | 398 / 0.5 / 0.5 | 263 / 0.5 / 0.5 | 282 / 0.6 / 0.6 |
+| Update a reference, 4 threads | 190 / 0.5 / 0.5 | 852 / 0.3 / 0.6 | 197 / 0.4 / 0.5 | 879 / 0.3 / 0.6 | 364 / 0.5 / 0.4 | 1,601 / 0.7 / 0.4 | 271 / 0.6 / 0.5 | 995 / 0.3 / 0.5 |
+
+- **Python 3.15 made its own lock faster.** With the GIL, a lock took 2.1 to 2.6
+  times as long as `add` there, and 2.7 to 3.9 times on 3.14. Without the GIL it
+  took 2.6 to 4.3 times.
+- **`add` needs a call written by hand for that.** On one machine with 3.15,
+  a lock took 78 ns, `add` 54 as PyO3 calls it, and 38 as `src/atomic.rs` does,
+  with two `unsafe` blocks. Most of the difference is what PyO3 needs to unpack
+  one argument. `set.add(1)`, which does little more than to call C, took 28.
+- **The counter adds faster than cereggii's, and is read more slowly.** With one
+  thread, cereggii took 1.2 to 1.8 times as long to add. To read a counter it
+  took 0.5 to 0.9 times as long.
+- **To read a reference costs what an attribute does.** A plain attribute with no
+  lock took 0.9 to 1.1 times as long for one thread, and 0.9 to 2.2 times for
+  four. The object is in a slot of a Python class, which Python reads itself.
+- **To replace the object is what pays for that.** An `update` takes two to
+  three times as long as one by hand under a lock. Four threads that do nothing
+  else, without the GIL, often find that another was first and call `fn` again.
+- **Macs meet the gate too.** On two ARM Macs and one Intel Mac, a lock took 2.3
+  to 4.8 times as long as `add` with one thread, and 2.3 to 7.8 times as long to
+  read a reference.
+
+## RWLock
+
+The gate is readerwriterlock's fair lock, which has the turns that are closest to
+ours: twice its speed, for one thread to read. It is met everywhere. To compare,
+a `threading.Lock` lets one thread read at a time.
+
+In *sums*, four threads each add up a dictionary of their own, of 20 numbers in
+about 0.1 µs or of 1,000 in about 4. In *waits*, four threads each hold the lock
+to read for 0.2 ms without the GIL, as if they waited for a file, and a fifth
+writes ten times. The figures are as above, from as many machines on 28 December
+2026, and the rivals are readerwriterlock and `threading.Lock`. On a task they are aiorwlock and
+`asyncio.Lock`:
+
+| Race | Linux 3.14 | Linux 3.14t | Linux 3.15 | Linux 3.15t | Windows 3.14 | Windows 3.14t | Linux ARM 3.14 | Linux ARM 3.14t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Read | 182 / 5.3 / 0.4 | 180 / 6.1 / 0.5 | 197 / 2.9 / 0.3 | 175 / 3.5 / 0.4 | 278 / 7.1 / 0.6 | 276 / 7.9 / 0.7 | 258 / 5.1 / 0.5 | 266 / 5.4 / 0.5 |
+| Write | 182 / 3.5 / 0.4 | 185 / 4.1 / 0.5 | 194 / 2.0 / 0.3 | 173 / 2.4 / 0.4 | 294 / 4.6 / 0.6 | 303 / 5.0 / 0.6 | 254 / 3.5 / 0.5 | 271 / 3.6 / 0.5 |
+| Sums of 20 | 325 / 3.3 / 0.7 | 647 / 7.9 / 1.4 | 344 / 2.2 / 0.6 | 626 / 6.5 / 1.2 | 646 / 3.6 / 0.8 | 463 / 17 / 5.9 | 472 / 3.3 / 0.8 | 616 / 6.8 / 0.8 |
+| The same, 1 write in 20 | 368 / 3.1 / 0.7 | 777 / 5.4 / 0.9 | 362 / 2.1 / 0.6 | 814 / 5.3 / 0.8 | 688 / 3.5 / 0.8 | 623 / 14 / 4.5 | 505 / 3.1 / 0.7 | 832 / 5.9 / 0.7 |
+| Sums of 1,000 | 4,616 / 1.2 / 1.0 | 2,943 / 1.7 / 3.2 | 4,362 / 1.1 / 1.0 | 2,383 / 1.6 / 3.1 | 7,367 / 1.3 / 1.0 | 6,800 / 1.2 / 3.2 | 5,628 / 1.2 / 1.0 | 1,988 / 2.5 / 4.9 |
+| The same, 1 write in 20 | 4,706 / 1.3 / 0.9 | 3,277 / 1.7 / 2.8 | 4,187 / 1.1 / 1.0 | 2,867 / 1.9 / 2.7 | 7,061 / 1.2 / 1.0 | 8,912 / 1.2 / 2.4 | 5,438 / 1.2 / 1.0 | 2,473 / 2.2 / 3.9 |
+| Waits, in µs | 76 / 1.0 / 3.6 | 75 / 1.0 / 3.7 | 76 / 1.0 / 3.6 | 76 / 1.0 / 3.6 | 167 / 1.0 / 3.5 | 167 / 1.0 / 3.4 | 76 / 1.0 / 3.4 | 72 / 1.0 / 3.6 |
+| Read, on a task | 479 / 6.5 / 0.6 | 446 / 7.1 / 0.6 | 439 / 6.1 / 0.6 | 429 / 6.7 / 0.6 | 855 / 6.1 / 0.7 | 910 / 6.3 / 0.6 | 597 / 5.9 / 0.7 | 605 / 6.3 / 0.7 |
+
+- **With the GIL, only reads that wait gain from it.** Others take turns anyway,
+  and a `threading.Lock` is then as fast or faster.
+- **Without the GIL, reads gain from about a microsecond on.** On one machine, a
+  `Lock` took 0.7 times as long for reads of 0.1 µs, 2.1 times for 1.3 µs and 5
+  times for 4.4 µs.
+- **Writes that are common cost more than they do under a `Lock`.** On the same
+  machine without the GIL, with sums of 20 and one write in five, each turn took
+  6.7 µs, and 0.9 under a `Lock`.
+- **Turns keep both sides going.** Four threads wrote for 0.2 ms again and again,
+  for 1.2 s, beside one that read. It got to read 1,868 times. With
+  readerwriterlock's `RWLockWrite`, which puts writers first, it did so twice.
+- **Macs meet the gate too.** On one of each kind, a read with readerwriterlock
+  took 4.2 to 4.7 times as long on 3.14, and 2.1 to 2.6 times on 3.15.
+
 ## tick
 
 [`tick_lateness.py`](tick_lateness.py) times how long after a tick is due its
