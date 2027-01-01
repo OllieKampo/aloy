@@ -39,9 +39,9 @@ added.
 
 - [x] `perf(concurrency): make counters that threads share faster`
 - [x] `test(concurrency): stress every type with eight threads`
-- [ ] `test(concurrency): race with up to sixteen threads`
+- [x] `test(concurrency): race with up to sixteen threads`
 - [ ] `docs(concurrency): say how each type does as threads are added`
 
 ## Next step
 
-Races with up to 16 threads, in `benches/`.
+The docs, with the figures of GitHub's machines.
