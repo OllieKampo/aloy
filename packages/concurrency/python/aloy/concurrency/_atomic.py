@@ -120,7 +120,8 @@ class AtomicRef(_core.AtomicRef[_T]):
     - ``update(fn)``: replace the object with ``fn(object)``, and return the
       new one. ``fn`` is called again if another thread has replaced the object
       meanwhile, so it must do nothing but make the new one. If it raises,
-      nothing changes. O(1) and the cost of ``fn``, for each try.
+      nothing changes. An ``async def`` function raises ``TypeError``, so await
+      what the new object needs first. O(1) and the cost of ``fn``, for each try.
     - ``compare_and_set(expected, new)``: replace the object with ``new`` if it
       is ``expected``, and return whether it was. O(1). It has to be the very
       object that ``ref.value`` returned, and not one that equals it, so for a

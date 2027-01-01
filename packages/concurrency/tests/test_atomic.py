@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 import weakref
 from collections.abc import Callable, Iterator
 from decimal import Decimal
@@ -385,6 +386,19 @@ class TestAtomicRef:
         assert ref.value is value
         assert ref.compare_and_set(value, []) is True
         assert ref.value == []
+
+    def test_update_refuses_an_async_function(self) -> None:
+        async def load(old: list[int]) -> list[int]:
+            return [*old, 2]
+
+        value = [1]
+        ref: AtomicRef[Any] = AtomicRef(value)
+        refused = r"^the function returned a coroutine, .*await .* before update\(\)"
+        with warnings.catch_warnings(record=True) as warned:
+            warnings.simplefilter("always")
+            with pytest.raises(TypeError, match=refused):
+                ref.update(load)
+        assert ref.value is value and not warned
 
     def test_it_can_hold_none(self) -> None:
         ref: AtomicRef[str | None] = AtomicRef(None)

@@ -36,10 +36,10 @@ what was left out, and answers the guesses.
 
 ## Commit points
 
-- [ ] `fix(concurrency): say how to put two mistakes right`
+- [x] `fix(concurrency): say how to put two mistakes right`
 - [ ] `docs(concurrency): answer what a first user had to guess`
 - [ ] `test(concurrency): add a first-use task for select_async`
 
 ## Next step
 
-Write the two errors, with their tests.
+Answer the guesses in the docstrings.

@@ -52,6 +52,21 @@ fn not_an_int(name: &str, object: &Bound<'_, PyAny>, error: PyErr) -> PyErr {
     }
 }
 
+/// Refuses what an `async def` function returns: it is not yet the value that
+/// the caller means to keep, and only one reader could await it.
+fn refuse_coroutine(new: &Bound<'_, PyAny>) -> PyResult<()> {
+    static COROUTINE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    if !new.is_instance(COROUTINE.import(new.py(), "types", "CoroutineType")?)? {
+        return Ok(());
+    }
+    // Or Python warns that nobody awaited it.
+    new.call_method0("close")?;
+    Err(PyTypeError::new_err(
+        "the function returned a coroutine, and not the value to keep; await what it needs \
+         before update(), and pass a function that only makes the new value from the old one",
+    ))
+}
+
 /// A counter. Python makes this class public as it is, and adds the docstring.
 #[pyclass(frozen, subclass, weakref, module = "aloy.concurrency")]
 pub struct AtomicInt {
@@ -442,6 +457,7 @@ impl AtomicRef {
     ///
     /// fn is called again if another thread has replaced the object meanwhile,
     /// so it must do nothing but make the new one, and leave the old as it is.
+    /// Raises TypeError if fn is an async def function.
     ///
     /// Cost: O(1), and a call of fn for each try.
     fn update<'py>(
@@ -452,6 +468,7 @@ impl AtomicRef {
         let mut value = Self::read(slf)?;
         loop {
             let new = r#fn.call1((&value,))?;
+            refuse_coroutine(&new)?;
             match Self::replace(slf, Some(&value), &new)? {
                 (_, true) => return Ok(new),
                 (now, false) => value = now,

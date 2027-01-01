@@ -314,6 +314,17 @@ class TestMistakes:
                 pytest.fail("the block ran")
             assert free(lock.write)
 
+    @pytest.mark.parametrize("held", SIDES)
+    def test_the_error_says_how_to_go_from_reading_to_writing(self, held: str) -> None:
+        lock = RWLock()
+        with getattr(lock, held)():
+            with pytest.raises(
+                RuntimeError, match=r"let go, take it to write, and look"
+            ):
+                lock.write().__enter__()
+            with pytest.raises(RuntimeError, match=r"around everything that needs it$"):
+                lock.read().__enter__()
+
     def test_two_locks_have_nothing_to_do_with_each_other(self) -> None:
         with RWLock().write(), RWLock().write(), RWLock().read():
             pass
