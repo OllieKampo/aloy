@@ -10,7 +10,7 @@ import threading
 import weakref
 from asyncio import _get_running_loop
 from collections import deque
-from collections.abc import Callable, Coroutine, Iterable, Iterator
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
 from fractions import Fraction
@@ -579,8 +579,8 @@ class Source(Generic[_T]):  # noqa: UP046
             refuse_to_block("source.get")
         self._check(self.get, max_age, timeout)
         reading = self.latest()
-        if not _is_recent(reading, max_age):
-            with self._asking(timeout, lambda root: root._enough(max_age)) as wait:
+        if not is_recent(reading, max_age):
+            with asking(self._roots(), timeout, enough_for(max_age)) as wait:
                 if timeout != 0:
                     wait.block()
                     reading = self._peek()
@@ -592,8 +592,8 @@ class Source(Generic[_T]):  # noqa: UP046
         """Do as ``get`` does, without blocking the event loop."""
         self._check(self.get_async, max_age, timeout)
         reading = self.latest()
-        if not _is_recent(reading, max_age):
-            with self._asking(timeout, lambda root: root._enough(max_age)) as wait:
+        if not is_recent(reading, max_age):
+            with asking(self._roots(), timeout, enough_for(max_age)) as wait:
                 if timeout != 0:
                     await wait.pause()
                     reading = self._peek()
@@ -605,7 +605,7 @@ class Source(Generic[_T]):  # noqa: UP046
             refuse_to_block("source.refresh")
         self._check(self.refresh, None, timeout)
         reading = self._peek()
-        with self._asking(timeout) as wait:
+        with asking(self._roots(), timeout) as wait:
             if timeout != 0:
                 wait.block()
                 reading = self._peek()
@@ -615,7 +615,7 @@ class Source(Generic[_T]):  # noqa: UP046
         """Do as ``refresh`` does, without blocking the event loop."""
         self._check(self.refresh_async, None, timeout)
         reading = self._peek()
-        with self._asking(timeout) as wait:
+        with asking(self._roots(), timeout) as wait:
             if timeout != 0:
                 await wait.pause()
                 reading = self._peek()
@@ -899,40 +899,6 @@ class Source(Generic[_T]):  # noqa: UP046
 
         return enough
 
-    @contextmanager
-    def _asking(
-        self,
-        timeout: float | None,
-        enough: Callable[[Source[Any]], Callable[[], bool]] | None = None,
-    ) -> Iterator[Wait]:
-        """Ask for a fetch, and give the wait for its end.
-
-        That is a fetch of each root, and the wait is for the last to end.
-        ``enough`` gives what a root can have that needs none.
-        """
-        roots = self._roots()
-        ears: list[tuple[Source[Any], Ear | None]] = []
-        with Wait(self._holds().clock, timeout) as wait:
-            left: set[Share] = set()
-            wakers: list[Waker] = (
-                [wait] if len(roots) == 1 else [Share(wait, left) for _ in roots]
-            )
-            try:
-                for root, waker in zip(roots, wakers, strict=True):
-                    fetcher = root._fetcher
-                    will_do = None if enough is None else enough(root)
-                    ear = None if fetcher is None else fetcher.ask(root, waker, will_do)
-                    ears.append((root, ear))
-                    if ear is None:
-                        waker.wake()
-                yield wait
-            finally:
-                for root, ear in ears:
-                    if ear is None:
-                        root._touch()
-                    else:
-                        root._ignore(ear)
-
     def _peek(self) -> Reading[_T]:
         """Do as ``latest`` does, but for that it is no use of the source."""
         return self._read(self._held)
@@ -1001,10 +967,13 @@ class Source(Generic[_T]):  # noqa: UP046
             return True
         return due - self._read_at < self._idle_after
 
-    def _read(self, held: Held) -> Reading[_T]:
+    def _read(self, held: Held, now: int | None = None) -> Reading[_T]:
+        """Return a reading of what is held, as of now by its clock."""
         if held.at is None:
             return empty_reading(held.error, self._why_empty(held))
-        age = max(0, held.clock.now() - held.arrived) / SECOND
+        if now is None:
+            now = held.clock.now()
+        age = max(0, now - held.arrived) / SECOND
         if age >= self._expires_after:
             # Let go of it now, or at a later read if the lock is taken, which it
             # may be by this very thread.
@@ -1278,6 +1247,53 @@ class Source(Generic[_T]):  # noqa: UP046
             del self._ears[ear]
 
 
+@contextmanager
+def asking(
+    roots: Sequence[Source[Any]],
+    timeout: float | None,
+    enough: Callable[[Source[Any]], Callable[[], bool]] | None = None,
+) -> Iterator[Wait]:
+    """Ask for a fetch of each of these, and give the wait for the last to end.
+
+    None of them is derived. ``enough`` gives what one can have that needs no
+    fetch.
+    """
+    ears: list[tuple[Source[Any], Ear | None]] = []
+    with Wait(clock_of(roots), timeout) as wait:
+        left: set[Share] = set()
+        wakers: list[Waker] = (
+            [wait] if len(roots) == 1 else [Share(wait, left) for _ in roots]
+        )
+        try:
+            for root, waker in zip(roots, wakers, strict=True):
+                fetcher = root._fetcher
+                will_do = None if enough is None else enough(root)
+                ear = None if fetcher is None else fetcher.ask(root, waker, will_do)
+                ears.append((root, ear))
+                if ear is None:
+                    waker.wake()
+            yield wait
+        finally:
+            for root, ear in ears:
+                if ear is None:
+                    root._touch()
+                else:
+                    root._ignore(ear)
+
+
+def enough_for(max_age: float | None) -> Callable[[Source[Any]], Callable[[], bool]]:
+    """Give what ``asking`` needs, for a value of this age or a fresh one."""
+    return lambda root: root._enough(max_age)
+
+
+def clock_of(roots: Sequence[Source[Any]]) -> Clock:
+    """Return the clock to wait by: that of the first which a poller runs."""
+    for root in roots:
+        if root._caller is not None:
+            return root._held.clock
+    return roots[0]._held.clock
+
+
 def _seconds(name: str, value: float, limit: float = 1e9) -> float:
     check_seconds(name, value)
     if not 0 < value <= limit:
@@ -1309,7 +1325,7 @@ def _is_true(answer: object) -> bool:
     return bool(answer)
 
 
-def _is_recent(reading: Reading[Any], max_age: float | None) -> bool:
+def is_recent(reading: Reading[Any], max_age: float | None) -> bool:
     if max_age is None:
         return reading.status == "fresh"
     return reading.status != "empty" and reading.age <= max_age

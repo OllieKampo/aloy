@@ -2,8 +2,8 @@
 
 A fresh local copy of remote state, with its age and status.
 
-> **Status: in development.** `Source`, `derive`, `Poller` and `ManualClock`
-> work. `snapshot`, `SourceGroup` and `Collector` are planned for 0.1.
+> **Status: in development.** `Source`, `derive`, `snapshot`, `Poller` and
+> `ManualClock` work. `SourceGroup` and `Collector` are planned for 0.1.
 
 ## Use it when
 
@@ -11,8 +11,8 @@ A fresh local copy of remote state, with its age and status.
   device or another service, and want the latest value on hand: a `Poller`
   keeps each `Source` fetched.
 - Every value must say how old it is and whether the last fetch worked: a
-  `Reading` does. So does one of a value that other services passed on, with
-  `Fetched`, or that is computed from several, with `derive`.
+  `Reading` does, also of a value that other services passed on (`Fetched`) or
+  that is computed from several (`derive`). `snapshot` reads several together.
 - Some callers need a new value: `get(max_age=...)` and `refresh()` fetch now,
   once for all who ask, and `wait_for(...)` waits for one.
 - Values also arrive unasked, over MQTT or a stream, or code must act on each
