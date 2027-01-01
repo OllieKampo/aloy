@@ -17,8 +17,7 @@ from aloy.polling._source import Held, Source, is_async
 
 log = logging.getLogger("aloy.polling")
 
-# The longest wait before another try to open a group, in seconds. The first
-# is a second, and each is twice the last.
+# The longest wait before another try to open a group, in seconds.
 LONGEST = 30.0
 
 
@@ -43,8 +42,11 @@ class Door(Source[None]):  # type: ignore[misc]  # Final for programs, not here.
         super()._change(held, came_of)
         self._retry = None
         if held.error is not None:
-            failures = self._vitals.failures
-            self._retry = min(LONGEST, 2.0 ** min(failures - 1, 9))
+            # A poller that lets go of the group gives up on this fetch first.
+            stay = self.connection.stay
+            assert stay is not None
+            self._retry = stay.wait
+            stay.wait = min(LONGEST, 2 * stay.wait)
             began = cast("Fetch", came_of).began[0]
             for source in self.connection.run:
                 source._fail_to_open(held.error, began, self)
@@ -88,6 +90,8 @@ class Stay:
         self.loop = loop
         # The group's open is running.
         self.opening = False
+        # How long after it fails to try again, in seconds.
+        self.wait = 1.0
         # Its sources are fetched.
         self.is_in = False
         # What closes the group, if the poller lets go of it while that runs.
@@ -164,21 +168,32 @@ class Connection:
         if closing is not None:
             closing.look()
 
-    def knock(self) -> bool:
-        """Open the group now, and return ``False`` if there is no telling when."""
+    def knock(self, waits: Callable[[], bool]) -> bool:
+        """Open the group now, and return ``False`` if there is no telling when.
+
+        That is for a call, unless a try has failed just now and it ``waits`` for
+        nothing more.
+        """
         with self.lock:
             stay = self.stay
         if stay is None:
             return True
-        lane = stay.lane
+        lane, door = stay.lane, self.door
         with lane.lock:
             # It is open by the time that the lane knows of no fetch of the door.
-            if self.is_open or lane.stopped or self.door not in lane.keys:
+            if self.is_open or lane.stopped or door not in lane.keys:
                 return True
-            fetch = lane.fetches.get(self.door)
-            if fetch is None:
-                lane.hasten(self.door)
-            return fetch is None or not fetch.hangs
+            fetch = lane.fetches.get(door)
+            if fetch is not None:
+                # A try fails under this lock, and tells each call that it has.
+                with door._lock:
+                    if fetch.hangs:
+                        return False
+                    if not fetch.over:
+                        return True
+            if waits():
+                lane._want(door)
+            return True
 
     def _let_in(self) -> None:
         """Fetch the group's sources, if it is open."""
@@ -238,8 +253,9 @@ class Connection:
         here = cast("Fetch", fetch_here.get())
         with self.lock:
             stay = self.stay
-            if stay is None or here.over:
-                # The poller has let go of the group just now.
+            # The poller may have let go of the group just now. And the last try may
+            # have opened it though its time was up, and so be followed by this.
+            if stay is None or here.over or self.is_open:
                 return None
             stay.opening = True
             return stay
@@ -250,9 +266,6 @@ class Connection:
             stay.opening = False
             if stay is self.stay:
                 self.is_open = opened
-                if opened:
-                    # Though its time may have been up, as for a fetch that failed.
-                    self.door._retry = None
                 return
             late = stay.late
         if late is not None and opened:
@@ -381,7 +394,14 @@ class Closing:
             self.is_overdue = True
         name = self.connection.name
         last = self._last_fetch()
-        if last is not None:
+        if not self.has_begun:
+            log.warning(
+                "group %r is not closed after %s s, since its open still runs. If that "
+                "works, it is closed then",
+                name,
+                self.limit,
+            )
+        elif last is not None:
             log.warning(
                 "group %r is not closed after %s s, since a fetch of %r still runs. "
                 "It closes once that ends",
@@ -417,6 +437,7 @@ class Closing:
         self.task = asyncio.get_running_loop().create_task(self._run_async())
 
     async def _run_async(self) -> None:
+        name, has_called = self.connection.name, False
         try:
             quiet = asyncio.wrap_future(self.quiet)
             left = max(0, self.until - time.monotonic())
@@ -424,15 +445,28 @@ class Closing:
                 if not self.is_awaited:
                     self._is_late()
                 await quiet
+            has_called = True
             try:
                 async with asyncio.timeout(self.limit) as limit:
                     await self.close()
             except TimeoutError:
                 if not limit.expired():
                     raise
-                name, seconds = self.connection.name, self.limit
-                log.warning("the close of group %r was cut off at %s s", name, seconds)
+                said = "the close of group %r was cut off at %s s"
+                log.warning(said, name, self.limit)
+        except asyncio.CancelledError:
+            assert self.task is not None
+            if not self.task.cancelling():
+                # It comes of what close awaited, such as a task that it cancelled.
+                log.exception("the close of group %r raised", name)
+                return
+            why = "its event loop has ended"
+            if has_called:
+                log.warning("the close of group %r was cut off: %s", name, why)
+            else:
+                log.warning("group %r was not closed: %s", name, why)
+            raise
         except Exception:
-            log.exception("the close of group %r raised", self.connection.name)
+            log.exception("the close of group %r raised", name)
         finally:
             self.finish()

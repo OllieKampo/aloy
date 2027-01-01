@@ -349,7 +349,8 @@ class Lane:
                 if wait.ends_before(source._cooled):
                     # Another fetch cannot come in time, so there is no waiting.
                     wait.wake()
-        if shut and source._connection is not None and not source._connection.knock():
+        group = source._connection if shut else None
+        if group is not None and not group.knock(lambda: hear in source._ears):
             wait.wake()
         return hear
 

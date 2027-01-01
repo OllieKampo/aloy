@@ -446,8 +446,8 @@ class SourceGroup:
     Nothing of a group is fetched until its ``open`` has returned. The poller's block
     does not wait for that, so a device that is down holds up no other. While
     ``open`` raises, or takes longer than ``open_timeout``, each source of the group
-    has a reading with that error. It is called again after 1 s, then 2, 4 and so on
-    up to 30 s, and at once for a ``get`` or a ``refresh``.
+    has a reading with that error. It is called again after 1 s, and the wait doubles
+    with each call that fails, up to 30 s. A ``get`` or a ``refresh`` calls it at once.
 
     >>> class Lamp(SourceGroup):
     ...     def open(self) -> None:
@@ -467,10 +467,14 @@ class SourceGroup:
     ``close`` is called once for each ``open`` that returned, when no fetch of the
     group is running any more, so a client is never closed while in use. Leaving the
     block waits for that, for ``close_timeout`` seconds at most. If a fetch takes
-    longer, a warning is logged, and ``close`` is called once it has ended.
-    ``poller.remove`` does not wait. What ``close`` raises is logged. An ``open``
-    that raises has to undo what it did, and cannot read the group's own fetched
-    sources. A fetch that fails does not open the group again.
+    longer, or an ``open`` on a thread, a warning is logged, and ``close`` is called
+    once it has ended. ``poller.remove`` does not wait. A call that a fetch makes with
+    ``asyncio.to_thread`` goes on when the fetch is cancelled, and ``close`` does not
+    wait for it, so use a ``def`` for a client that may not be closed while in use.
+
+    What ``close`` raises is logged. An ``open`` that raises has to undo what it did,
+    and cannot read the group's own fetched sources. A fetch that fails does not open
+    the group again.
 
     To make an instance costs what its sources do. Any thread or task can read
     them, and an instance's other attributes are the program's own to guard. A

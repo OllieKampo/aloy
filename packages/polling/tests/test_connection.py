@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -264,6 +265,120 @@ async def test_a_call_that_needs_a_fetch_opens_the_group_now(world: World) -> No
     assert robot.events[-2:] == ["open", "close"]
 
 
+def test_a_call_just_as_an_open_has_failed_tries_again_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    robot, clock, goes_on = Robot(None), ManualClock(), threading.Event()
+    robot.down = ConnectionError("no route")
+
+    class Handler(logging.Handler):
+        """Holds up the thread of the open, once it has told each call."""
+
+        def emit(self, record: logging.LogRecord) -> None:
+            assert goes_on.wait(LIMIT)
+
+    monkeypatch.setattr(logging.getLogger("aloy.polling"), "handlers", [Handler()])
+    with Poller(robot, clock=clock), ThreadPoolExecutor(1) as others:
+        assert robot.battery.get().error is robot.down
+        robot.down = None
+        call = others.submit(robot.battery.get)
+        wait_until(lambda: len(robot.battery._ears) == 1)
+        goes_on.set()
+        # The clock stands still, so no other try would come.
+        assert call.result(LIMIT).value == 80.0
+    assert robot.faults == []
+
+
+def test_a_call_while_an_open_is_cut_off_tries_again_at_once() -> None:
+    goes_on, begun = threading.Event(), []
+
+    class Slow(AsyncRobot):
+        async def open(self) -> None:
+            begun.append(time.monotonic())
+            try:
+                await asyncio.sleep(0 if goes_on.is_set() else LIMIT)
+            finally:
+                await asyncio.to_thread(goes_on.wait, LIMIT)
+            self.end()
+
+    robot = Slow(None, open_timeout=0.05)
+    with Poller(robot), ThreadPoolExecutor(1) as others:
+        assert isinstance(robot.battery.get(timeout=LIMIT).error, TimeoutError)
+        call = others.submit(robot.battery.get, timeout=LIMIT)
+        wait_until(lambda: len(robot.battery._ears) == 1)
+        let_go = time.monotonic()
+        goes_on.set()
+        assert call.result(LIMIT).value == 80.0
+    # The next try by itself comes a second after the last has ended.
+    assert begun[1] - let_go < 0.9
+    assert robot.faults == []
+
+
+def test_a_call_that_an_open_has_answered_asks_for_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    goes_on, knock = threading.Event(), Connection.knock
+
+    class Slow(Robot):
+        def open(self) -> None:
+            self.begin()
+            assert goes_on.wait(LIMIT)
+            raise ConnectionError("no route")
+
+    def knock_late(connection: Connection, waits: Callable[[], bool]) -> bool:
+        goes_on.set()
+        wait_until(lambda: connection.door._running is None and not waits())
+        return knock(connection, waits)
+
+    monkeypatch.setattr(Connection, "knock", knock_late)
+    robot = Slow(None)
+    with Poller(robot):
+        reading = robot.battery.get(timeout=LIMIT)
+        assert isinstance(reading.error, ConnectionError)
+        # Long enough for another to begin, and less than the wait for the next.
+        time.sleep(0.05)
+        assert robot.events == ["opening"]
+
+
+def test_an_open_whose_time_is_up_just_as_it_has_worked_is_the_only_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    robot, clock = Robot(None, open_timeout=1.0), ManualClock()
+    has_ended = Connection._has_ended
+
+    def end_late(*args: Any) -> None:
+        has_ended(*args)
+        clock.sleep(2.0)
+
+    monkeypatch.setattr(Connection, "_has_ended", end_late)
+    with Poller(robot, clock=clock):
+        clock.advance(1.0)
+        assert isinstance(robot.battery.latest().error, TimeoutError)
+        clock.advance(100.0)
+        assert robot.battery.latest().value == 80.0
+    assert robot.events == ["opening", "open", "close"]
+    assert robot.faults == []
+
+
+@four_ways
+async def test_a_group_that_starts_again_is_soon_tried_again(world: World) -> None:
+    robot = robot_of(world)
+    robot.down = ConnectionError("no route")
+    poller = Poller(robot, clock=world.clock)
+    async with world.running(poller):
+        await world.advance(40.0)
+    assert robot.opens == [0.0, 1.0, 3.0, 7.0, 15.0, 31.0]
+    del robot.opens[:]
+    async with world.running(poller):
+        await world.advance(5.0)
+        poller.remove(robot)
+        poller.add(robot)
+        await world.advance(3.0)
+    assert robot.opens == [40.0, 41.0, 43.0, 45.0, 46.0, 48.0]
+    # As for a source, that is one failure for the log.
+    assert len(lines(world.log)) == 1
+
+
 @four_ways
 async def test_an_open_has_a_time_limit(world: World) -> None:
     robot = robot_of(world, open_timeout=2.0)
@@ -429,6 +544,78 @@ async def test_a_close_that_hangs_holds_the_block_up_for_a_while(
         await world.until(lambda: robot.events[-1] == "close")
 
 
+def test_a_close_that_ends_a_task_of_its_own_by_raising_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Listens(AsyncRobot):
+        async def open(self) -> None:
+            self.listener = asyncio.create_task(asyncio.sleep(LIMIT))
+            await super().open()
+
+        async def close(self) -> None:
+            self.listener.cancel()
+            await self.listener
+
+    robot = Listens(None)
+    with Poller(robot):
+        assert robot.battery.get(timeout=LIMIT).value == 80.0
+    assert lines(caplog) == ["ERROR the close of group 'spot' raised"]
+
+
+def test_an_event_loop_that_ends_before_a_close_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    robot = AsyncRobot(None, close_timeout=0.05)
+    robot.reads.clear()
+
+    async def main() -> None:
+        async with Poller(robot):
+            while robot.reading == 0:
+                await asyncio.sleep(0.001)
+
+    asyncio.run(main())
+    assert lines(caplog) == [
+        "WARNING group 'spot' is not closed after 0.05 s, since a fetch of "
+        "'spot.battery' still runs. It closes once that ends",
+        "WARNING group 'spot' was not closed: its event loop has ended",
+    ]
+    robot.reads.set()
+    wait_until(lambda: robot.reading == 0)
+    assert robot.events == ["opening", "open"]
+    # It does not wait for that close when it starts again.
+    robot.is_up = False
+    with Poller(robot):
+        assert robot.battery.refresh(timeout=LIMIT).value == 80.0
+    assert robot.events == ["opening", "open"] * 2 + ["close"]
+    assert robot.faults == []
+
+
+def test_an_event_loop_that_ends_during_a_close_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Slow(AsyncRobot):
+        async def close(self) -> None:
+            self.events.append("closing")
+            await asyncio.sleep(LIMIT)
+
+    robot = Slow(None, close_timeout=LIMIT)
+
+    async def main() -> None:
+        async def run() -> None:
+            async with Poller(robot):
+                await robot.battery.refresh_async(timeout=LIMIT)
+
+        running = asyncio.create_task(run())
+        while "closing" not in robot.events:
+            await asyncio.sleep(0.001)
+        running.cancel()
+
+    asyncio.run(main())
+    assert lines(caplog) == [
+        "WARNING the close of group 'spot' was cut off: its event loop has ended"
+    ]
+
+
 @four_ways
 async def test_a_group_that_is_removed_closes_and_opens_again(world: World) -> None:
     robot = robot_of(world)
@@ -582,7 +769,9 @@ def test_a_group_taken_again_as_its_fetches_begin_opens_first(
     assert robot.faults == []
 
 
-def test_an_open_that_works_after_the_block_is_closed_then() -> None:
+def test_an_open_that_works_after_the_block_is_closed_then(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     begun, goes_on = threading.Event(), threading.Event()
 
     class Slow(Robot):
@@ -595,6 +784,10 @@ def test_an_open_that_works_after_the_block_is_closed_then() -> None:
     with Poller(robot):
         assert begun.wait(LIMIT)
     assert robot.events == []
+    assert lines(caplog) == [
+        "WARNING group 'spot' is not closed after 0.05 s, since its open still runs. "
+        "If that works, it is closed then"
+    ]
     goes_on.set()
     wait_until(lambda: robot.events == ["opening", "open", "close"])
     assert robot.faults == []
@@ -769,7 +962,7 @@ def test_a_group_runs_its_connection_by_itself(made: type[Robot]) -> None:
 
 @pytest.mark.parametrize("made", [Robot, AsyncRobot])
 def test_a_poller_is_ready_once_its_groups_have_opened(made: type[Robot]) -> None:
-    robot, is_up = made(None, open_timeout=LIMIT), threading.Event()
+    robot = made(None, open_timeout=LIMIT)
     down = ConnectionError("no route")
     robot.down = down
     robot.speed.push(0.0)
@@ -778,7 +971,7 @@ def test_a_poller_is_ready_once_its_groups_have_opened(made: type[Robot]) -> Non
         assert robot.battery.latest().error is down
         robot.down = None
         assert poller.wait_until_ready(LIMIT)
-    assert not is_up.is_set()
+        assert robot.battery.latest().value == 80.0
 
 
 def test_a_task_that_open_starts_runs_until_close_ends_it() -> None:
