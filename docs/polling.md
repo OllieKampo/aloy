@@ -128,7 +128,7 @@ class Robot(SourceGroup):
 
 
 with Robot(client) as robot:                         # one device
-    level = robot.battery.latest().value
+    level = robot.battery.get().value                # waits for the first fetch
     reading = robot.pose.get(max_age=0.1, timeout=0.02)
     snap = snapshot(robot.pose, robot.battery)
 
