@@ -176,8 +176,15 @@ class Updates(Generic[_T]):  # noqa: UP046
         source, last = self._source, self._last
         held = source._holds()
         reading = source._read(held)
-        wait.end_at(source._changes_at(held, reading.status))
-        if held.news == self._news and (last is None or reading.status == last.status):
+        status: str = reading.status
+        if status == "empty":
+            # It can be that of a function that raised, whose inputs grow older.
+            status = source._offer(held).status
+        wait.end_at(source._changes_at(held, status))
+        if held.news == self._news and (
+            last is None
+            or (reading.status == last.status and reading.error is last.error)
+        ):
             return None
         self._news = held.news
         if source._leaves_out(last, reading):

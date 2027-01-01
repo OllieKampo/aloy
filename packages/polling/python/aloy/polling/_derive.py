@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import sys
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import suppress
@@ -138,8 +139,11 @@ def derive(
     from two parts of one message never mixes them with those of the next.
 
     ``name`` is what errors and logs call it, by default the function's name.
-    Making one costs O(n) for n inputs, and so does a read, and the function
-    when it is called. An input keeps nothing of one that nobody follows.
+    A lambda has none, so give one with it. Any thread or task can read it, as
+    any source. To make one and to read it cost O(n) for the n sources that it
+    is computed from, those in between included, and the calls of functions
+    that a read makes come on top. An input keeps nothing of one that nobody
+    follows.
     """
     if not callable(function):
         raise TypeError(
@@ -199,16 +203,27 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
         self._inputs = tuple(inputs)
         roots = dict.fromkeys(root for each in inputs for root in each._roots())
         self._rooted = tuple(roots)
-        # Each input that is derived itself, or None, and where its roots are
-        # among these.
-        place = {root: i for i, root in enumerate(roots)}
-        self._parts = [
+        # All that is derived on the way from those to this, in an order in which
+        # each comes after its inputs.
+        steps: dict[Derived[Any], None] = {}
+        for each in inputs:
+            if isinstance(each, Derived):
+                steps.update(dict.fromkeys((*each._steps, each)))
+        self._steps: tuple[Derived[Any], ...] = tuple(steps)
+        # Where each is in a list of the roots and then of these. By that, where
+        # the inputs and the roots of each of these are, and the inputs of this.
+        place: dict[Source[Any], int] = {
+            each: i for i, each in enumerate((*roots, *steps))
+        }
+        self._plan = [
             (
-                each if isinstance(each, Derived) else None,
-                [place[root] for root in each._roots()],
+                step,
+                [place[each] for each in step._inputs],
+                [place[root] for root in step._rooted],
             )
-            for each in inputs
+            for step in steps
         ]
+        self._places = [place[each] for each in inputs]
         self._sleepers = [root for root in roots if root._idle_after is not None]
         self._kept = Computed(())
         # Held to replace that, and never waited for.
@@ -304,8 +319,14 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
         ]
         return min(dues, default=None)
 
-    def _came_stale(self, held: Held) -> bool:
+    def _comes_stale(self, held: Held) -> bool:
         return self._offer(held).status != "fresh"
+
+    def _came_stale(self, held: Held) -> Source[Any] | None:
+        for root, each in zip(self._rooted, held.value, strict=True):
+            if each.came_stale:
+                return root
+        return None
 
     def _leaves_out(self, last: Reading[_R] | None, new: Reading[_R]) -> bool:
         """Return whether it is empty still, for the same reason.
@@ -332,15 +353,21 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
     def _compute(
         self, helds: Sequence[Held], readings: Sequence[Reading[Any]]
     ) -> Reading[_R]:
-        """Compute a reading from what each root held, and how old that was."""
-        parts = [
-            readings[places[0]]
-            if each is None
-            else each._compute(
-                [helds[i] for i in places], [readings[i] for i in places]
-            )
-            for each, places in self._parts
-        ]
+        """Compute a reading from what each root held, and how old that was.
+
+        What is used twice on the way is computed once.
+        """
+        numbers = tuple([held.number for held in helds])
+        results = list(readings)
+        for step, inputs, roots in self._plan:
+            parts = [results[i] for i in inputs]
+            results.append(step._combine(parts, tuple([numbers[i] for i in roots])))
+        return self._combine([results[i] for i in self._places], numbers)
+
+    def _combine(
+        self, parts: Sequence[Reading[Any]], numbers: tuple[int, ...]
+    ) -> Reading[_R]:
+        """Give the reading that comes of those of the inputs."""
         oldest = parts[0]
         status: Literal["fresh", "stale"] = "fresh"
         error = None
@@ -353,7 +380,6 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
                 oldest = part
             if error is None:
                 error = part._error
-        numbers = tuple([held.number for held in helds])
         kept = self._kept
         if kept.numbers != numbers:
             kept = self._keep(self._call(numbers, parts))
@@ -490,9 +516,16 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
 
 def _check_parameters(function: Callable[..., Any], name: str, count: int) -> None:
     """Refuse a function that cannot take so many values."""
+    # Of what is called, and not of what it wraps.
+    settings: dict[str, Any] = {"follow_wrapped": False}
+    if sys.version_info >= (3, 14):
+        from annotationlib import Format  # It is new in 3.14.
+
+        # An annotation can name what only a type checker imports.
+        settings["annotation_format"] = Format.STRING
     try:
-        signature = inspect.signature(function)
-    except (TypeError, ValueError):
+        signature = inspect.signature(function, **settings)
+    except Exception:
         # Some that are written in C have none.
         return
     try:

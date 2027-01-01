@@ -2,10 +2,12 @@
 
 import asyncio
 import copy
+import functools
 import gc
 import inspect
 import logging
 import pickle
+import sys
 import threading
 import time
 import weakref
@@ -599,6 +601,62 @@ def test_what_cannot_be_derived_is_refused() -> None:
         wrong(add, source, source, source)
     # What has no signature to look at is called with what there is.
     assert derive(max, source, pushed(2)).latest().value == 2
+
+
+def test_a_function_is_checked_as_it_will_be_called() -> None:
+    def takes_two(function: Callable[[int, int], int]) -> Callable[[int], int]:
+        @functools.wraps(function)
+        def wrapper(value: int) -> int:
+            return function(value, 10)
+
+        return wrapper
+
+    @takes_two
+    def scale(value: int, factor: int) -> int:
+        return value * factor
+
+    assert derive(scale, pushed(3)).latest().value == 30
+    wrong: Any = derive
+    with pytest.raises(TypeError, match="'scale' cannot take the values of 2 sources"):
+        wrong(scale, pushed(3), pushed(4))
+
+
+def test_a_function_can_be_annotated_with_what_only_a_checker_knows() -> None:
+    # As a module has it with no `from __future__ import annotations`.
+    names: dict[str, Any] = {}
+    exec("def half(value: 'Level') -> 'Level': return value / 2", names)
+    lazy = "def double(value: Level) -> Level: return value * 2"
+    if sys.version_info >= (3, 14):
+        exec(lazy, names)
+        assert derive(names["double"], pushed(3)).latest().value == 6
+        with pytest.raises(TypeError, match="cannot take the values of 2 sources"):
+            derive(names["double"], pushed(3), pushed(4))
+    assert derive(names["half"], pushed(3)).latest().value == 1.5
+
+
+def test_what_is_used_twice_is_computed_once_for_a_read() -> None:
+    def combined(self: Any, *args: Any) -> Reading[Any]:
+        nonlocal count
+        count += 1
+        return real(self, *args)
+
+    total = derive(add, pushed(1), pushed(0))
+    # By each of its paths, the last would take a billion steps.
+    for _ in range(30):
+        total = derive(add, total, total)
+    count = 0
+    real = type(total)._combine  # type: ignore[attr-defined]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(type(total), "_combine", combined)
+        assert total.latest().value == 2**30
+    assert count == 31
+
+
+def test_a_long_chain_is_read_without_recursion() -> None:
+    last: Source[int] = pushed(0)
+    for _ in range(1500):
+        last = derive(lambda value: value + 1, last)
+    assert last.latest().value == 1500
 
 
 def test_it_says_what_it_is_without_a_call_of_its_function() -> None:

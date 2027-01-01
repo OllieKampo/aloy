@@ -272,8 +272,8 @@ Three sources in a chain show the difference. A polls a device, B polls A and C 
 
 ```python
 state = Source(read_state, interval=0.5)                      # one message with many values
-battery = derive(lambda message: message["battery"], state)
-pose = derive(lambda message: message["pose"], state)
+battery = derive(lambda message: message["battery"], state, name="battery")
+pose = derive(lambda message: message["pose"], state, name="pose")
 range_left = derive(estimate_range, battery, pose)
 
 with Poller(state):                                           # which runs the source that is fetched

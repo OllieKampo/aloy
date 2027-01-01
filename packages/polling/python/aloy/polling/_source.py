@@ -786,7 +786,7 @@ class Source(Generic[_T]):  # noqa: UP046
                 return False  # The fetch gave no value, or an older one.
             else:
                 count = held.number
-                if self._came_stale(held):
+                if self._comes_stale(held):
                     return False
                 news.append(held)
             wait.wake()
@@ -819,9 +819,10 @@ class Source(Generic[_T]):  # noqa: UP046
                 wait.wake()
             return None
 
-        self._tune_in()
-        try:
-            with Wait(self._holds().clock, timeout) as wait:
+        # All within the wait, outside of which a manual clock moves on.
+        with Wait(self._holds().clock, timeout) as wait:
+            self._tune_in()
+            try:
                 with self._lock:
                     held = self._holds()
                     count = held.number
@@ -833,8 +834,8 @@ class Source(Generic[_T]):  # noqa: UP046
                         coming = False
                 self._touch()
                 yield wait, first
-        finally:
-            self._ignore(hear)
+            finally:
+                self._ignore(hear)
 
     def _why_none_comes(self) -> str:
         if self._fetch is None:
@@ -849,11 +850,13 @@ class Source(Generic[_T]):  # noqa: UP046
             if reading.status == "empty"
             else f"the last value was {reading.age:.1f} s old"
         )
-        if reading.status == "stale" and held.came_stale:
+        late = self._came_stale(held)
+        if reading.status == "stale" and late is not None:
+            which = "the source" if late is self else f"source {late._name!r}"
             why = (
                 f"values that come stale do not count, and the last was "
-                f"{reading.age:.1f} s old. Give the source a fresh_for with room for "
-                f"the age that its values come with. It is {self._fresh_for} s"
+                f"{reading.age:.1f} s old. Give {which} a fresh_for with room for "
+                f"the age that its values come with. It is {late._fresh_for} s"
             )
         error = TimeoutError(
             f"no value of source {self._name!r} satisfied the predicate within "
@@ -948,9 +951,13 @@ class Source(Generic[_T]):  # noqa: UP046
         """Return a reading, or what computes it where no lock is held."""
         return self._read(held)
 
-    def _came_stale(self, held: Held) -> bool:
-        """Return whether the value was not fresh as it came."""
+    def _comes_stale(self, held: Held) -> bool:
+        """Return whether the value is not fresh, now that it comes."""
         return held.came_stale
+
+    def _came_stale(self, held: Held) -> Source[Any] | None:
+        """Return the root whose value was stale as it came, if one was."""
+        return self if held.came_stale else None
 
     def _leaves_out(self, last: Reading[_T] | None, new: Reading[_T]) -> bool:
         """Return whether a reading is no news to who was given the last."""

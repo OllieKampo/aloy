@@ -7,13 +7,14 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aloy.polling import ManualClock, Poller, Reading, Source, derive
+from aloy.polling import Fetched, ManualClock, Poller, Reading, Source, derive
 
 from .test_subscribe import Heard
 from .test_updates import Listener, brief
@@ -248,6 +249,39 @@ async def test_wait_for_says_why_no_value_came(world: World) -> None:
         await world.heard(only, 1)
     with pytest.raises(TimeoutError, match="before a poller stopped or removed what"):
         await world.result(waiting)
+
+
+def test_wait_for_says_whose_values_come_stale(clock: ManualClock) -> None:
+    other = Source(lambda: 1, interval=1.0)
+    source = Source(lambda: Fetched(1, age=10.0), interval=1.0, name="far")
+    both = derive(pair, other, source, name="both")
+    with Poller(other, source, clock=clock):
+        clock.advance(0.5)
+        with pytest.raises(TimeoutError) as caught:
+            both.wait_for(lambda _: True, timeout=0)
+    assert str(caught.value) == (
+        "no value of source 'both' satisfied the predicate within 0 s: values that "
+        "come stale do not count, and the last was 10.5 s old. Give source 'far' a "
+        "fresh_for with room for the age that its values come with. It is 2.0 s"
+    )
+
+
+@four_ways
+async def test_what_failed_is_told_anew_once_an_input_expires(world: World) -> None:
+    state: Source[int] = Source(fresh_for=3.0, expires_after=6.0)
+    part = derive(lambda value: 1 // value, state)
+    heard = Heard()
+    async with world.polling(state):
+        state.push(0)
+        part.subscribe(heard)
+        listener = Listener(world, part)
+        failed, gone = (ZeroDivisionError, None, "empty"), (type(None), None, "empty")
+        await world.advance(5.0)
+        await listener.has(failed)
+        assert heard.take() == [failed]
+        await world.advance(5.0)
+        await listener.has(gone)
+        assert heard.take() == [gone]
 
 
 @four_ways
@@ -491,6 +525,12 @@ def test_the_same_value_derived_is_told_as_its_input_is(
     world.run(main())
 
 
+def has_told(listener: Listener, last: tuple[Any, ...]) -> bool:
+    """Whether a stream gave this value and status last, and waits for more."""
+    told = listener.seen[-1] if listener.seen else (type(None), None, "empty")
+    return len(listener.source._ears) == 1 and told[::2] == last
+
+
 @given(
     steps=st.lists(
         st.tuples(
@@ -532,6 +572,8 @@ def test_who_follows_has_heard_how_things_stand(
         nonlocal fails
         async with world.polling(a, b):
             both.subscribe(heard.append)
+            listener = Listener(world, both)
+            await world.heard(both, 1)
             for step, amount in steps:
                 if step == "advance":
                     await world.advance(float(amount))
@@ -543,8 +585,8 @@ def test_who_follows_has_heard_how_things_stand(
                     await world.advance(0)
                 last = now(heard[-1]) if heard else (type(None), "empty", "None")
                 assert last == now(both.latest())
-                ages = [each.at for each in heard if each.status != "empty"]
-                assert all(age is not None for age in ages)
+                # The stream may have skipped some, and has the newest too.
+                await world.until(partial(has_told, listener, last[:2]))
 
     world.run(main())
 
