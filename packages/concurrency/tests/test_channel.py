@@ -11,7 +11,6 @@ import random
 import signal
 import subprocess
 import sys
-import sysconfig
 import threading
 import time
 import weakref
@@ -19,16 +18,24 @@ from collections import deque
 from collections.abc import Callable, Collection
 from datetime import timedelta
 from functools import partial
-from pathlib import Path
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aloy.concurrency import Channel, ChannelClosed, _core
+from aloy.concurrency import Channel, ChannelClosed
 
-from .threads import LONG, finish, interrupted, rounds, start, still_waits
+from .threads import (
+    LONG,
+    SEES_REFERENCES,
+    WITHOUT_THE_GIL,
+    finish,
+    interrupted,
+    rounds,
+    start,
+    still_waits,
+)
 
 # The design's examples.
 
@@ -720,8 +727,7 @@ def test_a_value_is_finalised_once_its_last_thread_drops_it() -> None:
 
 
 @pytest.mark.skipif(
-    bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
-    and "abi3t" in Path(_core.__file__).name,
+    WITHOUT_THE_GIL and not SEES_REFERENCES,
     reason="a wheel for many Pythons cannot see how this one counts references",
 )
 def test_a_receiver_frees_a_value_without_its_sender() -> None:

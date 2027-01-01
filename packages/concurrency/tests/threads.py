@@ -2,18 +2,27 @@
 
 import _thread
 import contextlib
+import sys
+import sysconfig
 import threading
 import time
 from collections.abc import Callable, Iterator
 from functools import partial
+from pathlib import Path
 
 import pytest
 
-from aloy.concurrency import ChannelClosed
+from aloy.concurrency import ChannelClosed, _core
 
 # Far longer than any wait here should last, so that a lost wake-up fails a
 # test and does not hang it.
 LONG = 30.0
+
+WITHOUT_THE_GIL = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+# Whether the package is built for this free-threaded Python alone, whose
+# version is then in the file's name. No other build sees how this Python counts
+# references.
+SEES_REFERENCES = f"3{sys.version_info.minor}t" in Path(_core.__file__).name
 
 
 def start(*targets: Callable[[], object]) -> list[threading.Thread]:

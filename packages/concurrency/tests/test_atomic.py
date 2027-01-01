@@ -8,7 +8,6 @@ import itertools
 import pickle
 import subprocess
 import sys
-import sysconfig
 import threading
 import time
 import weakref
@@ -16,7 +15,6 @@ from collections.abc import Callable, Iterator
 from decimal import Decimal
 from fractions import Fraction
 from functools import partial
-from pathlib import Path
 from typing import Any
 from unittest.mock import ANY
 
@@ -24,18 +22,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from aloy.concurrency import AtomicInt, AtomicRef, _core
+from aloy.concurrency import AtomicInt, AtomicRef
 
-from .threads import LONG, finish, start
+from .threads import LONG, SEES_REFERENCES, finish, start
 
 LARGEST = 2**63 - 1
 SMALLEST = -(2**63)
 in_64_bits = st.integers(SMALLEST, LARGEST)
-# A wheel for many Pythons has no way to ask for it.
-LEAVES_REFERENCES_ALONE = (
-    bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
-    and "abi3t" not in Path(_core.__file__).name
-)
 
 
 # Each is a program of its own, since a fault here would end the tests too.
@@ -367,9 +360,9 @@ class TestAtomicInt:
                 assert count.value == 80_000
                 freed = weakref.ref(count)
                 del count
-                if freed() is not None or not LEAVES_REFERENCES_ALONE:
+                if freed() is not None or not SEES_REFERENCES:
                     break
-            assert (freed() is not None) is LEAVES_REFERENCES_ALONE
+            assert (freed() is not None) is SEES_REFERENCES
             gc.collect()
             assert freed() is None
 
