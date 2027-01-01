@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2027-01-01 · In polling, a fetched value that is older than the one held does not replace it, and the fetch still counts as a success. So does a fetch whose value is past `expires_after`, which is not kept. `wait_for` passes over a fetched value that came stale. `Fetched` has no default for its `age`, and `push(Fetched(...))` raises `TypeError`.
+  Why: with three replicas behind a load balancer, up to 12% of polls took a fast-changing value back in time. The upstream did answer, so nothing has failed. Two rules, one for a fetch and one for a push, would be hard to remember. A fetch that returns `Fetched` only now and then would give its source a type that no checker can name.
+
 2026-12-31 · In polling, a fetch that a push overtook counts as no failure, though `last_error`, `last_duration` and `on_fetch` still have it. A blocking fetch that is stuck as its poller starts again has missed the first poll there too. `on_fetch` must be a plain function, and it loses the oldest event when 1,000 wait. `SourceHealth`, `Health` and `FetchEvent` can be made by hand.
   Why: what a source reports has to agree with its reading, which drops that error, while a program's metrics are about the upstream. A slow hook must not fill the memory, and a coroutine that nothing awaits would be lost. A service's health endpoint needs a test with no poller.
 

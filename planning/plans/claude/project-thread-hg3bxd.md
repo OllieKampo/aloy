@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2027-01-01
 
 **Goal:** [ages and derived values](../../roadmaps/polling-derived-values.md), phase 1
 
@@ -47,4 +47,4 @@ Proposed, where the design is silent:
 
 ## Next step
 
-Agree this plan.
+The first commit.

@@ -258,7 +258,10 @@ Three sources in a chain show the difference. A polls a device, B polls A and C 
 - **The age counts from the start of the fetch.** The time the reply took is added to it, as HTTP does, so a slow reply never makes a value look newer than it is.
 - **Such a source sets its own `fresh_for`.** The default, twice its own interval, leaves no room for the age that the value arrives with. A source polled every 0.1 s, over one polled every 0.4 s, was stale half the time by default.
 - **`push` takes an age too.** `push(value, age=2.1)` is for a stream from another service. `at` is for a time that this machine recorded, such as that of a saved value, and giving both raises `TypeError`.
-- **An age is 0 or more seconds.** Any other raises `ValueError`, and in a fetch that makes the fetch a failed one.
+- **An age is 0 or more seconds.** Any other raises `ValueError`, and in a fetch that makes the fetch a failed one. It has no default, and a fetch that returns `Fetched` does so each time, with `age=0.0` for a value that is new, or a type checker cannot tell what the source holds.
+- **An older value never replaces a newer one.** Replicas behind a load balancer hold values of different ages, so the next reply can be older than the last. The source keeps the newer value, and the fetch counts as a success. In a simulation of three replicas and a value that changed every 0.3 s, 6 to 12% of polls went back in time without this, and under 1% with it.
+- **A value can come too old to use.** One that is past `expires_after` is not kept, though its fetch worked, and `wait_for` passes over one that came stale. Both are so for a push too.
+- **`push` takes the value itself.** `push(Fetched(value, age=2.1))` raises `TypeError`, and says to write `push(value, age=2.1)`.
 - **Everything that uses an age uses this one.** That covers `at`, `status`, `max_age`, `expires_after` and the ages of derived readings.
 
 ## Collecting a history
