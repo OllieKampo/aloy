@@ -251,22 +251,24 @@ class Lane:
         return self.clock.now() / SECOND
 
     def take(self, source: Source[Any], rank: int) -> None:
-        """Poll a source from now on, once no earlier fetch of it is running."""
-        with self.lock:
-            fetch = stuck = None
-            with source._lock:
-                left = source._running
-                if left is not None:
-                    left.heir = fetch = Fetch(source, self, left)
-                    if left.hangs:
-                        # The first poll is due now, and is missed.
-                        stuck = self.clock.now() - source._every
-                source._join(self, stuck)
-            self._schedule(source, rank, self.now() if fetch is None else NEVER)
-            # It starts awake, as if it were read now.
-            source._read_at = self.clock.now()
-            if fetch is not None:
-                self._note(fetch)
+        """Poll a source from now on, once no earlier fetch of it is running.
+
+        The caller holds the lane's lock.
+        """
+        fetch = stuck = None
+        with source._lock:
+            left = source._running
+            if left is not None:
+                left.heir = fetch = Fetch(source, self, left)
+                if left.hangs:
+                    # The first poll is due now, and is missed.
+                    stuck = self.clock.now() - source._every
+            source._join(self, stuck)
+        self._schedule(source, rank, self.now() if fetch is None else NEVER)
+        # It starts awake, as if it were read now.
+        source._read_at = self.clock.now()
+        if fetch is not None:
+            self._note(fetch)
 
     def drop(self, source: Source[Any]) -> None:
         """Poll a source no longer, and ignore what comes of its fetch."""
@@ -390,13 +392,18 @@ class Lane:
             heir.abandon()
             heir.lane.end(heir)
 
-    def abandon(self) -> list[Fetch]:
+    def halt(self) -> list[Fetch]:
         """Start no more fetches, and ignore those that are running."""
         with self.lock:
             self.stopped = True
             running = list(self.fetches.values())
         for fetch in running:
             fetch.abandon()
+        return running
+
+    def abandon(self) -> list[Fetch]:
+        """Do so, and release every call that waits for one."""
+        running = self.halt()
         for source in self.keys:
             source._part()
         return running

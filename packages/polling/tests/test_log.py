@@ -119,6 +119,46 @@ async def test_a_failure_that_a_push_outdates_is_not_logged(world: World) -> Non
     assert lines(world.log) == []
 
 
+@four_ways
+async def test_a_fetch_that_waits_as_the_poller_stops_has_not_failed(
+    world: World,
+) -> None:
+    """What it waits for is ended with the poller, and is of the other kind."""
+
+    async def slowly() -> str:
+        await world.clock.sleep_async(5.0)
+        return "token"
+
+    def slowly_here() -> str:
+        world.clock.sleep(5.0)
+        return "token"
+
+    async def stop_while_it_waits_for(token: Source[str]) -> None:
+        begun = threading.Event()
+
+        async def ask() -> str:
+            begun.set()
+            return (await token.wait_for_async(bool, timeout=None)).value
+
+        def ask_here() -> str:
+            begun.set()
+            return token.wait_for(bool, timeout=None).value
+
+        report = Source(ask if world.is_async else ask_here, interval=10.0)
+        async with world.polling(token, report):
+            await world.advance(0)
+            await world.until(lambda: begun.is_set() and len(token._ears) == 1)
+        await world.until(lambda: report._running is None)
+        assert report.latest().error is None
+        assert report.health().consecutive_failures == 0
+
+    await stop_while_it_waits_for(
+        Source(slowly_here if world.is_async else slowly, interval=10.0)
+    )
+    await stop_while_it_waits_for(Source())
+    assert lines(world.log) == []
+
+
 def test_a_handler_can_use_the_source_that_it_is_told_of() -> None:
     clock = ManualClock()
 
