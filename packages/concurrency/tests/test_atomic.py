@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 import weakref
 from collections.abc import Callable, Iterator
 from decimal import Decimal
@@ -527,6 +528,20 @@ class TestBoth:
         with pytest.raises(ZeroDivisionError):
             atomic.update(lambda value: value // 0)
         assert atomic.value == 1
+
+    def test_update_refuses_an_async_function(
+        self, make: Callable[[], AtomicInt | AtomicRef[int]]
+    ) -> None:
+        async def load(old: int) -> int:
+            return old + 1
+
+        atomic: Any = make()
+        refused = r"^the function returned a coroutine, .*await .* before update\(\)"
+        with warnings.catch_warnings(record=True) as warned:
+            warnings.simplefilter("always")
+            with pytest.raises(TypeError, match=refused):
+                atomic.update(load)
+        assert atomic.value == 1 and not warned
 
     def test_it_stays_in_its_process(
         self, make: Callable[[], AtomicInt | AtomicRef[int]]

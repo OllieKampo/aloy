@@ -382,9 +382,9 @@ impl Channel {
 
     /// Take up to limit values as a list, waiting only for the first.
     ///
-    /// It takes whatever is there, so the list is never empty. timeout is in
-    /// seconds. Raises TimeoutError once it has passed, and ChannelClosed if
-    /// the channel is closed and empty.
+    /// It takes whatever is there, so the list is never empty, and makes room at
+    /// once for as many more. timeout is in seconds. Raises TimeoutError once it
+    /// has passed, and ChannelClosed if the channel is closed and empty.
     ///
     /// Cost: O(k) for k values.
     #[pyo3(signature = (limit, *, timeout = None))]

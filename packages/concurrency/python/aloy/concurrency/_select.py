@@ -49,13 +49,14 @@ async def select_async(
 
     It returns ``(source, value)`` and chooses as ``select`` does. A token that
     is set comes first, with the value None. Then comes the channel that it has
-    gone longest without choosing, so that none is starved. A tick's value is
-    the time it was due, by ``time.monotonic()``.
+    gone longest without choosing, a tick or not, so that none is starved. A
+    tick's value is the time it was due, by ``time.monotonic()``. If something is
+    always ready, other tasks still run about every 10 ms, unless timeout is 0.
 
     timeout is in seconds, and applies to this one call. It raises TimeoutError
     once that has passed. It raises ChannelClosed, a RuntimeError, once every
-    channel is closed and empty. A call that times out, or whose task is
-    cancelled, has taken nothing, so no value is lost.
+    channel is closed and empty, unless a token is set by then. A call that times
+    out, or whose task is cancelled, has taken nothing, so no value is lost.
 
     Calling it with no source, or with anything else, raises TypeError. Unpack
     a list of channels, as in ``await select_async(*channels)``. Without a
