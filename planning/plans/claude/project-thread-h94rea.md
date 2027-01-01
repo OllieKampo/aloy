@@ -38,8 +38,8 @@ what was left out, and answers the guesses.
 
 - [x] `fix(concurrency): say how to put two mistakes right`
 - [x] `docs(concurrency): answer what a first user had to guess`
-- [ ] `test(concurrency): add a first-use task for select_async`
+- [x] `test(concurrency): add a first-use task for select_async`
 
 ## Next step
 
-Write task 6, and try wrong answers against its check.
+Run a fresh `first-use-tester` on wheels of this branch.

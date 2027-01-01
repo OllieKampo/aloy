@@ -574,3 +574,161 @@ except ConnectionError:
 assert pages.read("/") == "page" == pages.read("/")
 print("pass")
 ```
+
+## 6. The newest picture on a screen
+
+Write `Screen(show, obey, beat, every)` for an asyncio program. `show` and
+`obey` are `async def` functions, and `beat` is a plain one.
+
+Any thread, and any task, can call three methods, none of which ever waits or
+fails: `screen.frame(image)`, as a camera does thousands of times a second,
+`screen.command(text)` and `screen.stop()`.
+
+`await screen.run()` makes every call to the three functions, one at a time. It
+awaits `show(image)` for the newest image alone. One that a newer image has
+overtaken before it could be shown is neither shown nor kept in memory. It
+awaits `obey(text)` for every command, in the order they came, and calls
+`beat()` every `every` seconds, at a steady rate, whether or not there is
+anything else to do. Images that never stop hold a command up for no more than
+a few calls, and many commands hold an image up no longer.
+
+After `stop()` it finishes the call it is in, makes no more, though commands may
+be left, and returns at once. Meanwhile other tasks run. It starts no thread,
+and while there is nothing to do it sleeps rather than look again and again.
+
+```python
+import asyncio
+import gc
+import threading
+import time
+import weakref
+from pathlib import Path
+
+from solution import Screen
+
+source = Path("solution.py").read_text()
+assert "aloy.concurrency" in source
+for own in ("import queue", "Queue(", "deque(", "Lock(", "Condition(", "Event("):
+    assert own not in source, own
+for own in ("sleep(", "Future", "call_soon", "call_later", "call_at", "Thread("):
+    assert own not in source, own
+
+
+class Image:
+    def __init__(self, number):
+        self.number = number
+
+
+async def only_the_newest_image():
+    shown, alive = [], weakref.WeakSet()
+    showing, go_on = asyncio.Event(), asyncio.Event()
+
+    async def show(image):
+        shown.append(image.number)
+        showing.set()
+        await go_on.wait()
+        if image.number == 10_000:
+            screen.stop()
+
+    def film():
+        for number in range(1, 10_001):
+            image = Image(number)
+            alive.add(image)
+            screen.frame(image)
+
+    screen = Screen(show, None, None, every=3600)
+    screen.frame(Image(0))
+    running = asyncio.create_task(screen.run())
+    await showing.wait()
+    camera = threading.Thread(target=film)
+    camera.start()
+    while camera.is_alive():  # other tasks run meanwhile
+        await asyncio.sleep(0.001)
+    gc.collect()
+    assert len(alive) <= 2, f"{len(alive)} images are kept"
+    go_on.set()
+    await running
+    assert shown == [0, 10_000], shown[:10]
+
+
+async def nobody_is_held_up():
+    calls = []
+
+    async def show(image):
+        calls.append("image")
+        assert len(calls) < 1000, "only images are shown"
+        screen.frame(image)  # there always is another
+
+    async def obey(text):
+        calls.append(text)
+        if text == 99:
+            screen.stop()
+
+    screen = Screen(show, obey, None, every=3600)
+    for text in range(200):
+        screen.command(text)
+    screen.frame("image")
+    await screen.run()
+    # It stopped with commands left over.
+    assert [text for text in calls if text != "image"] == list(range(100))
+    assert "image" in calls[:5] and 9 in calls[:50], calls[:50]
+    screen.frame("late")
+    screen.command("late")
+    screen.stop()
+    count = len(calls)
+    await asyncio.sleep(0.05)
+    assert len(calls) == count
+
+
+async def steady_and_at_rest():
+    # It beats steadily, first beside other work and then with none.
+    times = []
+
+    async def show(image):
+        pass
+
+    screen = Screen(show, None, lambda: times.append(time.monotonic()), every=0.1)
+    running = asyncio.create_task(screen.run())
+    ends = time.monotonic() + 1.05
+    while time.monotonic() < ends - 0.5:
+        screen.frame("image")
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(ends - time.monotonic())
+    screen.stop()
+    await running
+    assert 8 <= len(times) <= 10, len(times)
+
+    # It sleeps until a thread has something for it, and wakes at once.
+    loop, timers, obeyed = asyncio.get_running_loop(), [], []
+    call_at = loop.call_at
+
+    def count(when, *rest, **more):
+        timers.append(when)
+        return call_at(when, *rest, **more)
+
+    async def obey(text):
+        obeyed.append(text)
+
+    screen = Screen(None, obey, None, every=3600)
+    loop.call_at = count
+    threads = threading.active_count()
+    running = asyncio.create_task(screen.run())
+    await asyncio.sleep(0.5)
+    assert threading.active_count() == threads
+    assert len(timers) < 5, f"it looked {len(timers)} times"
+    for act in (lambda: screen.command("dim"), screen.stop):
+        threading.Timer(0.1, act).start()
+        await asyncio.sleep(0.3)
+    assert obeyed == ["dim"] and running.done()
+    await running
+
+
+async def main():
+    await only_the_newest_image()
+    await nobody_is_held_up()
+    await steady_and_at_rest()
+
+
+asyncio.run(asyncio.wait_for(main(), 60))
+print("pass")
+```
