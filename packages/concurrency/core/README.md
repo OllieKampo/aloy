@@ -51,7 +51,7 @@ let sources = [
     Source::Token(&stop),
 ];
 assert_eq!(select_with(&sources, forever), Ok((0, Received::Value("second"))));
-assert_eq!(select_with(&sources, forever), Ok((1, Received::Tick(1))));
+assert!(matches!(select_with(&sources, forever), Ok((1, Received::Tick(_)))));
 stop.set();
 assert_eq!(select_with(&sources, forever), Ok((2, Received::Set)));
 

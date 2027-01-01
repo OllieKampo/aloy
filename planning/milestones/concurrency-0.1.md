@@ -38,8 +38,9 @@ since the shared one was slower there. The pure-Rust core went to crates.io as
 `aloy-concurrency-core` 0.1.0, and the `aloy` crate 0.3.0 re-exports it.
 
 Every goal is met. One aim of the work on G6 was missed by a little, and
-accepted: on an Intel Mac a shared counter takes 0.86 of its former time, where
-0.8 was the aim. On free-threaded Python, a `ConcurrentMap` is far slower than
-a lock if many threads do nothing but change one key, as its documentation
-says. The first-use tester passed 6 of 6 tasks on its first attempt, and what
-it had to guess was answered before the release.
+accepted: on Intel Macs a shared counter was to take 0.8 of its former time at
+most, and in two races of eight it took 0.83 and 0.86. On free-threaded Python,
+a `ConcurrentMap` is far slower than a lock if many threads do nothing but
+change one key, as its documentation says. Three first-use testers passed every
+task on their first attempt. What the first two had to guess was answered before
+the release, and nothing that the last one asked had misled it.

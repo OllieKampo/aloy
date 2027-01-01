@@ -89,7 +89,15 @@ impl<E: fmt::Display> fmt::Display for EnterError<E> {
     }
 }
 
-impl<E: Error> Error for EnterError<E> {}
+impl<E: Error> Error for EnterError<E> {
+    // It has the words of the reason, and so the reason's source.
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Held => None,
+            Self::GaveUp(reason) => reason.source(),
+        }
+    }
+}
 
 /// Those who wait to read, or those who wait to write.
 #[derive(Default)]

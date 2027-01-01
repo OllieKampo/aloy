@@ -405,7 +405,15 @@ impl<E: fmt::Display> fmt::Display for WaitError<E> {
     }
 }
 
-impl<E: Error> Error for WaitError<E> {}
+impl<E: Error> Error for WaitError<E> {
+    // It has the words of the reason, and so the reason's source.
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Closed => None,
+            Self::GaveUp(reason) => reason.source(),
+        }
+    }
+}
 
 /// What came of one try at a call that waits.
 pub(crate) enum Attempt<R> {
@@ -458,8 +466,8 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
-    use crate::channel::{ReceiveError, SendError};
-    use crate::rwlock::Held;
+    use crate::channel::{Channel, Overflow, ReceiveError, SendError};
+    use crate::rwlock::{EnterError, Held};
 
     /// Joins the line, and says what stands there for the waiter.
     fn join(line: &mut Line, place: &mut Place) -> Arc<dyn Wake> {
@@ -486,6 +494,34 @@ mod tests {
         assert!(SendError::Full(1).to_string().contains("wait for room"));
         assert!(ReceiveError::Empty.to_string().contains("wait for one"));
         assert!(Held.to_string().contains("enter it once"));
+    }
+
+    #[test]
+    fn an_error_keeps_its_source() {
+        #[derive(Debug)]
+        struct Stopped(TimedOut);
+        impl fmt::Display for Stopped {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("stopped")
+            }
+        }
+        impl Error for Stopped {
+            fn source(&self) -> Option<&(dyn Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        assert!(WaitError::GaveUp(Stopped(TimedOut)).source().is_some());
+        assert!(EnterError::GaveUp(Stopped(TimedOut)).source().is_some());
+        assert!(WaitError::<Stopped>::Closed.source().is_none());
+    }
+
+    #[test]
+    fn a_send_of_what_has_no_debug_can_be_unwrapped() {
+        let jobs: Channel<Box<dyn FnOnce() + Send>> = Channel::new(None, Overflow::Wait);
+        assert!(jobs.try_send(Box::new(|| ())).unwrap().is_none());
+        jobs.close();
+        let refused = jobs.try_send(Box::new(|| ())).map(drop);
+        assert_eq!(format!("{refused:?}"), "Err(Closed(..))");
     }
 
     #[test]

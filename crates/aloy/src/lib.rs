@@ -8,7 +8,7 @@
 //! | Feature | Module | Holds |
 //! | --- | --- | --- |
 //! | `structures` (default) | [`structures`] | A priority queue whose items change priority, a disjoint set, an interval tree, a trie and running statistics |
-//! | `concurrency` | [`concurrency`] | Channels, ticks and stop signals with a fair select over them all, and a lock for readers and writers |
+//! | `concurrency` | `concurrency` | Channels, ticks and stop signals with a fair select over them all, and a lock for readers and writers |
 //!
 //! ```
 //! use aloy::structures::{PriorityQueue, RunningStats};

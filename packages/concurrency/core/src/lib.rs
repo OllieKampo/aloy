@@ -3,7 +3,7 @@
 //!
 //! | Type | Does |
 //! | --- | --- |
-//! | [`Channel`] | Passes each value to one receiver, and then has a full channel's sender wait or drops the oldest value |
+//! | [`Channel`] | Passes each value to one receiver. A full one has its sender wait, or drops its oldest value |
 //! | [`Ticks`] | Is ready at a steady rate, and never builds up a backlog |
 //! | [`Token`] | Tells everybody to stop, once and for good, by hand or at a deadline |
 //! | [`RwLock`] | Lets many read or one write, in turns, so that neither side starves the other |
