@@ -8,7 +8,7 @@ import weakref
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, final
 
-from aloy.polling._reading import Reading, is_change
+from aloy.polling._reading import Reading, is_change, same_error
 from aloy.polling._waits import Wait
 
 if TYPE_CHECKING:
@@ -183,7 +183,7 @@ class Updates(Generic[_T]):  # noqa: UP046
         wait.end_at(source._changes_at(held, status))
         if held.news == self._news and (
             last is None
-            or (reading.status == last.status and reading.error is last.error)
+            or (reading.status == last.status and same_error(last, reading))
         ):
             return None
         self._news = held.news

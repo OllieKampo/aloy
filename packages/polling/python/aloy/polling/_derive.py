@@ -16,7 +16,7 @@ from aloy.polling._callbacks import Caller, Later
 from aloy.polling._clock import Clock, ahead
 from aloy.polling._fetched import Fetched
 from aloy.polling._health import SourceHealth
-from aloy.polling._reading import Reading, empty_reading
+from aloy.polling._reading import Reading, empty_reading, same_error
 from aloy.polling._source import Ear, Held, Source, clock_of, is_async, name_of
 
 log = logging.getLogger("aloy.polling")
@@ -377,7 +377,7 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
             return False
         if last is None:
             return new._error is None
-        return last._status == "empty" and last._error is new._error
+        return last._status == "empty" and same_error(last, new)
 
     def _why_none_comes(self) -> str:
         for root in self._rooted:
@@ -418,7 +418,8 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
             kept = self._keep(self._call(numbers, parts))
         if kept.error is not None:
             why = f"the function of source {self._name!r} raised"
-            return empty_reading(kept.error, why)
+            # Two calls for the same values can both raise, and that is one failure.
+            return empty_reading(kept.error, why, (id(self), numbers))
         return Reading(
             kept.value, at=oldest._at, age=oldest._age, status=status, error=error
         )
@@ -427,14 +428,14 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
         """Say which input is empty, and why. One with an error says more."""
         empty = [i for i, part in enumerate(parts) if part._status == "empty"]
         first = next((i for i in empty if parts[i]._error is not None), empty[0])
-        error = parts[first]._error
+        error, cause = parts[first]._error, parts[first]._cause
         if error is None:
             error = next((p._error for p in parts if p._error is not None), None)
         why = (
             f"source {self._name!r} is computed from source "
             f"{self._inputs[first]._name!r}, and {parts[first]._why}"
         )
-        return empty_reading(error, why)
+        return empty_reading(error, why, cause)
 
     def _call(
         self, numbers: tuple[int, ...], parts: Sequence[Reading[Any]]
