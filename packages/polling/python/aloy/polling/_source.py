@@ -25,7 +25,7 @@ from typing import (
     overload,
 )
 
-from aloy.polling._callbacks import Caller, Subscription
+from aloy.polling._callbacks import Caller, Later, Subscription
 from aloy.polling._clock import (
     REAL_CLOCK,
     SECOND,
@@ -38,7 +38,14 @@ from aloy.polling._fetched import Fetched, check_age
 from aloy.polling._health import SourceHealth, Vitals
 from aloy.polling._reading import Reading, empty_reading, in_utc
 from aloy.polling._updates import Updates
-from aloy.polling._waits import Wait, check_max_age, check_timeout, refuse_to_block
+from aloy.polling._waits import (
+    Share,
+    Wait,
+    Waker,
+    check_max_age,
+    check_timeout,
+    refuse_to_block,
+)
 
 if TYPE_CHECKING:
     from aloy.polling._health import _State
@@ -93,7 +100,7 @@ class Fetcher(Protocol):
     """What fetches a source while its poller runs."""
 
     def ask(
-        self, source: Source[Any], wait: Wait, enough: Callable[[], bool] | None
+        self, source: Source[Any], wait: Waker, enough: Callable[[], bool] | None
     ) -> Ear | None:
         """Fetch the source now, and wake the wait when that has ended.
 
@@ -110,7 +117,7 @@ class NoFetcher:
     """What a poller gives a source with no fetch function."""
 
     def ask(
-        self, source: Source[Any], wait: Wait, enough: Callable[[], bool] | None
+        self, source: Source[Any], wait: Waker, enough: Callable[[], bool] | None
     ) -> Ear | None:
         """Say that no fetch can come."""
         return None
@@ -371,6 +378,9 @@ class Source(Generic[_T]):  # noqa: UP046
     ...     charge()
     81.5
 
+    What is computed from the values of sources is a source as well, which
+    ``derive`` makes. So are the parts of a value that holds several.
+
     Any thread or task can make any of these calls, and one poller at a time
     can run a source. It belongs to its program, so it does not pickle or
     copy.
@@ -511,7 +521,7 @@ class Source(Generic[_T]):  # noqa: UP046
             "empty": None,
         }
         if name is None:
-            name = "pushed" if fetch is None else _name_of(fetch)
+            name = "pushed" if fetch is None else name_of(fetch)
         self._name = name
         self._is_async = fetch is not None and is_async(fetch)
         self._held = Held(REAL_CLOCK)
@@ -570,7 +580,7 @@ class Source(Generic[_T]):  # noqa: UP046
         self._check(self.get, max_age, timeout)
         reading = self.latest()
         if not _is_recent(reading, max_age):
-            with self._asking(timeout, self._enough(max_age)) as wait:
+            with self._asking(timeout, lambda root: root._enough(max_age)) as wait:
                 if timeout != 0:
                     wait.block()
                     reading = self._peek()
@@ -583,7 +593,7 @@ class Source(Generic[_T]):  # noqa: UP046
         self._check(self.get_async, max_age, timeout)
         reading = self.latest()
         if not _is_recent(reading, max_age):
-            with self._asking(timeout, self._enough(max_age)) as wait:
+            with self._asking(timeout, lambda root: root._enough(max_age)) as wait:
                 if timeout != 0:
                     await wait.pause()
                     reading = self._peek()
@@ -733,10 +743,12 @@ class Source(Generic[_T]):  # noqa: UP046
                 "nothing to await it. Use `async for reading in source.updates()`"
             )
         subscription = Subscription(self, callback, changed)
+        self._tune_in()
         with self._lock:
             self._subscribers[subscription] = None
-            if self._held.news:
-                self._publish([subscription])
+            held = self._holds()
+            if held.news:
+                self._publish([subscription], held)
         self._touch()
         return subscription
 
@@ -767,15 +779,16 @@ class Source(Generic[_T]):  # noqa: UP046
 
         def hear(ended: object) -> bool:
             nonlocal coming, count
+            held = self._holds()
             if ended is None:
                 coming = False
-            elif self._held.number == count:
+            elif held.number == count:
                 return False  # The fetch gave no value, or an older one.
             else:
-                count = self._held.number
-                if self._held.came_stale:
+                count = held.number
+                if self._came_stale(held):
                     return False
-                news.append(self._held)
+                news.append(held)
             wait.wake()
             return ended is None
 
@@ -783,25 +796,20 @@ class Source(Generic[_T]):  # noqa: UP046
             """Return the next reading that came, if it will do."""
             stopped = not coming
             held = news.popleft() if news else None
-            if (
-                held is not None
-                and not self._is_empty(held)
-                and _is_true(wait.run(functools.partial(predicate, held.value)))
-            ):
+            if held is not None:
                 reading = self._read(held)
-                # The predicate can be slow, and the value have expired by now.
-                if reading.status != "empty":
-                    return reading
+                if reading.status != "empty" and _is_true(
+                    wait.run(functools.partial(predicate, reading.value))
+                ):
+                    reading = self._read(held)
+                    # The predicate can be slow, and the value have expired by now.
+                    if reading.status != "empty":
+                        return reading
             if stopped and not news:
-                why = (
-                    "before its poller stopped or removed it"
-                    if self._fetch is None
-                    else "and none will come, since no poller is running it"
-                )
                 raise TimeoutError(
                     f"no value of source {self._name!r} satisfied the predicate, "
-                    f"{why}. Wait while a poller runs it, as inside the block of "
-                    "`with Poller(source):`"
+                    f"{self._why_none_comes()}. Wait while a poller runs it, as inside "
+                    "the block of `with Poller(source):`"
                 )
             # Asked between values too, since a predicate can be slower than they
             # come, and a wait would then never begin.
@@ -811,26 +819,33 @@ class Source(Generic[_T]):  # noqa: UP046
                 wait.wake()
             return None
 
-        with Wait(self._held.clock, timeout) as wait:
-            with self._lock:
-                count = self._held.number
-                if self._peek().status == "fresh":
-                    news.append(self._held)
-                if self._fetcher is None and self._fetch is not None:
-                    coming = False
-                else:
-                    self._ears[hear] = None
-            self._touch()
-            try:
+        self._tune_in()
+        try:
+            with Wait(self._holds().clock, timeout) as wait:
+                with self._lock:
+                    held = self._holds()
+                    count = held.number
+                    if self._offer(held).status == "fresh":
+                        news.append(held)
+                    if self._is_run():
+                        self._ears[hear] = None
+                    else:
+                        coming = False
+                self._touch()
                 yield wait, first
-            finally:
-                self._ignore(hear)
+        finally:
+            self._ignore(hear)
+
+    def _why_none_comes(self) -> str:
+        if self._fetch is None:
+            return "before its poller stopped or removed it"
+        return "and none will come, since no poller is running it"
 
     def _too_late(self, timeout: float | None) -> TimeoutError:
-        held = self._held
+        held = self._holds()
         reading = self._read(held)
         why = (
-            self._why_empty(held)
+            reading._why
             if reading.status == "empty"
             else f"the last value was {reading.age:.1f} s old"
         )
@@ -844,7 +859,7 @@ class Source(Generic[_T]):  # noqa: UP046
             f"no value of source {self._name!r} satisfied the predicate within "
             f"{timeout} s: {why}"
         )
-        error.__cause__ = held.error
+        error.__cause__ = reading.error
         return error
 
     def _check(
@@ -856,10 +871,15 @@ class Source(Generic[_T]):  # noqa: UP046
         if timeout is not None:
             check_timeout(timeout)
         here = fetch_here.get()
-        if here is not None and here.source is self and here.running:
+        if here is not None and here.source in self._roots() and here.running:
+            which = (
+                "its own source,"
+                if here.source is self
+                else f"source {self._name!r}, which is computed from that,"
+            )
             raise RuntimeError(
-                f"the fetch of source {self._name!r} called {call.__name__} on its "
-                "own source, and would wait for itself to end. Read the last value "
+                f"the fetch of source {here.source.name!r} called {call.__name__} on "
+                f"{which} and would wait for itself to end. Read the last value "
                 "with source.latest()"
             )
 
@@ -878,25 +898,76 @@ class Source(Generic[_T]):  # noqa: UP046
 
     @contextmanager
     def _asking(
-        self, timeout: float | None, enough: Callable[[], bool] | None = None
+        self,
+        timeout: float | None,
+        enough: Callable[[Source[Any]], Callable[[], bool]] | None = None,
     ) -> Iterator[Wait]:
-        """Ask for a fetch, and give the wait for its end."""
-        fetcher = self._fetcher
-        with Wait(self._held.clock, timeout) as wait:
-            ear = None if fetcher is None else fetcher.ask(self, wait, enough)
-            if ear is None:
-                wait.wake()
+        """Ask for a fetch, and give the wait for its end.
+
+        That is a fetch of each root, and the wait is for the last to end.
+        ``enough`` gives what a root can have that needs none.
+        """
+        roots = self._roots()
+        ears: list[tuple[Source[Any], Ear | None]] = []
+        with Wait(self._holds().clock, timeout) as wait:
+            left: set[Share] = set()
+            wakers: list[Waker] = (
+                [wait] if len(roots) == 1 else [Share(wait, left) for _ in roots]
+            )
             try:
+                for root, waker in zip(roots, wakers, strict=True):
+                    fetcher = root._fetcher
+                    will_do = None if enough is None else enough(root)
+                    ear = None if fetcher is None else fetcher.ask(root, waker, will_do)
+                    ears.append((root, ear))
+                    if ear is None:
+                        waker.wake()
                 yield wait
             finally:
-                if ear is None:
-                    self._touch()
-                else:
-                    self._ignore(ear)
+                for root, ear in ears:
+                    if ear is None:
+                        root._touch()
+                    else:
+                        root._ignore(ear)
 
     def _peek(self) -> Reading[_T]:
         """Do as ``latest`` does, but for that it is no use of the source."""
         return self._read(self._held)
+
+    # What a source that is derived from others does in its own way.
+
+    def _roots(self) -> tuple[Source[Any], ...]:
+        """Return the sources that are fetched or pushed for this one."""
+        return (self,)
+
+    def _holds(self) -> Held:
+        """Return what there is to read now."""
+        return self._held
+
+    def _offer(self, held: Held) -> Reading[_T] | Later[_T]:
+        """Return a reading, or what computes it where no lock is held."""
+        return self._read(held)
+
+    def _came_stale(self, held: Held) -> bool:
+        """Return whether the value was not fresh as it came."""
+        return held.came_stale
+
+    def _leaves_out(self, last: Reading[_T] | None, new: Reading[_T]) -> bool:
+        """Return whether a reading is no news to who was given the last."""
+        return False
+
+    def _tune_in(self) -> None:
+        """Begin to hear of changes. The caller holds no lock."""
+
+    def _tune_out(self) -> None:
+        """Undo one ``_tune_in``. The caller holds no lock."""
+
+    def _is_run(self) -> bool:
+        """Return whether a poller runs all that has to be fetched for it."""
+        for root in self._roots():
+            if root._fetch is not None and root._fetcher is None:
+                return False
+        return True
 
     def _touch(self) -> None:
         """Note that the source is of use now, and wake it if it is asleep."""
@@ -1031,32 +1102,39 @@ class Source(Generic[_T]):  # noqa: UP046
         """Call back from now on, first with the readings that wait for that."""
         with self._lock:
             self._caller = caller
-            for subscription in self._subscribers:
-                subscription._move(caller)
-            self._notice_change(caller)
+            self._call_from(caller)
+            self._tell(caller)
+
+    def _call_from(self, caller: Caller) -> None:
+        """Have another caller call back. The source's lock is held."""
+        for subscription in self._subscribers:
+            subscription._move(caller)
+        self._notice_change(caller)
 
     def _detach(self) -> None:
         with self._lock:
             self._caller = None
+            self._tell(self)
 
     def _change(self, held: Held, came_of: object) -> None:
         """Store what came of a fetch, or of a push. The caller holds the lock."""
         is_news = held is not self._held
         self._held = held
         self._expire()
+        if is_news and self._subscribers:
+            self._publish(self._subscribers, self._held)
+        # After that, since a source that is computed from it tells its own.
         if self._ears:
             self._tell(came_of)
-        if is_news and self._subscribers:
-            self._publish(self._subscribers)
 
-    def _publish(self, subscriptions: Iterable[Subscription[_T]]) -> None:
+    def _publish(self, subscriptions: Iterable[Subscription[_T]], held: Held) -> None:
         """Give subscriptions what is held. The caller holds the lock."""
-        reading = self._peek()
+        reading = self._offer(held)
         if reading.status == "empty":
             self._expire()
         for subscription in subscriptions:
-            subscription._put(reading, self._caller)
-        due = self._changes_at(self._held, reading.status)
+            subscription._put(reading, held.news, self._caller)
+        due = self._changes_at(held, reading.status)
         if due is not None and self._caller is not None:
             self._caller.expect(self, due)
 
@@ -1067,12 +1145,15 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._notice_change(caller)
 
     def _notice_change(self, caller: Caller) -> None:
-        status = self._peek().status
+        if not self._subscribers:
+            return
+        held = self._holds()
+        status = self._offer(held).status
         behind = [each for each in self._subscribers if each._status != status]
         if behind:
-            self._publish(behind)
-        elif self._subscribers:
-            due = self._changes_at(self._held, status)
+            self._publish(behind, held)
+        else:
+            due = self._changes_at(held, status)
             if due is not None:
                 caller.expect(self, due)
 
@@ -1227,7 +1308,7 @@ def _is_recent(reading: Reading[Any], max_age: float | None) -> bool:
     return reading.status != "empty" and reading.age <= max_age
 
 
-def _name_of(fetch: Callable[..., Any]) -> str:
+def name_of(fetch: Callable[..., Any]) -> str:
     fetch = _unbound(fetch)
     return getattr(fetch, "__name__", type(fetch).__name__)
 

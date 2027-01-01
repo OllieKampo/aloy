@@ -58,8 +58,8 @@ class Updates(Generic[_T]):  # noqa: UP046
         self._last: Reading[_T] | None = None
         # How many readings had come to the source by then.
         self._news = 0
-        # How often the source's poller had stopped as this began.
-        self._stops = source._stops
+        # How often a poller had stopped running the source as this began.
+        self._stops = self._count_stops()
         self._closed = False
         # A task is waiting for the next, with this once it may be woken.
         self._busy = False
@@ -111,7 +111,7 @@ class Updates(Generic[_T]):  # noqa: UP046
     async def _next(self) -> Reading[_T] | None:
         """Wait for a reading, until the stream ends or its clock is another."""
         source = self._source
-        clock = source._held.clock
+        clock = source._holds().clock
         with Wait(clock, None) as wait:
 
             def hear(ended: object) -> bool:
@@ -122,7 +122,7 @@ class Updates(Generic[_T]):  # noqa: UP046
             source._listen(hear)
             self._open()
             try:
-                while not self._closed and source._held.clock is clock:
+                while not self._closed and source._holds().clock is clock:
                     # Asked first, since a last reading may come before the end.
                     over = self._is_over()
                     reading = self._take(wait)
@@ -139,18 +139,21 @@ class Updates(Generic[_T]):  # noqa: UP046
 
     def _open(self) -> None:
         """Keep the source awake, unless this has ended."""
-        source, key = self._source, self._key
-        if source._idle_after is None or self._closed or self._is_over():
+        if self._closed or self._is_over():
             return
-        if key not in source._streams:
-            # One that is dropped is no longer open.
-            let_go = functools.partial(_let_go, source, key)
-            source._streams[key] = weakref.ref(self, let_go)
-        source._touch()
+        for root in self._source._roots():
+            if root._idle_after is None:
+                continue
+            if self._key not in root._streams:
+                # One that is dropped is no longer open.
+                let_go = functools.partial(_let_go, root, self._key)
+                root._streams[self._key] = weakref.ref(self, let_go)
+            root._touch()
 
     def _close(self) -> None:
         self._closed = True
-        _let_go(self._source, self._key)
+        for root in self._source._roots():
+            _let_go(root, self._key)
 
     def __repr__(self) -> str:
         state = "closed" if self._closed else "open"
@@ -162,20 +165,23 @@ class Updates(Generic[_T]):  # noqa: UP046
             "source.updates() for another"
         )
 
+    def _count_stops(self) -> int:
+        return sum([root._stops for root in self._source._roots()])
+
     def _is_over(self) -> bool:
-        source = self._source
-        polled = source._fetch is not None
-        return source._stops != self._stops or (polled and source._fetcher is None)
+        return self._count_stops() != self._stops or not self._source._is_run()
 
     def _take(self, wait: Wait) -> Reading[_T] | None:
         """Return what the source holds if that is news, or say when it will be."""
         source, last = self._source, self._last
-        held = source._held
+        held = source._holds()
         reading = source._read(held)
         wait.end_at(source._changes_at(held, reading.status))
         if held.news == self._news and (last is None or reading.status == last.status):
             return None
         self._news = held.news
+        if source._leaves_out(last, reading):
+            return None
         if self._changed and last is not None and not is_change(last, reading):
             return None
         self._last = reading

@@ -77,8 +77,9 @@ class Poller:
     ...     poller.wait_until_ready(timeout=5.0)
     True
 
-    - ``Poller(*sources, clock=None, on_fetch=None)``: ``clock`` is a
-      ``ManualClock``, for a test that moves time by hand. ``on_fetch`` is
+    - ``Poller(*sources, clock=None, on_fetch=None)``: a source that ``derive``
+      made raises ``TypeError``, so give it what that is computed from. ``clock``
+      is a ``ManualClock``, for a test that moves time by hand. ``on_fetch`` is
       called with a ``FetchEvent`` for each fetch that finishes, for a
       program's metrics. It is called as a callback is, and like one it must be
       quick: when 1,000 events wait for it, it loses the oldest.
@@ -459,6 +460,12 @@ def _check_source(source: object) -> None:
         raise TypeError(
             f"a Poller runs Source objects, but was given {source!r}. Wrap a fetch "
             "function as Source(read_battery, interval=10.0)"
+        )
+    if source._roots() != (source,):
+        names = ", ".join([repr(root.name) for root in source._roots()])
+        raise TypeError(
+            f"source {source.name!r} is computed, and a Poller runs what is fetched or "
+            f"pushed. Give it what that is computed from: {names}"
         )
 
 

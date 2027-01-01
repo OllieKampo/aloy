@@ -45,9 +45,8 @@ Proposed, the first and third against the design:
 
 ## Commit points
 
-- [ ] `feat(polling): compute a source from others`
-- [ ] `feat(polling): fetch and follow what a source is computed from`
+- [x] `feat(polling): compute a source from others`, with every read call
 
 ## Next step
 
-Write `derive`, `latest` and `health`.
+Finish the branch.

@@ -669,3 +669,105 @@ with Mirror(service, every=0.1, limit=3.0) as near:
         assert near.show()["current"] is False
 print("pass")
 ```
+
+## 9. A cockpit that shows parts of one message
+
+A robot answers one request with a message of several values, and a weather
+station says how strong the wind is. Write `Cockpit(ask_robot, ask_wind,
+every)`, a context manager. `ask_robot()` returns a dict with `charge` and
+`speed`, and `ask_wind()` a number. Both can take a while, and raise. Each is
+called every `every` seconds, and no more often, whatever is shown.
+
+- `cockpit.show(name)` returns at once what there is to say of `"charge"`,
+  `"speed"` or `"range"`, which is `100 * charge / (1 + wind)`. That is a dict
+  with `value`, with `age`, the seconds since the oldest number that went into
+  the value got here, and with `problem`, which is `None`, or the exception if
+  one of the requests that it needs has failed since. If there is no value,
+  `value` and `age` are `None`.
+- `cockpit.watch(name, callback)` calls `callback(value)` with the value there is,
+  and then each time that it is another.
+
+A message can lack one of its values. The others are to be shown as ever, and
+for the one that it lacks there is no value.
+
+```python
+import threading
+import time
+from pathlib import Path
+
+from solution import Cockpit
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+state, wind = {"charge": 0.8, "speed": 1.5}, 1.0
+calls = {"robot": 0, "wind": 0}
+
+
+def ask_robot():
+    calls["robot"] += 1
+    if isinstance(state, Exception):
+        raise state
+    return dict(state)
+
+
+def ask_wind():
+    calls["wind"] += 1
+    if isinstance(wind, Exception):
+        raise wind
+    return wind
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+with Cockpit(ask_robot, ask_wind, every=0.1) as cockpit:
+    until(lambda: cockpit.show("range")["value"] == 40.0)
+    seen, threads = [], set()
+
+    def note(value):
+        seen.append(value)
+        threads.add(threading.current_thread())
+
+    cockpit.watch("range", note)
+    until(lambda: seen == [40.0])
+
+    # However much is shown, each is asked ten times a second.
+    before, begun = dict(calls), time.monotonic()
+    while time.monotonic() - begun < 1.0:
+        for name in ("charge", "speed", "range"):
+            shown = cockpit.show(name)
+            assert shown["problem"] is None and 0 <= shown["age"] < 0.3, shown
+    for name, count in calls.items():
+        assert 7 <= count - before[name] <= 12, (name, count - before[name])
+    assert seen == [40.0]
+
+    # Only the range needs the wind, and says so.
+    wind = ConnectionError("no answer")
+    until(lambda: cockpit.show("range")["problem"] is wind)
+    time.sleep(0.5)
+    shown = cockpit.show("range")
+    assert shown["value"] == 40.0 and 0.5 < shown["age"] < 0.9, shown
+    shown = cockpit.show("charge")
+    assert shown["problem"] is None and shown["age"] < 0.3, shown
+
+    # It goes on with the next number, from either.
+    wind = 3.0
+    until(lambda: cockpit.show("range")["value"] == 20.0)
+    state = {"charge": 0.4, "speed": 1.0}
+    until(lambda: cockpit.show("range")["value"] == 10.0)
+    until(lambda: seen == [40.0, 20.0, 10.0])
+
+    # A message that lacks a value.
+    state = {"charge": 0.4}
+    until(lambda: cockpit.show("speed")["value"] is None)
+    assert cockpit.show("speed")["age"] is None
+    assert cockpit.show("charge")["value"] == 0.4
+    assert cockpit.show("range")["value"] == 10.0
+    assert len(threads) == 1 and threading.main_thread() not in threads
+print("pass")
+```
