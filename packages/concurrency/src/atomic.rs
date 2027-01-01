@@ -67,13 +67,19 @@ impl AtomicInt {
     fn sum(count: Borrowed<'_, '_, Self>, delta: i64) -> Result<i64, i64> {
         let value = &count.get().value;
         let mut before = value.load(Ordering::SeqCst);
+        let mut fought = false;
         loop {
             let sum = before.checked_add(delta).ok_or(before)?;
             match value.compare_exchange(before, sum, Ordering::SeqCst, Ordering::SeqCst) {
-                Ok(_) => return Ok(sum),
-                Err(now) => before = now,
+                Ok(_) => {
+                    // Only now, since others get in while it runs.
+                    if fought {
+                        share(count);
+                    }
+                    return Ok(sum);
+                }
+                Err(now) => (before, fought) = (now, true),
             }
-            share(count);
         }
     }
 }
