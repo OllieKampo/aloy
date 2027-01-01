@@ -370,8 +370,8 @@ wheel for 3.14t, and of five Linux machines with four processors each, 1 January
 - ***Add to an attribute* is `self.count.add(1)`.** Python counts a reference to
   the counter for each, and threads fight over that count more than over the
   number. `add` has Python leave it alone once another thread gets in the midst
-  of a sum. With 2 to 16 threads on Linux, Windows and Macs, that took 0.5 to 0.75
-  times as long as a build without it.
+  of a sum. With 2 to 16 threads on Linux, Windows and an ARM Mac, that took 0.5
+  to 0.75 times as long as a build without it, and 0.7 to 0.9 on an Intel Mac.
 - **Reads of a counter go side by side, and reads of a reference do not.** Each
   read of a reference counts one to the object that it gives. A plain attribute
   with no lock took 0.5 to 2.1 times as long.
@@ -383,8 +383,8 @@ wheel for 3.14t, and of five Linux machines with four processors each, 1 January
   thread's own took a tenth as long from four threads on. On Windows, 16 threads
   that only count at one key took 43 to 64 µs a change, and under a lock 0.3 to
   1.4.
-- **Other systems show the same.** On 3.15t, Windows, Linux on ARM and ARM Macs
-  too, `queue.Queue` took at least 3.5 times as long as a channel. A lock took at
+- **Other systems show the same.** On 3.15t, on two Windows machines and on
+  Linux on ARM, `queue.Queue` took at least 3.5 times as long as a channel too. A lock took at
   least 1.9 times as long as `add`, 1.4 times as long as `self.count.add(1)`, and
   4.8 times as long to read a counter from two threads on. To read a reference it
   took 1.03 to 5.4 times as long. The least of these is from a machine on which a
