@@ -192,7 +192,7 @@ assert "aloy.concurrency" in source
 for own in ("queue", "Lock(", "Event(", "Future", "to_thread", "call_soon", "executor"):
     assert own not in source, own
 
-threads, before = set(), threading.active_count()
+threads, before, finished = set(), threading.active_count(), []
 
 
 def open_connection():
@@ -207,6 +207,7 @@ def work(connection, item):
         raise ValueError(item)
     if item == "slow":
         time.sleep(0.3)
+        finished.append(item)
     if item == "served":
         return list(connection["served"])
     return item * 2
@@ -257,7 +258,7 @@ async def main():
         assert others == [[n * 2 for n in range(100)]]
         last = asyncio.create_task(worker.ask("slow"))
         await asyncio.sleep(0.05)
-    assert last.done() and await last == "slowslow"
+    assert len(finished) == 2 and await last == "slowslow"
     assert threading.active_count() == before
     try:
         await asyncio.wait_for(worker.ask(1), 5)

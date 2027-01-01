@@ -101,8 +101,9 @@ class Channel(_core.Channel[_T]):
     - ``for value in channel``: receive until the channel is closed and
       empty. Several threads can loop over one channel, and share its values.
     - ``send_async``, ``receive_async``, ``receive_many_async`` and ``async
-      for value in channel``: the same for asyncio tasks, at the same cost.
-      With ``timeout=0`` they never let another task run.
+      for value in channel``: the same for asyncio tasks, at the same cost. A
+      task that never has to wait, since there always is a value or room, still
+      lets others run about every 10 ms. With ``timeout=0`` it never does.
     - ``close()``: end the channel. What was sent before can still be
       received. Closing twice does no harm. O(1) per waiter.
     - ``channel.closed``: whether it has been closed. O(1).

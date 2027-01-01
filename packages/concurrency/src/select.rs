@@ -40,9 +40,9 @@ use crate::waiting::{Caller, Stop, describe, sleep, timeout_from};
 ///
 /// - A token that is set always comes first, before any value. Its value is
 ///   None. That of a tick is the time it was due, by ``time.monotonic()``.
-/// - Among the channels that are ready, it takes from the one it has gone
-///   longest without choosing. So a quiet channel is never starved by a busy
-///   one, and is served within as many calls as there are channels.
+/// - Among the channels that are ready, ticks included, it takes from the one
+///   it has gone longest without choosing. So a quiet channel is never starved by
+///   a busy one, and is served within as many calls as there are channels.
 /// - A channel that is closed and empty is skipped. Once every channel is,
 ///   select raises ChannelClosed, a RuntimeError, and waits for no tick and no
 ///   token. Only a token that is set by then still comes first. With no channel
