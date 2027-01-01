@@ -32,7 +32,7 @@ added. The races now stop at four.
    do reads of both atomics.
 5. `benches/README.md` reports those races, the same with `self.count.add(1)`,
    and counters, references and the map against cereggii.
-6. The docs say where a lock is as good or better: for `self.count.add(1)`
+6. The docs say where a lock does as well: for `self.count.add(1)`
    from many threads, for a reference that many replace, and for short
    changes to one key of a map.
 
