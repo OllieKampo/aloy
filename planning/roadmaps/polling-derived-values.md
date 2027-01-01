@@ -21,5 +21,5 @@ and a collector only read, derived sources included, so they come last.
 | Phase | Done when | Branch | PR | Status |
 | --- | --- | --- | --- | --- |
 | 1. Ages: `Fetched` and `push(age=)` | In a chain of three sources, the last says how old the first one's value is | `claude/project-thread-hg3bxd` | #40 | Done |
-| 2. Derived sources: `derive` | A derived reading carries the age and the error of its inputs, and is computed again when any of them changes | `claude/project-thread-hg3bxd` | | Done |
+| 2. Derived sources: `derive` | A derived reading carries the age and the error of its inputs, and is computed again when any of them changes | `claude/project-thread-hg3bxd` | #41 | Done |
 | 3. Reading together and over time: `snapshot` and `Collector` | A snapshot with a `max_age` fetches what is too old and waits once for all of it, and a collector's window respects both its limits | | | Planned |
