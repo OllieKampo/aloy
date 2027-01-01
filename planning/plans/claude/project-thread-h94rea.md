@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-h94rea`
 
-**Status:** Draft
+**Status:** Agreed 1 January 2027
 
 **Goal:** [aloy-concurrency 0.1](../../milestones/concurrency-0.1.md), G7
 
@@ -42,4 +42,4 @@ what was left out, and answers the guesses.
 
 ## Next step
 
-Agree this plan with the developer.
+Write the two errors, with their tests.
