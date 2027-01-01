@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections import abc
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
+from contextlib import suppress
 from operator import delitem, setitem
 from reprlib import recursive_repr
 from threading import Lock, get_ident
-from time import sleep
+from time import perf_counter, sleep
 from types import CoroutineType
 from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, Self, TypeVar, cast, overload
 
@@ -15,12 +16,14 @@ from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, Self, TypeVar, cast, 
 _K = TypeVar("_K")
 _V = TypeVar("_V")
 
-# How often a thread that waits for a key looks again before it sleeps. Most
-# functions end sooner than a thread can go to sleep and be woken.
-_LOOKS = 20
+# A thread that waits for a key looks again and again for so many seconds before it
+# sleeps. Most functions end sooner than a thread can go to sleep and be woken.
+# Those that sleep go first, and if threads gave up looking before the sleepers had
+# woken, each would sleep in turn, and every short change take as long as to wake.
+_LOOKS = 0.001
 
-# How long it then sleeps before it looks once more, if nobody wakes it. A sleep on
-# a lock hides Ctrl-C until it ends on Windows, and now and then without the GIL.
+# One that sleeps looks by itself so often. A sleep on a lock hides Ctrl-C until it
+# ends on Windows, and now and then without the GIL.
 _NAP = 0.05
 
 
@@ -120,10 +123,12 @@ class ConcurrentMap(MutableMapping[_K, _V]):
       from ``make()``. However many threads ask, ``make`` runs once. O(1) and
       the cost of ``make``.
 
-    While a function runs, other threads that want to change that key wait.
-    Changes to other keys and all reads go on, and find the old value or none.
-    If the function raises, the map is unchanged, and a thread that waited for
-    ``make`` calls its own. A function may read the map. If it changes the map,
+    While a function runs, other threads that want to change that key wait, and
+    get it in turn. Changes to other keys and all reads go on, and find the old
+    value or none. If the function raises, the map is unchanged, and a thread
+    that waited for ``make`` calls its own.
+
+    A function may read the map. If it changes the map,
     at any key, that raises ``RuntimeError``, since two such functions could wait
     for each other. So does a signal's handler or a ``__del__`` that runs on its
     thread meanwhile. A function must not wait for a thread that changes its key,
@@ -166,7 +171,7 @@ class ConcurrentMap(MutableMapping[_K, _V]):
 
     # What a traceback, a repr or a help page names is the public path.
     __module__ = "aloy.concurrency"
-    __slots__ = ("_asleep", "_busy", "_data")
+    __slots__ = ("_busy", "_data", "_lines")
     # Mapping already sets this, but where type checkers cannot see it.
     __hash__: ClassVar[None] = None  # type: ignore[assignment]
 
@@ -190,8 +195,9 @@ class ConcurrentMap(MutableMapping[_K, _V]):
         # The keys that a call is changing. Its mark says on which thread, and
         # whether it runs a function.
         self._busy: dict[_K, tuple[int, bool]] = {}
-        # A lock for each thread that sleeps until its key is free, to wake it.
-        self._asleep: list[Lock] = []
+        # The threads that sleep until a key is free, in the order that they came,
+        # each with a lock to wake it.
+        self._lines: dict[_K, list[tuple[int, Lock]]] = {}
 
     @overload
     @classmethod
@@ -236,10 +242,11 @@ class ConcurrentMap(MutableMapping[_K, _V]):
 
         Cost: O(1), and that of fn.
         """
-        busy, data, mark = self._busy, self._data, (get_ident(), True)
+        busy, lines, data = self._busy, self._lines, self._data
+        mark = (get_ident(), True)
         try:
             # setdefault() looks whether the key is busy, and marks it, in one step.
-            if busy or busy.setdefault(key, mark) is not mark:
+            if busy or lines or busy.setdefault(key, mark) is not mark:
                 self._wait_for(key, mark)
             # Held until the key is free, so that its __del__ may change the map.
             value = data.get(key, default)
@@ -264,8 +271,8 @@ class ConcurrentMap(MutableMapping[_K, _V]):
             except BaseException:
                 self._free(key, mark)
                 raise
-            if self._asleep:
-                self._wake()
+            if lines:
+                self._wake(key)
 
     def get_or_insert(self, key: _K, make: Callable[[], _V]) -> _V:
         """Return the value of a key, which a missing one gets from make().
@@ -293,10 +300,11 @@ class ConcurrentMap(MutableMapping[_K, _V]):
     def _change(self, key: _K, step: Callable[..., Any], /, *args: Any) -> Any:
         """Return step(*args), once no other thread is at work on the key."""
         # As update_value does, which has these lines too because it is faster so.
-        busy, mark = self._busy, (get_ident(), False)
+        busy, lines, mark = self._busy, self._lines, (get_ident(), False)
         try:
-            if busy or busy.setdefault(key, mark) is not mark:
+            if busy or lines or busy.setdefault(key, mark) is not mark:
                 self._wait_for(key, mark)
+            old = self._data.get(key)  # noqa: F841  # held as in update_value
             return step(*args)
         finally:
             try:
@@ -305,46 +313,71 @@ class ConcurrentMap(MutableMapping[_K, _V]):
             except BaseException:
                 self._free(key, mark)
                 raise
-            if self._asleep:
-                self._wake()
+            if lines:
+                self._wake(key)
 
     def _wait_for(self, key: _K, mark: tuple[int, bool]) -> None:
         """Mark a key as busy, once no other thread is at work on it."""
         busy, thread = self._busy, mark[0]
-        if (thread, True) in list(busy.values()):
+        marks = list(busy.values())
+        if (thread, True) in marks:
             raise RuntimeError(
                 "a function that a ConcurrentMap is running tried to change the map, "
                 "and could wait for itself; have it only read the map, and make the "
                 "other change before or after the call"
             )
-        looks, bed = _LOOKS, None
-        while (other := busy.setdefault(key, mark)) is not mark:
-            if other[0] == thread:
-                # A signal's handler or a __del__ runs in the midst of a change of
-                # this thread's, which keeps the key for both.
-                return
-            if looks:
-                looks -= 1
-                sleep(0)
-            elif bed is None:
-                bed = Lock()
-                bed.acquire()
-                self._asleep.append(bed)  # and look once more before it sleeps
-            elif bed.acquire(timeout=_NAP):
-                bed = None
+        # A signal's handler or a __del__ can run in the midst of a plain change.
+        # Another thread may wait for the key of that one, so this must not wait.
+        inside = (thread, False) in marks
+        awake = perf_counter() + _LOOKS
+        sleeper: tuple[int, Lock] | None = None
+        try:
+            while True:
+                # Who sleeps has waited for longest, and goes first.
+                first = self._lines.get(key, [])[:1]
+                if inside or not first or first[0][0] == thread:
+                    other = busy.setdefault(key, mark)
+                    if other is mark or other[0] == thread:
+                        return
+                if inside:
+                    raise RuntimeError(
+                        "a signal's handler or a __del__ that ran in the midst of a "
+                        "change to a ConcurrentMap tried to change a busy key, and "
+                        "could wait for ever; have it pass the change to another "
+                        "thread, for instance through a queue.SimpleQueue"
+                    )
+                if perf_counter() < awake:
+                    sleep(0)
+                elif not sleeper or sleeper not in self._lines.get(key, [])[:]:
+                    sleeper = (thread, Lock())
+                    sleeper[1].acquire()
+                    # It looks once more before it sleeps.
+                    self._lines.setdefault(key, []).append(sleeper)
+                else:
+                    sleeper[1].acquire(timeout=_NAP)
+        finally:
+            if sleeper:
+                try:
+                    self._leave(key, sleeper)
+                except BaseException:
+                    self._leave(key, sleeper)
+                    raise
 
     def _free(self, key: _K, mark: tuple[int, bool]) -> None:
         if self._busy.get(key) is mark:
             del self._busy[key]
 
-    def _wake(self) -> None:
-        """Wake every thread that sleeps, to look whether its key is free."""
-        while self._asleep:
-            try:
-                bed = self._asleep.pop()
-            except IndexError:  # Another thread has just woken the last.
-                return
-            bed.release()
+    def _leave(self, key: _K, sleeper: tuple[int, Lock]) -> None:
+        line = self._lines.get(key, [])
+        with suppress(ValueError):
+            line.remove(sleeper)
+        if not line:
+            # Another thread may have joined it since. Once awake, it joins again.
+            _rouse(self._lines.pop(key, [])[:])
+
+    def _wake(self, key: _K) -> None:
+        """Wake the thread that has slept for longest until a key is free."""
+        _rouse(self._lines.get(key, [])[:1])
 
     def __getitem__(self, key: _K) -> _V:
         return self._data[key]
@@ -517,6 +550,13 @@ def _as_dict(items: Any, kwargs: dict[str, Any]) -> dict[Any, Any]:
     if isinstance(items, ConcurrentMap):
         items = items.copy()
     return dict(items, **kwargs)
+
+
+def _rouse(sleepers: list[tuple[int, Lock]]) -> None:
+    for _, bed in sleepers:
+        if bed.locked():
+            with suppress(RuntimeError):  # Another thread has just done so.
+                bed.release()
 
 
 def _last(data: dict[Any, Any]) -> Any:
