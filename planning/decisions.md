@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2027-01-01 · In polling, a poller runs all the sources of a `SourceGroup` or none, and one given a single source of a group raises `TypeError`. A subclass can declare another source under the same name, and what is derived from it follows. Assigning to such an attribute raises `AttributeError`. A group with no `name` has that of its class. A `polled` method with parameters raises `TypeError` until keyed sources are built.
+  Why: a source alone would be fetched with its group's connection closed and its limit on traffic ignored. A test needs a fake device that differs in one source. `robot.battery = 80.0` is easily written for a push, and would leave a number where every reader expects a source.
+
 2027-01-01 · In polling, a `Collector` keeps one reading for each value that its source gets, and none for a fetch that fails or a value that turns stale. The source puts it in the window itself, with or without a poller, which replaces the design's rule that a collector is built on `subscribe`. `max_age` is the age of the value, as in `get`, and holds each time the window is looked at. With neither `max_len` nor `max_age`, it raises `TypeError`.
   Why: an outage of 1,000 polls filled a window of 1,000 with copies of the last value. Filled by a callback, the newest value was missing just after 1,500 of 1,500 pushes, and 458 on a free-threaded build, and each took five times the CPU. A window with no limit takes ever more memory.
 

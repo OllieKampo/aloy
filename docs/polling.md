@@ -146,8 +146,11 @@ with Poller(*robots.values()):                       # many devices, one poller
 
 - **The attribute is the source, not the value.** A bare value would drop its age and status. Returning the source keeps them, and keeps `get`, `subscribe` and `updates` in reach, at the cost of one call: `robot.battery.latest().value`.
 - **A poller runs a group; a group is not a poller.** Many instances share one `Poller`, alongside loose sources, so 200 devices need one scheduler. `with robot:` is a shortcut that runs one group on a private poller.
+- **A group is run whole.** `Poller(robot.battery)` raises `TypeError` and says to pass the group. Alone, the source would be fetched with the group's connection still closed, and outside the group's limit on traffic.
 - **Each instance has its own sources.** One class describes a kind of device and one instance a device, so a fleet is a dictionary of instances.
-- **Names and types come from the method.** Health reports use the method names, and the return annotation types the source, which helps type checkers and agents alike.
+- **Names and types come from the method.** Health reports use the method names, and the return annotation types the source, which helps type checkers and agents alike. A group that is given no `name` has that of its class.
+- **A subclass can replace a source.** It declares another under the same name, and what is derived from that source follows. So a fake device for a test is a subclass with `battery = pushed()`.
+- **A source takes values by `push`.** `robot.battery = 80.0` raises `AttributeError` and says so. It would put a number where every reader expects a source.
 - **A group can open and close its connection.** Optional `open` and `close` methods, `def` or `async def`, run when polling starts and stops. In asyncio they run on the event loop, where a `grpc.aio` channel has to be created.
 - **A fetch can be tested alone.** `Robot.battery.fetch(robot)` calls the raw method with no poller.
 - **A group can limit its own traffic.** `SourceGroup(max_concurrent=1)` lets one of its fetches run at a time, which a bus such as Modbus, serial or I2C requires. A higher number caps the load on a shared upstream.

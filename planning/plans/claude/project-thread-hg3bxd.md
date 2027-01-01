@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2027-01-01
 
 **Goal:** [groups of sources](../../roadmaps/polling-groups.md), phase 1
 
@@ -15,7 +15,7 @@ instance have its own. One poller then runs a fleet.
   `add` and `remove`; `with robot:`.
 - **Out:** `open`, `close`, `max_concurrent` (phases 2 and 3).
 
-Proposed, where the design is silent:
+Agreed, where the design was silent:
 
 1. A poller runs a whole group. `Poller(robot.battery)` raises `TypeError`,
    since the group's connection and limit would not apply.
@@ -45,4 +45,4 @@ Proposed, where the design is silent:
 
 ## Next step
 
-Agree this plan.
+Write `SourceGroup` and its declarations in `_group.py`.
