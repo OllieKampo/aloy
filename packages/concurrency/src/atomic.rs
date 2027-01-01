@@ -56,7 +56,8 @@ fn not_an_int(name: &str, object: &Bound<'_, PyAny>, error: PyErr) -> PyErr {
 /// the caller means to keep, and only one reader could await it.
 fn refuse_coroutine(new: &Bound<'_, PyAny>) -> PyResult<()> {
     static COROUTINE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
-    if !new.is_instance(COROUTINE.import(new.py(), "types", "CoroutineType")?)? {
+    // The type has no subclasses, and `is_instance` is slower.
+    if !new.is_exact_instance(COROUTINE.import(new.py(), "types", "CoroutineType")?) {
         return Ok(());
     }
     // Or Python warns that nobody awaited it.
