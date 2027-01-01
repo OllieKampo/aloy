@@ -395,10 +395,11 @@ def test_an_async_fetch_that_hangs_in_real_time_is_polled_at_its_rate() -> None:
         calls += 1
         await asyncio.sleep(HOUR)
 
-    began = time.monotonic()
+    # The clock that polls go by. On Windows, time.monotonic moves 16 ms at once.
+    began = time.perf_counter()
     with Poller(Source(fetch, interval=0.05)):
         wait_until(lambda: calls == 6)
-    took = time.monotonic() - began
+    took = time.perf_counter() - began
     assert took >= 0.25
 
 

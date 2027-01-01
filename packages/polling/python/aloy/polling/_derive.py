@@ -13,11 +13,11 @@ from datetime import datetime
 from typing import Any, Literal, NamedTuple, NoReturn, TypeVar, final, overload
 
 from aloy.polling._callbacks import Caller, Later
-from aloy.polling._clock import ahead
+from aloy.polling._clock import Clock, ahead
 from aloy.polling._fetched import Fetched
 from aloy.polling._health import SourceHealth
-from aloy.polling._reading import Reading, empty_reading
-from aloy.polling._source import Ear, Held, Source, is_async, name_of
+from aloy.polling._reading import Reading, empty_reading, same_error
+from aloy.polling._source import Ear, Held, Source, clock_of, is_async, name_of
 
 log = logging.getLogger("aloy.polling")
 
@@ -173,6 +173,76 @@ def derive(
     return Derived(function, sources, name)
 
 
+class View:
+    """How to read several sources from one look at what they start from.
+
+    That is their roots, each of which is fetched or pushed, and none derived.
+    So what comes of one value of a root never mixes with what comes of another.
+    """
+
+    def __init__(self, sources: Sequence[Source[Any]]) -> None:
+        roots = dict.fromkeys(root for each in sources for root in each._roots())
+        self.roots = tuple(roots)
+        # All that is derived on the way, in an order in which each comes after
+        # its inputs.
+        steps: dict[Derived[Any], None] = {}
+        for each in sources:
+            if isinstance(each, Derived):
+                steps.update(dict.fromkeys((*each._view.steps, each)))
+        self.steps: tuple[Derived[Any], ...] = tuple(steps)
+        # Where each is in a list of the roots and then of these. By that, where
+        # the inputs and the roots of each of these are, and then the sources.
+        place: dict[Source[Any], int] = {
+            each: i for i, each in enumerate((*roots, *steps))
+        }
+        self._ways = [
+            (
+                step,
+                [place[each] for each in step._inputs],
+                [place[root] for root in step._rooted],
+            )
+            for step in steps
+        ]
+        self._places = [place[each] for each in sources]
+        self._sleepers = [root for root in roots if root._idle_after is not None]
+
+    def touch(self) -> None:
+        """Note that all of it is of use now."""
+        for root in self._sleepers:
+            root._touch()
+
+    def holds(self) -> tuple[Held, ...]:
+        """Return what each root holds."""
+        return tuple([root._held for root in self.roots])
+
+    def at(self, helds: Sequence[Held]) -> list[Reading[Any]]:
+        """Return a reading of each root, all as of one moment."""
+        if len(helds) == 1:
+            return [self.roots[0]._read(helds[0])]
+        nows: dict[Clock, int] = {}
+        for held in helds:
+            if held.clock not in nows:
+                nows[held.clock] = held.clock.now()
+        return [
+            root._read(held, nows[held.clock])
+            for root, held in zip(self.roots, helds, strict=True)
+        ]
+
+    def compute(
+        self, numbers: Sequence[int], readings: Sequence[Reading[Any]]
+    ) -> list[Reading[Any]]:
+        """Return a reading of each source, from those of the roots.
+
+        ``numbers`` says which value of each root that is. What is used twice on
+        the way is computed once.
+        """
+        results = list(readings)
+        for step, inputs, roots in self._ways:
+            parts = [results[i] for i in inputs]
+            results.append(step._combine(parts, tuple([numbers[i] for i in roots])))
+        return [results[i] for i in self._places]
+
+
 class Computed(NamedTuple):
     """What came of calling the function, and what it was called for."""
 
@@ -201,30 +271,8 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
         super().__init__(name=name)
         self._function = function
         self._inputs = tuple(inputs)
-        roots = dict.fromkeys(root for each in inputs for root in each._roots())
-        self._rooted = tuple(roots)
-        # All that is derived on the way from those to this, in an order in which
-        # each comes after its inputs.
-        steps: dict[Derived[Any], None] = {}
-        for each in inputs:
-            if isinstance(each, Derived):
-                steps.update(dict.fromkeys((*each._steps, each)))
-        self._steps: tuple[Derived[Any], ...] = tuple(steps)
-        # Where each is in a list of the roots and then of these. By that, where
-        # the inputs and the roots of each of these are, and the inputs of this.
-        place: dict[Source[Any], int] = {
-            each: i for i, each in enumerate((*roots, *steps))
-        }
-        self._plan = [
-            (
-                step,
-                [place[each] for each in step._inputs],
-                [place[root] for root in step._rooted],
-            )
-            for step in steps
-        ]
-        self._places = [place[each] for each in inputs]
-        self._sleepers = [root for root in roots if root._idle_after is not None]
+        self._view = View(inputs)
+        self._rooted = self._view.roots
         self._kept = Computed(())
         # Held to replace that, and never waited for.
         self._keeping = threading.Lock()
@@ -235,8 +283,7 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
 
     def latest(self) -> Reading[_R]:
         """Return a reading computed from what the inputs hold."""
-        for root in self._sleepers:
-            root._touch()
+        self._view.touch()
         return self._peek()
 
     def push(
@@ -272,35 +319,24 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
         return self._rooted
 
     def _touch(self) -> None:
-        for root in self._sleepers:
-            root._touch()
+        self._view.touch()
 
     def _holds(self) -> Held:
         """Return what the roots hold, as the value to compute from."""
-        helds = tuple([root._held for root in self._rooted])
-        clock = helds[0].clock
-        for root, held in zip(self._rooted, helds, strict=True):
-            if root._caller is not None:
-                clock = held.clock
-                break
+        helds = self._view.holds()
         number = sum([held.number for held in helds])
         news = sum([held.news for held in helds])
-        return Held(clock, helds, number=number, news=news)
+        return Held(clock_of(self._rooted), helds, number=number, news=news)
 
     def _peek(self) -> Reading[_R]:
-        helds = [root._held for root in self._rooted]
-        return self._compute(helds, self._look_at(helds))
+        helds = self._view.holds()
+        return self._compute(helds, self._view.at(helds))
 
-    def _read(self, held: Held) -> Reading[_R]:
-        return self._compute(held.value, self._look_at(held.value))
-
-    def _look_at(self, helds: Sequence[Held]) -> list[Reading[Any]]:
-        return [
-            root._read(held) for root, held in zip(self._rooted, helds, strict=True)
-        ]
+    def _read(self, held: Held, now: int | None = None) -> Reading[_R]:
+        return self._compute(held.value, self._view.at(held.value))
 
     def _offer(self, held: Held) -> Later[_R]:
-        readings = self._look_at(held.value)
+        readings = self._view.at(held.value)
         statuses = [reading._status for reading in readings]
         status: Literal["fresh", "stale", "empty"] = "fresh"
         if "empty" in statuses:
@@ -318,6 +354,10 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
             if (due := root._changes_at(each, status)) is not None
         ]
         return min(dues, default=None)
+
+    def _obtained(self, held: Held) -> int:
+        helds: tuple[Held, ...] = held.value
+        return min([each.arrived + ahead(held.clock, of=each.clock) for each in helds])
 
     def _comes_stale(self, held: Held) -> bool:
         return self._offer(held).status != "fresh"
@@ -337,7 +377,7 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
             return False
         if last is None:
             return new._error is None
-        return last._status == "empty" and last._error is new._error
+        return last._status == "empty" and same_error(last, new)
 
     def _why_none_comes(self) -> str:
         for root in self._rooted:
@@ -353,16 +393,9 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
     def _compute(
         self, helds: Sequence[Held], readings: Sequence[Reading[Any]]
     ) -> Reading[_R]:
-        """Compute a reading from what each root held, and how old that was.
-
-        What is used twice on the way is computed once.
-        """
+        """Compute a reading from what each root held, and how old that was."""
         numbers = tuple([held.number for held in helds])
-        results = list(readings)
-        for step, inputs, roots in self._plan:
-            parts = [results[i] for i in inputs]
-            results.append(step._combine(parts, tuple([numbers[i] for i in roots])))
-        return self._combine([results[i] for i in self._places], numbers)
+        return self._combine(self._view.compute(numbers, readings), numbers)
 
     def _combine(
         self, parts: Sequence[Reading[Any]], numbers: tuple[int, ...]
@@ -385,7 +418,8 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
             kept = self._keep(self._call(numbers, parts))
         if kept.error is not None:
             why = f"the function of source {self._name!r} raised"
-            return empty_reading(kept.error, why)
+            # Two calls for the same values can both raise, and that is one failure.
+            return empty_reading(kept.error, why, (id(self), numbers))
         return Reading(
             kept.value, at=oldest._at, age=oldest._age, status=status, error=error
         )
@@ -394,14 +428,14 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
         """Say which input is empty, and why. One with an error says more."""
         empty = [i for i, part in enumerate(parts) if part._status == "empty"]
         first = next((i for i in empty if parts[i]._error is not None), empty[0])
-        error = parts[first]._error
+        error, cause = parts[first]._error, parts[first]._cause
         if error is None:
             error = next((p._error for p in parts if p._error is not None), None)
         why = (
             f"source {self._name!r} is computed from source "
             f"{self._inputs[first]._name!r}, and {parts[first]._why}"
         )
-        return empty_reading(error, why)
+        return empty_reading(error, why, cause)
 
     def _call(
         self, numbers: tuple[int, ...], parts: Sequence[Reading[Any]]

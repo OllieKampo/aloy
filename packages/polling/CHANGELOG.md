@@ -14,6 +14,8 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 - `Fetched`, which a fetch returns with a value that was already some seconds old, such as one from another service. The reading then says how old the value really is, also at the end of a chain of services, and a value from a copy of the service that is behind does not replace a newer one.
 - `Source.push(age=...)`, for a stream from another machine, which sends how old its value is and not a time by its own clock.
 - `derive`, which makes a source whose value a function computes from the values of others, such as the parts of one message. Its readings are as old as the oldest value that went into them, stale if any was, and carry the error of an input that fails.
+- `snapshot`, which reads several sources together and says how old the oldest value is and how far apart they are. Given a `max_age`, it fetches what is older, all at once, and `snapshot_async` is its async twin. Parts of one message in it never mix with those of the next.
+- `Collector`, which keeps a window of a source's past values, limited by count, by age or by both, for a chart or an average. `drain` empties it in batches for a database, with no value taken twice.
 - `Source.updates`, an async iterator over a source's readings as they come, failures and values that turn stale included. A slow consumer gets the newest, and `changed=True` leaves out what says nothing new.
 - `Source.subscribe`, which calls back with every reading in order, on the poller's own thread or event loop.
 - `Poller.add` and `Poller.remove`, which change what a poller runs, also while it runs. One poller can so serve devices that connect and disconnect.

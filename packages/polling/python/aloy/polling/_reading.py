@@ -92,7 +92,7 @@ class Reading(Generic[_T_co]):  # noqa: UP046
     threads.
     """
 
-    __slots__ = ("_age", "_at", "_error", "_status", "_value", "_why")
+    __slots__ = ("_age", "_at", "_cause", "_error", "_status", "_value", "_why")
 
     _value: _T_co
     _at: datetime
@@ -100,6 +100,8 @@ class Reading(Generic[_T_co]):  # noqa: UP046
     _status: Literal["fresh", "stale", "empty"]
     _error: BaseException | None
     _why: str
+    # Of an empty one: which call of a function raised its error, if one did.
+    _cause: object
 
     @overload
     def __init__(
@@ -131,7 +133,7 @@ class Reading(Generic[_T_co]):  # noqa: UP046
                     "Pass the value first, as in Reading(21.5, at=...)"
                 )
             self._status, self._error = "empty", error
-            self._why = "it was made without a value"
+            self._why, self._cause = "it was made without a value", None
             return
         if at is None:
             raise TypeError(
@@ -235,10 +237,15 @@ def filled_reading[T](
     return Reading(value, at=at, age=age, status=status, error=error)
 
 
-def empty_reading(error: BaseException | None, why: str) -> Reading[Any]:
-    """Make an empty reading, whose errors say why it is empty."""
+def empty_reading(
+    error: BaseException | None, why: str, cause: object = None
+) -> Reading[Any]:
+    """Make an empty reading, whose errors say why it is empty.
+
+    Two with an equal ``cause`` say the same, though each has its own error.
+    """
     reading: Reading[Any] = Reading(error=error)
-    reading._why = why
+    reading._why, reading._cause = why, cause
     return reading
 
 
@@ -256,6 +263,15 @@ def in_utc(at: datetime) -> datetime:
     return at.astimezone(UTC)
 
 
+def same_error(last: Reading[Any], new: Reading[Any]) -> bool:
+    """Return whether both tell of one failure, and not of two that are alike."""
+    if last._error is new._error:
+        return True
+    if not last._status == new._status == "empty":
+        return False
+    return last._cause is not None and last._cause == new._cause
+
+
 def is_change(last: Reading[Any], new: Reading[Any]) -> bool:
     """Return whether the value, the error or the status is another."""
     if last._status != new._status:
@@ -263,9 +279,17 @@ def is_change(last: Reading[Any], new: Reading[Any]) -> bool:
     try:
         if comparable(last._error) != comparable(new._error):
             return True
-        if new._status == "empty" or new._value is last._value:
-            return False
-        return bool(new._value != last._value)
+    except Exception:
+        return True
+    return new._status != "empty" and differs(last._value, new._value)
+
+
+def differs(last: object, new: object) -> bool:
+    """Return whether a value is another than the last."""
+    if new is last:
+        return False
+    try:
+        return bool(new != last)
     except Exception:
         # As with an array, whose comparison is itself an array.
         return True
