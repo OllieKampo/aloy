@@ -392,13 +392,18 @@ class Lane:
             heir.abandon()
             heir.lane.end(heir)
 
-    def abandon(self) -> list[Fetch]:
+    def halt(self) -> list[Fetch]:
         """Start no more fetches, and ignore those that are running."""
         with self.lock:
             self.stopped = True
             running = list(self.fetches.values())
         for fetch in running:
             fetch.abandon()
+        return running
+
+    def abandon(self) -> list[Fetch]:
+        """Do so, and release every call that waits for one."""
+        running = self.halt()
         for source in self.keys:
             source._part()
         return running

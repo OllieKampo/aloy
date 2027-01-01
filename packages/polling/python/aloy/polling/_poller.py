@@ -456,9 +456,16 @@ class Poller:
                     self._running = False
 
     def _stop_taking(self) -> None:
-        """Leave the sources as they are, whatever is added or removed."""
+        """Leave the sources as they are, whatever is added or removed.
+
+        What comes of any fetch is ignored from now on. One may be waiting for
+        what another gives, and would fail as that wait is ended.
+        """
         with self._lock:
             self._taking = False
+            for lane in (self._threads, self._loop):
+                if lane is not None:
+                    lane.halt()
 
     def _stop_fetching(self) -> None:
         """Bring no more readings, and release every call that waits for one."""
