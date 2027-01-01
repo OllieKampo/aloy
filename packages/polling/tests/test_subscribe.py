@@ -138,6 +138,20 @@ async def test_a_callback_does_not_hear_of_a_fetch_that_is_dropped(
     assert heard == [(-1, 0.0, "fresh")]
 
 
+def test_what_waits_for_a_poller_is_called_for_in_order() -> None:
+    for _ in range(100):
+        sources: list[Source[int]] = [Source() for _ in range(5)]
+        heard: list[Reading[int]] = []
+        for source in sources:
+            source.subscribe(heard.append)
+        # The first to be taken by the poller has the last of them.
+        for value in range(50):
+            sources[-value % 5].push(value)
+        with Poller(*sources):
+            pass
+        assert [reading.value for reading in heard] == list(range(50))
+
+
 @four_ways
 async def test_callbacks_run_one_at_a_time_in_the_order_readings_came(
     world: World,

@@ -17,6 +17,7 @@ import threading
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
 from aloy.polling._clock import (
@@ -30,6 +31,7 @@ from aloy.polling._clock import (
     start_thread,
 )
 from aloy.polling._core import Schedule
+from aloy.polling._hook import FetchEvent
 from aloy.polling._loop import polls
 from aloy.polling._source import Ear, Held, Pushed, Source
 from aloy.polling._waits import Wait
@@ -85,11 +87,11 @@ class Fetch:
     def succeed(self, value: Any) -> None:
         """Store the value, unless the fetch is over already."""
         self._settle(
-            lambda held: Held(
+            lambda held, now: Held(
                 self.clock,
                 value,
                 self.clock.wall(),
-                self.clock.now(),
+                now,
                 order=self.began,
                 number=held.number + 1,
                 news=held.news + 1,
@@ -98,7 +100,7 @@ class Fetch:
 
     def fail(self, error: BaseException) -> None:
         """Store the error beside the last value, unless the fetch is over."""
-        self._settle(self._failed(error))
+        self._settle(self._failed(error), error)
 
     def expire(self) -> bool:
         """End the fetch as failed, unless it is over, because its time is up."""
@@ -114,7 +116,7 @@ class Fetch:
             self.hangs = not self.cancels
             if self.left is not None:
                 self.left.hangs = True
-            self._store(self._failed(error))
+            self._store(self._failed(error), error)
             return True
 
     def abandon(self) -> None:
@@ -122,24 +124,58 @@ class Fetch:
         with self.source._lock:
             self.over = True
 
-    def _failed(self, error: BaseException) -> Callable[[Held], Held]:
-        return lambda held: held._replace(
-            error=error, order=self.began, news=held.news + 1
+    def _failed(self, error: BaseException) -> Callable[[Held, int], Held]:
+        return lambda held, _: Held(
+            held.clock,
+            held.value,
+            held.at,
+            held.arrived,
+            error,
+            self.began,
+            held.number,
+            held.news + 1,
         )
 
-    def _settle(self, change: Callable[[Held], Held]) -> None:
-        with self.source._lock:
+    def _settle(
+        self, change: Callable[[Held, int], Held], error: BaseException | None = None
+    ) -> None:
+        source = self.source
+        with source._lock:
             # The function has returned, so a poller that takes the source from
             # now on can call it, though this thread has yet to clear up.
-            if self.source._running is self:
-                self.source._running = None
+            if source._running is self:
+                source._running = None
+                vitals = source._vitals
+                if vitals.stuck is not None:
+                    # It holds up no more polls, nor one that is due just now.
+                    failures = source._failures(vitals, ago=1)
+                    source._vitals = vitals._replace(failures=failures, stuck=None)
             if not self.over:
-                self._store(change)
+                self._store(change, error)
+        if source._unsaid:
+            source._report()
 
-    def _store(self, change: Callable[[Held], Held]) -> None:
+    def _store(
+        self, change: Callable[[Held, int], Held], error: BaseException | None = None
+    ) -> None:
         self.over = True
-        held = self.source._held
-        self.source._change(held if self.outdated else change(held), self)
+        source, began, now = self.source, self.began[0], self.clock.now()
+        held = source._held if self.outdated else change(source._held, now)
+        source._took = took = now - began
+        if error is not None or source._awaits_success:
+            # One that has run out of time holds up each poll that is due after
+            # this, until its function returns.
+            last_due = began + took // source._every * source._every
+            source._note(held, last_due if self.expired else None, error)
+        source._change(held, self)
+        caller = source._caller
+        if caller is not None and caller.hook is not None:
+            seconds = took / SECOND
+            started = self.clock.wall() - timedelta(seconds=seconds)
+            event = FetchEvent(
+                source=source, started=started, duration=seconds, error=error
+            )
+            caller.tell(event)
 
     def will_do(self, enough: Callable[[], bool] | None) -> bool:
         """Return whether what comes of it is new enough for a call."""
@@ -182,12 +218,15 @@ class Lane:
     def take(self, source: Source[Any], rank: int) -> None:
         """Poll a source from now on, once no earlier fetch of it is running."""
         with self.lock:
-            source._fetcher = self
-            fetch = None
+            fetch = stuck = None
             with source._lock:
                 left = source._running
                 if left is not None:
                     left.heir = fetch = Fetch(source, self, left)
+                    if left.hangs:
+                        # The first poll is due now, and is missed.
+                        stuck = self.clock.now() - source._every
+                source._join(self, stuck)
             self._schedule(source, rank, self.now() if fetch is None else NEVER)
             # It starts awake, as if it were read now.
             source._read_at = self.clock.now()
@@ -281,7 +320,7 @@ class Lane:
             with entry._lock:
                 if entry not in self.wanted and not entry._is_wanted(due * SECOND):
                     # It has no more polls until it is read.
-                    entry._asleep = True
+                    entry._sleep(True)
                     self.schedule.remove(key)
                     return None
                 if entry._cooled - self.clock.now() > MOMENT:
@@ -337,7 +376,9 @@ class Lane:
 
     def _schedule(self, source: Source[Any], rank: int, due: float) -> int:
         """Poll a source from then on, or from the end of its cooldown."""
-        source._asleep = False
+        if source._asleep:
+            with source._lock:
+                source._sleep(False)
         due = max(due, source._cooled / SECOND)
         key = self.schedule.add(source._interval, due)
         self.entries[key] = (rank, source)
@@ -473,6 +514,7 @@ class ThreadLane(Lane):
             fetch = self.begin(*poll)
             if fetch is not None:
                 if fetch.deadline == poll[0]:
+                    fetch.source._report()
                     fetch = None
                 else:
                     self._fetch(fetch)
@@ -632,6 +674,7 @@ class LoopLane(Lane):
             return
         if fetch.deadline == key:
             self._cancel(fetch)
+            fetch.source._report()
         else:
             running = self._fetch(key, due, fetch)
             asyncio.Task(running, loop=self.loop, eager_start=True)

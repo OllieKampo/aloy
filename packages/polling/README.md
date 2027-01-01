@@ -19,9 +19,9 @@ A fresh local copy of remote state, with its age and status.
   change: `push`, and `subscribe` or iterate `updates()`.
 - Devices come and go, with `poller.add` and `remove`, or are polled only while
   someone looks, with `idle_timeout`. In tests, a `ManualClock` moves by hand.
-- A service, on threads or asyncio, answers quickly from data it polls. Its
-  clients cannot flood the upstream, with `cooldown`, and are never given data
-  that is too old to trust, with `expires_after`.
+- A service, on threads or asyncio, answers from data it polls. Its clients
+  cannot flood the upstream, with `cooldown`, nor get data too old to trust, with
+  `expires_after`. `poller.health()` answers probes, and `on_fetch` feeds metrics.
 
 ## Not when
 

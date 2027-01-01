@@ -14,7 +14,7 @@ from hypothesis import strategies as st
 
 from aloy.polling import ManualClock, Poller, Reading, Source, _callbacks
 from aloy.polling._callbacks import Caller
-from aloy.polling._clock import REAL_CLOCK
+from aloy.polling._clock import REAL_CLOCK, Clock
 from aloy.polling._waits import Wait
 
 from .worlds import HOUR, LIMIT, World, four_ways, wait_until
@@ -382,6 +382,10 @@ async def test_callbacks_keep_their_order_as_a_source_comes_back(world: World) -
 
 class Stepped(Caller):
     """Calls back when a test says so, and not on a thread or an event loop."""
+
+    def __init__(self, clock: Clock) -> None:
+        super().__init__(clock)
+        self.begin()
 
     def _begin_call(self) -> None:
         pass

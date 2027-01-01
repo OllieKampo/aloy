@@ -1,6 +1,6 @@
 # Roadmap: limits, health and metrics of polling
 
-**Status:** In progress
+**Status:** Done
 
 **Goal:** [aloy-polling 0.1](../milestones/polling-0.1.md), G4
 
@@ -21,4 +21,4 @@ first two to report on, so each is a branch.
 | Phase | Done when | Branch | PR | Status |
 | --- | --- | --- | --- | --- |
 | 1. Limits: `cooldown` and `expires_after` | A flood of `refresh()` calls starts one fetch for each cooldown, and an expired source reads as empty and is not ready | `claude/project-thread-hg3bxd` | #36 | Done |
-| 2. Reports: `health()`, `on_fetch` and the log | Each health state has a test, and `on_fetch` sees every finished fetch | `claude/project-thread-hg3bxd` | | Planned |
+| 2. Reports: `health()`, `on_fetch` and the log | Each health state has a test, and `on_fetch` sees every finished fetch | `claude/project-thread-hg3bxd` | #39 | Done |
