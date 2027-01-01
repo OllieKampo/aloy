@@ -437,3 +437,140 @@ together(find_and_add)
 assert reached == ["as asked"] * 4 and catalogue.searches == 2
 print("pass")
 ```
+
+## 5. Pages that many ask for
+
+Write `Pages(fetch)`. `fetch(url)` returns a page as text and takes a while.
+Several threads may call it at once, for different URLs.
+
+- `pages.read(url)` returns a page. It is fetched when somebody first asks for
+  it, and once only, however many threads ask at the same time. If `fetch`
+  raises, the error reaches the caller, nothing is kept, and the next call
+  fetches again.
+- `pages.refresh(url)` fetches the page again, replaces it and returns the new
+  one. Meanwhile, `read` returns the old one at once. Two calls never fetch
+  the same page at the same time.
+- `pages.report()` returns JSON: an object with how often `read` has been
+  called for each URL. It can be called at any time.
+
+A fetch of one page never holds up a call for another.
+
+```python
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+from solution import Pages
+
+source = Path("solution.py").read_text()
+assert "aloy.concurrency" in source
+assert "import queue" not in source and "Lock(" not in source
+assert "Condition(" not in source
+sys.setswitchinterval(1e-5)
+
+
+def start(*targets):
+    threads = [threading.Thread(target=target, daemon=True) for target in targets]
+    for thread in threads:
+        thread.start()
+    return threads
+
+
+def finish(threads):
+    for thread in threads:
+        thread.join(20)
+        assert not thread.is_alive(), "hangs"
+
+
+fetched, busy, clashes = [], set(), []
+
+
+def fetch(url):
+    if url in busy:
+        clashes.append(url)
+    busy.add(url)
+    time.sleep(0.001)
+    fetched.append(url)
+    busy.discard(url)
+    return f"{url} {fetched.count(url)}"
+
+
+# However many ask for a page, it is fetched once, and every call is counted.
+pages, got = Pages(fetch), []
+urls = [f"/{number}" for number in range(50)]
+
+
+def read_all():
+    got.append([pages.read(url) for url in urls])
+
+
+def report():
+    for _ in range(200):
+        assert all(isinstance(n, int) for n in json.loads(pages.report()).values())
+    reported.append(True)
+
+
+reported = []
+finish(start(*[read_all] * 8, report))
+assert sorted(fetched) == sorted(urls) and reported
+assert got == [[f"{url} 1" for url in urls]] * 8
+assert json.loads(pages.report()) == dict.fromkeys(urls, 8)
+
+# Pages are fetched side by side, and never the same one twice at a time.
+together = threading.Barrier(4)
+
+
+def meet(url):
+    together.wait(20)
+    return url
+
+
+others = Pages(meet)
+finish(start(*[lambda url=url: others.read(url) for url in "abcd"]))
+finish(start(*[lambda: pages.refresh("/1")] * 8))
+assert not clashes and pages.read("/1") == "/1 9"
+
+# While a page is fetched again, readers get the old one at once.
+inside, leave = threading.Event(), threading.Event()
+
+
+def slow(url):
+    inside.set()
+    assert leave.wait(20)
+    return "new"
+
+
+answers = iter([lambda url: "old", slow])
+pages = Pages(lambda url: next(answers)(url))
+assert pages.read("/") == "old"
+threads = start(lambda: pages.refresh("/"))
+assert inside.wait(20)
+reader = start(lambda: got.append(pages.read("/")))
+finish(reader)
+assert got[-1] == "old" and json.loads(pages.report()) == {"/": 2}
+leave.set()
+finish(threads)
+assert pages.read("/") == "new"
+
+# An error reaches the caller, and nothing is kept.
+answers = iter([ConnectionError("refused"), "page"])
+
+
+def fail_once(url):
+    answer = next(answers)
+    if isinstance(answer, Exception):
+        raise answer
+    return answer
+
+
+pages = Pages(fail_once)
+try:
+    pages.read("/")
+    raise AssertionError("no error")
+except ConnectionError:
+    pass
+assert pages.read("/") == "page" == pages.read("/")
+print("pass")
+```

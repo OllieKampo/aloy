@@ -278,6 +278,63 @@ writes ten times. The figures are as above, from as many machines on 28 December
 - **Macs meet the gate too.** On one of each kind, a read with readerwriterlock
   took 4.2 to 4.7 times as long on 3.14, and 2.1 to 2.6 times on 3.15.
 
+## ConcurrentMap
+
+The map is plain Python, and there is no gate. The first rival is what a program
+writes today, a dict with a `threading.Lock` around each change. The second is
+cereggii, whose `AtomicDict` counts with `compare_and_set` in a loop, and whose
+`AtomicCache` finds a value.
+
+*Count* adds 1 to a value with `update_value`. *Find* asks `get_or_insert` for a
+value that is there. In *work*, four threads each change a key of their own, and
+each change waits for 1 ms without the GIL, as if it read a file.
+
+aloy's time in ns for one call and the loop around it, then the times of the lock
+and of cereggii as multiples of it. With four threads, the time is that of all
+their calls together divided by how many there were. Medians of nine rounds of
+the release wheels on GitHub's runners, 1 January 2027. Linux is the median of
+three machines and Windows of two, and Linux on ARM is one:
+
+| Race | Linux 3.14 | Linux 3.14t | Linux 3.15 | Linux 3.15t | Windows 3.14 | Windows 3.14t | Linux ARM 3.14 | Linux ARM 3.14t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Read | 48 / 2.2 / 1.2 | 56 / 2.5 / 1.2 | 40 / 2.4 / 1.4 | 55 / 1.8 / 1.1 | 54 / 2.6 / 0.9 | 66 / 2.7 / 0.9 | 32 / 3.0 / 1.1 | 42 / 3.4 / 1.3 |
+| Read, 4 threads | 49 / 2.2 / 1.1 | 147 / 2.1 / 0.3 | 40 / 2.4 / 1.5 | 136 / 1.6 / 0.3 | 59 / 2.5 / 0.9 | 190 / 4.8 / 0.3 | 37 / 2.6 / 1.1 | 298 / 1.8 / 0.2 |
+| Set | 375 / 0.3 / 0.2 | 424 / 0.3 / 0.2 | 354 / 0.2 / 0.2 | 431 / 0.2 / 0.2 | 435 / 0.3 / 0.2 | 576 / 0.3 / 0.2 | 233 / 0.4 / 0.3 | 361 / 0.5 / 0.3 |
+| Count | 456 / 0.3 / 0.6 | 530 / 0.3 / 0.6 | 428 / 0.3 / 0.6 | 512 / 0.2 / 0.6 | 518 / 0.4 / 0.5 | 648 / 0.3 / 0.5 | 273 / 0.4 / 0.6 | 335 / 0.5 / 0.7 |
+| Count, 4 threads, one key | 451 / 0.3 / 0.6 | 975 / 0.4 / 0.7 | 438 / 0.3 / 0.6 | 916 / 0.3 / 0.7 | 534 / 0.4 / 0.5 | 5,300 / 0.2 / 0.1 | 279 / 0.4 / 0.6 | 612 / 0.6 / 1.0 |
+| Count, 4 threads, a key each | 495 / 0.3 / 0.5 | 1,376 / 0.3 / 0.1 | 483 / 0.2 / 0.6 | 1,353 / 0.2 / 0.1 | 546 / 0.4 / 0.5 | 3,373 / 0.3 / 0.05 | 285 / 0.4 / 0.6 | 1,355 / 0.2 / 0.05 |
+| Find | 92 / 1.3 / 4.6 | 95 / 1.6 / 4.8 | 94 / 1.0 / 4.2 | 97 / 1.2 / 4.6 | 109 / 1.4 / 4.3 | 126 / 1.5 / 4.3 | 68 / 1.6 / 3.7 | 68 / 2.0 / 5.2 |
+| Work of 1 ms, in µs | 274 / 3.9 | 277 / 3.9 | 273 / 4.0 | 278 / 3.9 | 406 / 3.9 | 411 / 3.8 | 268 / 4.0 | 273 / 3.9 |
+
+- **It pays where a function takes a while.** One lock holds up every key. With
+  1 ms of work at four keys, it took 3.8 to 4.0 times as long as the map, which
+  runs the functions side by side.
+- **For a short change, a lock is faster.** To add 1 or to set a value under a
+  lock takes about a third of the time. The map calls two functions, marks the
+  key as busy and takes the mark away. Without the GIL, four threads that do
+  nothing else get in each other's way, and the lock took 0.2 to 0.6 times as
+  long.
+- **Many threads that only count at one key need a lock without the GIL.** Once
+  there are far more of them than processors, each change waits until a thread
+  has woken. On Linux, 16 threads took 2 to 6 µs a change and 32 took 9 to 76,
+  and a lock 0.4 to 0.7 µs. On Windows and Macs, 32 took 80 to 280 µs. With the
+  GIL they get on better: 16 took about 0.5 µs on Linux and a lock half of that.
+- **Reads cost little more than a dict's.** One under a lock took 1.8 to 3.4
+  times as long, and 1.6 to 4.8 times with four threads. A plain dict takes half
+  as long with the GIL, and is as safe to read.
+- **cereggii counts faster and finds more slowly.** With one thread it took 0.5
+  to 0.7 times as long to count. Without the GIL, at a key each, it took a tenth
+  or less, since its dictionary is written in C and made for that. It has no
+  `in`, `pop`, `setdefault`, `items` or `copy`.
+- **Threads at one key share it.** Four changed it for 1 ms at a time, over and
+  over for 1.5 s, on each Python and system. The one with the most turns had at
+  most 2.3 times as many as the one with the fewest. On Python 3.12, a `Lock`
+  left one of the four with a single turn in 12 of 18 such races.
+- **Macs show the same.** On two ARM Macs and one Intel Mac, one lock took about
+  3.2 to 3.9 times as long for the work, and 0.3 to 0.4 times as long to count
+  with one thread. Only four threads at one key do worse there without the GIL:
+  the lock took 0.05 to 0.11 times as long.
+
 ## tick
 
 [`tick_lateness.py`](tick_lateness.py) times how long after a tick is due its
