@@ -69,8 +69,8 @@ class Reading(Generic[_T_co]):  # noqa: UP046
     - ``value``: from the latest fetch that succeeded, or the latest push.
       Every reader of a source gets the same object, so copy it before
       changing it.
-    - ``at``: when that value arrived, or was obtained if a push said so, as
-      a UTC ``datetime``, to store beside it.
+    - ``at``: when that value arrived, or was obtained if a push or a
+      ``Fetched`` said so, as a UTC ``datetime``, to store beside it.
     - ``age``: the seconds since then, when the reading was handed out. It is
       measured on a clock that a change of the system's time does not move.
     - ``status``: ``"fresh"``, ``"stale"`` once the value is as old as the

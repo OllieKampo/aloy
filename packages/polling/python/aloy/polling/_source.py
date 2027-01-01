@@ -13,7 +13,6 @@ from collections import deque
 from collections.abc import Callable, Coroutine, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
-from enum import Enum
 from fractions import Fraction
 from typing import (
     TYPE_CHECKING,
@@ -35,6 +34,7 @@ from aloy.polling._clock import (
     check_seconds,
     fetch_here,
 )
+from aloy.polling._fetched import Fetched
 from aloy.polling._health import SourceHealth, Vitals
 from aloy.polling._reading import Reading, empty_reading, in_utc
 from aloy.polling._updates import Updates
@@ -69,14 +69,12 @@ class Held(NamedTuple):
     # How many values have come, and how many values and errors.
     number: int = 0
     news: int = 0
+    # Whether the value was stale as it came.
+    came_stale: bool = False
 
 
-class Pushed(Enum):
-    """A push, and whether its value was stale when it came."""
-
-    FRESH = 1
-    STALE = 2
-
+# What an ear is told of a push.
+PUSHED = object()
 
 # Told, by whoever holds the source's lock, of each fetch as it ends, of each
 # push, and of None as the poller stops. It returns whether it has heard enough.
@@ -149,7 +147,8 @@ class Source(Generic[_T]):  # noqa: UP046
     ``fetch`` is a function that takes no arguments, a ``def`` that may block
     or an ``async def``. Bind any arguments that it needs with
     ``functools.partial``: a lambda around an ``async def`` hides what it is.
-    The settings are in seconds:
+    It returns the value or, if that was already some seconds old, as one from
+    another service is, a ``Fetched`` with its age. The settings are in seconds:
 
     - ``interval``: how often to poll. Each poll is due one interval after
       the last was due, so the rate does not drift, and one that falls due
@@ -163,7 +162,8 @@ class Source(Generic[_T]):  # noqa: UP046
     - ``cooldown``: start no fetch sooner than this after the last one started,
       whatever asks for it. It is at most the interval, and none by default.
     - ``fresh_for``: how old a value may grow and still read as fresh, by
-      default two intervals. ``math.inf`` keeps it fresh for good.
+      default two intervals. ``math.inf`` keeps it fresh for good. Give one
+      if the fetch returns ``Fetched``, with room for the age it comes with.
     - ``expires_after``: how old a value may grow before it is dropped, and the
       source reads as empty again. By default a value is kept for good. If it
       is shorter than the interval, the source is empty before each poll.
@@ -275,8 +275,8 @@ class Source(Generic[_T]):  # noqa: UP046
       O(log n).
     - ``wait_for(predicate, *, timeout)``: the first one whose value makes
       ``predicate(value)`` true. It tests the stored value if that is fresh,
-      and then each new one as it comes, but for a push that is stale
-      already. It asks for no fetch. O(1) for each.
+      and then each new one as it comes, but for one that comes stale. It
+      asks for no fetch. O(1) for each.
     - ``get_async``, ``refresh_async`` and ``wait_for_async``: the same,
       awaited. Use them on a running event loop, where the other three raise
       ``RuntimeError``.
@@ -314,8 +314,9 @@ class Source(Generic[_T]):  # noqa: UP046
 
     Newer never loses to older. A push whose ``at`` is before that of the
     stored reading is ignored, and so is what comes of a fetch that began
-    before a push, even if what was pushed has expired by then. A push ends no
-    fetch and delays no poll. Callbacks wait for
+    before a push, even if what was pushed has expired by then. A ``Fetched``
+    that is older than what is stored replaces nothing, though its fetch has
+    succeeded. A push ends no fetch and delays no poll. Callbacks wait for
     a poller to start, and leaving its block first makes the calls for what
     has come by then.
 
@@ -360,10 +361,37 @@ class Source(Generic[_T]):  # noqa: UP046
     copy.
     """
 
+    # A fetch of Fetched comes first, since one of any type would take it too.
+    @overload
+    def __init__(
+        self,
+        fetch: Callable[[], Coroutine[Any, Any, Fetched[_T]]],
+        *,
+        interval: float,
+        timeout: float | None = None,
+        idle_timeout: float | None = None,
+        cooldown: float | None = None,
+        fresh_for: float | None = None,
+        expires_after: float | None = None,
+        name: str | None = None,
+    ) -> None: ...
     @overload
     def __init__(
         self,
         fetch: Callable[[], Coroutine[Any, Any, _T]],
+        *,
+        interval: float,
+        timeout: float | None = None,
+        idle_timeout: float | None = None,
+        cooldown: float | None = None,
+        fresh_for: float | None = None,
+        expires_after: float | None = None,
+        name: str | None = None,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self,
+        fetch: Callable[[], Fetched[_T]],
         *,
         interval: float,
         timeout: float | None = None,
@@ -626,11 +654,12 @@ class Source(Generic[_T]):  # noqa: UP046
             # The error of a fetch that began since then is still news.
             error = held.error if order < held.order else None
             order = max(order, held.order)
-            held = Held(clock, value, at, arrived, error, order, number, held.news + 1)
+            stale = (now - arrived) / SECOND >= self._fresh_for
+            news = held.news + 1
+            held = Held(clock, value, at, arrived, error, order, number, news, stale)
             if self._awaits_success and error is None:
                 self._note(held)
-            is_fresh = (now - arrived) / SECOND < self._fresh_for
-            self._change(held, Pushed.FRESH if is_fresh else Pushed.STALE)
+            self._change(held, PUSHED)
         if self._unsaid:
             self._report()
 
@@ -691,10 +720,10 @@ class Source(Generic[_T]):  # noqa: UP046
             if ended is None:
                 coming = False
             elif self._held.number == count:
-                return False  # The fetch gave no value.
+                return False  # The fetch gave no value, or an older one.
             else:
                 count = self._held.number
-                if ended is Pushed.STALE:
+                if self._held.came_stale:
                     return False
                 news.append(self._held)
             wait.wake()

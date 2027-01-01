@@ -2,9 +2,9 @@
 
 from datetime import UTC, datetime
 from functools import partial
-from typing import assert_type
+from typing import Any, assert_type
 
-from aloy.polling import ManualClock, Poller, Reading, Source
+from aloy.polling import Fetched, ManualClock, Poller, Reading, Source
 
 
 def read_level() -> float:
@@ -17,6 +17,35 @@ async def read_level_async() -> float:
 
 def read_joint(name: str) -> int:
     return len(name)
+
+
+def read_pose() -> Fetched[tuple[float, float]]:
+    return Fetched((1.0, 2.0), age=0.5)
+
+
+async def read_pose_async() -> Fetched[tuple[float, float]]:
+    return Fetched((1.0, 2.0), age=0.5)
+
+
+def read_named(name: str) -> Fetched[str]:
+    return Fetched(name, age=0.5)
+
+
+def read_anything() -> Any: ...
+
+
+def comes_with_an_age() -> None:
+    # The value is what is in the Fetched, and not the Fetched.
+    assert_type(Source(read_pose, interval=1.0), Source[tuple[float, float]])
+    assert_type(Source(read_pose_async, interval=1.0), Source[tuple[float, float]])
+    assert_type(Source(partial(read_named, "r1"), interval=1.0), Source[str])
+    assert_type(Source(lambda: Fetched(1.5, age=2), interval=1.0), Source[float])
+    assert_type(Source(read_anything, interval=1.0), Source[Any])
+    # It cannot change, so one of an int serves where a float is wanted.
+    count: Fetched[int] = Fetched(1, age=0)
+    number: Fetched[float] = count
+    number.age = 1.0  # type: ignore[misc]
+    Fetched(1)  # type: ignore[call-arg]
 
 
 async def uses_async(source: Source[int]) -> None:

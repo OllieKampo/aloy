@@ -31,9 +31,10 @@ from aloy.polling._clock import (
     start_thread,
 )
 from aloy.polling._core import Schedule
+from aloy.polling._fetched import Fetched
 from aloy.polling._hook import FetchEvent
 from aloy.polling._loop import polls
-from aloy.polling._source import Ear, Held, Pushed, Source
+from aloy.polling._source import PUSHED, Ear, Held, Source
 from aloy.polling._waits import Wait
 
 log = logging.getLogger("aloy.polling")
@@ -86,6 +87,8 @@ class Fetch:
 
     def succeed(self, value: Any) -> None:
         """Store the value, unless the fetch is over already."""
+        if type(value) is Fetched:
+            return self._settle(functools.partial(self._came_old, value))
         self._settle(
             lambda held, now: Held(
                 self.clock,
@@ -96,6 +99,27 @@ class Fetch:
                 number=held.number + 1,
                 news=held.news + 1,
             )
+        )
+
+    def _came_old(self, fetched: Fetched[Any], held: Held, now: int) -> Held:
+        """Give what to hold, given a value that was some seconds old."""
+        # Counted from before it was asked for, it is never said to be too new.
+        arrived = self.began[0] - round(fetched.age * SECOND)
+        if held.at is not None and arrived < held.arrived:
+            # Another copy of the upstream knew more. This one answered too.
+            if held.error is None:
+                return held
+            return held._replace(error=None, order=self.began, news=held.news + 1)
+        age = now - arrived
+        return Held(
+            self.clock,
+            fetched.value,
+            self.clock.wall() - timedelta(microseconds=age // 1000),
+            arrived,
+            order=self.began,
+            number=held.number + 1,
+            news=held.news + 1,
+            came_stale=age / SECOND >= self.source._fresh_for,
         )
 
     def fail(self, error: BaseException) -> None:
@@ -266,7 +290,7 @@ class Lane:
                 return None
 
             def hear(ended: object) -> bool:
-                if isinstance(ended, Pushed):
+                if ended is PUSHED:
                     heard = enough is not None and enough()
                 elif fetch and ended is fetch and not fetch.will_do(enough):
                     # The next will do, if there can be one, and in time.
