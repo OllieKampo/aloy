@@ -5,6 +5,7 @@ import gc
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -13,7 +14,7 @@ from hypothesis import strategies as st
 
 from aloy.polling import ManualClock, Poller, Reading, Source
 
-from .worlds import LIMIT, World, four_ways, wait_until
+from .worlds import LIMIT, World, four_ways, time_of, wait_until
 
 
 @four_ways
@@ -278,6 +279,33 @@ async def test_waiting_for_a_value_keeps_a_source_awake(world: World) -> None:
         await world.advance(1.0)
         assert await world.result(begun)
         assert upstream.calls[1:4] == [1.0, 10.0, 11.0]
+
+
+def test_time_stands_still_until_a_call_has_let_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock, calls = ManualClock(), []
+
+    def fetch() -> int:
+        calls.append(time_of(clock))
+        return len(calls)
+
+    source = Source(fetch, interval=1.0, idle_timeout=5.0)
+    let_go = source._ignore
+
+    def slowly(ear: Any) -> None:
+        time.sleep(0.05)
+        let_go(ear)
+
+    monkeypatch.setattr(source, "_ignore", slowly)
+    with Poller(source, clock=clock), ThreadPoolExecutor(1) as pool:
+        clock.advance(0)
+        waiting = pool.submit(source.wait_for, lambda count: count == 11, timeout=None)
+        wait_until(lambda: bool(source._ears))
+        clock.advance(100.0)
+        assert waiting.result(LIMIT).value == 11
+    # The last is from 4 s after it was let go, at 10 s.
+    assert calls == [float(each) for each in range(15)]
 
 
 @four_ways

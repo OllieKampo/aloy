@@ -17,7 +17,16 @@ import weakref
 from collections import deque
 from collections.abc import Callable
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, final
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Generic,
+    Literal,
+    Protocol,
+    Self,
+    TypeVar,
+    final,
+)
 
 from aloy.polling._clock import (
     SECOND,
@@ -43,6 +52,29 @@ BACKLOG = 1000
 
 # Numbers the readings that wait, in the order in which they came.
 _arrivals = itertools.count()
+
+
+class Later(Generic[_T]):  # noqa: UP046
+    """A reading that is computed when its callback is to be called.
+
+    Whoever brings it holds locks, under which no code of the program may run.
+    """
+
+    def __init__(
+        self,
+        status: Literal["fresh", "stale", "empty"],
+        compute: Callable[[], Reading[_T]],
+    ) -> None:
+        # Unless what computes it fails, and it is empty.
+        self.status = status
+        self._compute = compute
+        self._reading: Reading[_T] | None = None
+
+    def reading(self) -> Reading[_T]:
+        """Compute it, once for all the callbacks that are given it."""
+        if self._reading is None:
+            self._reading = self._compute()
+        return self._reading
 
 
 @final
@@ -84,9 +116,10 @@ class Subscription(Generic[_T]):  # noqa: UP046
         self._callback = callback
         self._changed = changed
         self._last: Reading[_T] | None = None
-        self._waiting: deque[tuple[int, Reading[_T]]] = deque()
-        # That of the reading that came last.
+        self._waiting: deque[tuple[int, Reading[_T] | Later[_T]]] = deque()
+        # That of the reading that came last, and how many the source had by then.
         self._status = "empty"
+        self._news = 0
         # What calls back for the readings that wait, up to the last that came
         # while its poller ran the source, and how often that has changed. An
         # older caller may still have turns to call, which are void. Its poller
@@ -103,9 +136,11 @@ class Subscription(Generic[_T]):  # noqa: UP046
         """Make no more calls. One that has begun is not waited for."""
         with self._source._lock:
             self._waiting.clear()
-            if self in self._source._subscribers:
-                del self._source._subscribers[self]
-                self._source._leave()
+            if self not in self._source._subscribers:
+                return
+            del self._source._subscribers[self]
+            self._source._leave()
+        self._source._tune_out()
 
     def __enter__(self) -> Self:
         return self
@@ -128,9 +163,11 @@ class Subscription(Generic[_T]):  # noqa: UP046
             "for another"
         )
 
-    def _put(self, reading: Reading[_T], caller: Caller | None) -> None:
+    def _put(
+        self, reading: Reading[_T] | Later[_T], news: int, caller: Caller | None
+    ) -> None:
         """Have the callback called with a reading. The source's lock is held."""
-        self._status = reading.status
+        self._status, self._news = reading.status, news
         number = next(_arrivals)
         self._waiting.append((number, reading))
         if caller is not None:
@@ -188,13 +225,17 @@ class Subscription(Generic[_T]):  # noqa: UP046
                 if self._caller is not None and self._caller() is not caller:
                     self._post()
 
-    def _run(self, reading: Reading[_T]) -> None:
+    def _run(self, reading: Reading[_T] | Later[_T]) -> None:
         """Call back with a reading, if it is not to be left out."""
         last = self._last
-        if self._changed and last is not None and not is_change(last, reading):
-            return
-        self._last = reading
         try:
+            if isinstance(reading, Later):
+                reading = reading.reading()
+            if self._source._leaves_out(last, reading):
+                return
+            if self._changed and last is not None and not is_change(last, reading):
+                return
+            self._last = reading
             _call_back(self._callback, reading, "Iterate over source.updates() instead")
         except BaseException as error:
             log.exception("a callback of source %r raised", self._source.name)

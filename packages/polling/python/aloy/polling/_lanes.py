@@ -35,7 +35,7 @@ from aloy.polling._fetched import Fetched
 from aloy.polling._hook import FetchEvent
 from aloy.polling._loop import polls
 from aloy.polling._source import MARGIN, PUSHED, Ear, Held, Source
-from aloy.polling._waits import Wait
+from aloy.polling._waits import Waker
 
 log = logging.getLogger("aloy.polling")
 
@@ -287,7 +287,7 @@ class Lane:
         """End a fetch whose source was dropped, if there is a way."""
 
     def ask(
-        self, source: Source[Any], wait: Wait, enough: Callable[[], bool] | None
+        self, source: Source[Any], wait: Waker, enough: Callable[[], bool] | None
     ) -> Ear | None:
         """Fetch a source now, and wake the wait when that has ended.
 
