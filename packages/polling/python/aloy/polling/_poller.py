@@ -8,7 +8,7 @@ import itertools
 import threading
 from asyncio import _get_running_loop
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -21,7 +21,8 @@ from typing import Any, Self, final
 
 from aloy.polling._callbacks import LoopCaller, ThreadCaller
 from aloy.polling._clock import REAL_CLOCK, Clock, fetch_here
-from aloy.polling._group import SourceGroup, members_of
+from aloy.polling._connection import Closing, Connection, Door, Stay
+from aloy.polling._group import Members, SourceGroup, members_of
 from aloy.polling._health import Health, SourceHealth
 from aloy.polling._hook import FetchEvent
 from aloy.polling._lanes import Lane, LoopLane, ThreadLane
@@ -55,13 +56,14 @@ class Poller:
     - A blocking fetch, a plain ``def``, runs on one of the poller's own
       threads. There are as many as there are fetches running at once, up to
       one for each such source and one more, so a fetch that hangs holds up
-      no other source. Leaving the block does not wait for it: it is left to
-      end by itself, and its result is ignored. A poller that runs its source
-      next does not fetch that again until then.
+      no other source. Leaving the block does not wait for it, unless it is of
+      a ``SourceGroup`` with a ``close``: it is left to end by itself, and its
+      result is ignored. A poller that runs its source next does not fetch that
+      again until then.
     - An ``async def`` fetch runs on an event loop, as a task. ``async with``
       uses the loop that is running, and ``with`` a private one on a thread
       of its own. A client that belongs to one loop is therefore best made
-      by the first fetch, and kept for the next. A fetch that takes too long
+      by the ``open`` of a ``SourceGroup``. A fetch that takes too long
       is cancelled. Leaving the block cancels those that are running and
       waits for them to end.
 
@@ -108,7 +110,8 @@ class Poller:
       if the poller does not have it. Calls that wait for the source return as they
       do when the poller stops, and its ``updates()`` end. A fetch that is
       running is not waited for: a blocking one is left to end, an async one is
-      cancelled, and what comes of it is ignored. Callbacks stay subscribed,
+      cancelled, and what comes of it is ignored. A group is closed after that,
+      and is opened again if it is added again. Callbacks stay subscribed,
       and are called again once a poller runs the source. O(n).
     - Starting costs O(n) for n sources, and each poll O(log n).
 
@@ -173,6 +176,8 @@ class Poller:
         self._threads: ThreadLane | None = None
         self._loop: LoopLane | None = None
         self._caller: ThreadCaller | LoopCaller | None = None
+        # What is being closed, groups that were removed included.
+        self._closings: list[Closing] = []
         # The loop lane's stay on the loop of an `async with` block.
         self._stay: AbstractAsyncContextManager[None] | None = None
 
@@ -196,7 +201,7 @@ class Poller:
             self._stay = self._loop.running()
             await self._stay.__aenter__()
         except BaseException:
-            self._stop()
+            self._stop(waits=False)
             raise
         return self
 
@@ -208,20 +213,24 @@ class Poller:
     ) -> None:
         stay, self._stay = self._stay, None
         self._stop_taking()
+        self._close_groups()
         try:
             try:
                 if stay is not None:
                     await stay.__aexit__(None, None, None)
             finally:
                 self._stop_fetching()
+            for closing in self._closings:
+                await closing.wait_async()
             if isinstance(self._caller, LoopCaller):
                 await self._caller.close()
         finally:
-            self._stop()
+            self._stop(waits=False)
 
     def add(self, source: Source[Any] | SourceGroup) -> None:
         """Run a source or a group as well, from now on if the poller is running."""
         run = _run_of(source)
+        groups = [members_of(source)] if isinstance(source, SourceGroup) else []
         with self._lock:
             if self._has(source):
                 return
@@ -229,21 +238,21 @@ class Poller:
             if self._taking:
                 claimed: list[Source[Any]] = []
                 try:
-                    for each in run:
+                    for each in [*run, *_doors_of(groups)]:
                         each._claim(self, self._clock)
                         claimed.append(each)
-                    self._take(ranked)
+                    self._take(ranked, groups)
                     self._open_lanes()
                 except BaseException:
                     self._let_go(claimed)
                     raise
             self._sources |= ranked
-            if isinstance(source, SourceGroup):
-                self._groups.add(members_of(source))
+            self._groups.update(groups)
 
     def remove(self, source: Source[Any] | SourceGroup) -> None:
         """Run it no longer, without waiting for a fetch that is running."""
         run = _run_of(source)
+        groups = [members_of(source)] if isinstance(source, SourceGroup) else []
         with self._lock:
             if not self._has(source):
                 kind, name = "source", getattr(source, "name", None)
@@ -255,10 +264,9 @@ class Poller:
                 )
             for each in run:
                 del self._sources[each]
-            if isinstance(source, SourceGroup):
-                self._groups.discard(members_of(source))
+            self._groups.difference_update(groups)
             if self._taking:
-                self._let_go(run)
+                self._let_go([*run, *_doors_of(groups)])
 
     def _has(self, source: Source[Any] | SourceGroup) -> bool:
         if isinstance(source, SourceGroup):
@@ -312,9 +320,11 @@ class Poller:
         if timeout is not None:
             check_timeout(timeout)
         here = fetch_here.get()
-        if here is not None and here.running and here.source in self._sources:
+        if here is not None and here.running and here.source in self._run:
+            opens = isinstance(here.source, Door)
+            what = "the open of a group" if opens else "a fetch"
             raise RuntimeError(
-                f"a fetch of this poller called {call} on it, and would wait for "
+                f"{what} of this poller called {call} on it, and would wait for "
                 "itself to end. Call it where the poller is started"
             )
         with self._lock:
@@ -371,7 +381,7 @@ class Poller:
             self._running = True
         try:
             with self._lock:
-                for source in self._sources:
+                for source in [*self._sources, *_doors_of(self._groups)]:
                     source._claim(self, self._clock)
                     self._run[source] = None
                 self._caller = caller
@@ -379,17 +389,19 @@ class Poller:
                 if isinstance(caller, LoopCaller):
                     # Even with no use for it yet: any thread may add a source.
                     self._loop = LoopLane(self._clock)
-                self._take(self._sources)
+                self._take(self._sources, self._groups)
                 caller.begin()
                 self._open_lanes()
                 self._taking = True
         except BaseException:
-            self._stop()
+            self._stop(waits=False)
             raise
         # For a program that ends without leaving the block.
         atexit.register(self._stop)
 
-    def _take(self, ranked: Mapping[Source[Any], int]) -> None:
+    def _take(
+        self, ranked: Mapping[Source[Any], int], groups: Iterable[Members]
+    ) -> None:
         """Fetch sources that are claimed, and call back for them."""
         assert self._caller is not None
         for source in ranked:
@@ -398,17 +410,40 @@ class Poller:
             if source._fetch is None:
                 with source._lock:
                     source._join(NoFetcher())
-            elif source._is_async:
-                lane = self._loop = self._loop or LoopLane(self._clock)
             else:
-                lane = self._threads = self._threads or ThreadLane(self._clock)
+                lane = self._lane_of(source)
             self._run[source] = lane
+        doors: dict[Source[Any], int] = {}
+        for connection in _connections_of(groups):
+            door, run = connection.door, connection.run
+            self._run[door] = lane = self._lane_of(door)
+            if connection.needs_loop:
+                self._loop = self._loop or LoopLane(self._clock)
+            lanes = [
+                (each, [source for source in run if self._run[source] is each])
+                for each in (self._threads, self._loop)
+                if each is not None
+            ]
+            connection.enter(Stay(lane, self._loop, lanes))
+            doors[door] = min((ranked[source] for source in run), default=0)
         # A fetch may ask for another of these, so none starts until all are taken.
         with _held(self._threads), _held(self._loop):
             for source, rank in ranked.items():
-                lane = self._run[source]
-                if lane is not None:
-                    lane.take(source, rank)
+                taken = self._run[source]
+                if taken is not None:
+                    taken.take(source, rank, shut=source._connection is not None)
+            for each, rank in doors.items():
+                taken = self._run[each]
+                assert taken is not None
+                taken.take(each, rank)
+
+    def _lane_of(self, source: Source[Any]) -> Lane:
+        """Return what fetches a source, made if this is the first of its kind."""
+        if source._is_async:
+            self._loop = self._loop or LoopLane(self._clock)
+            return self._loop
+        self._threads = self._threads or ThreadLane(self._clock)
+        return self._threads
 
     def _open_lanes(self) -> None:
         """Start to fetch, on whichever threads are needed for the first time."""
@@ -430,17 +465,39 @@ class Poller:
             source._detach()
             if self._caller is not None:
                 self._caller.forget(source)
+            if isinstance(source, Door):
+                self._close_group(source, waits=False)
+        for source in sources:
             source._release()
 
-    def _stop(self) -> None:
+    def _close_groups(self) -> None:
+        """Close every group that is open, each once its last fetch has ended."""
+        for source in self._run:
+            if isinstance(source, Door):
+                self._close_group(source, waits=True)
+
+    def _close_group(self, door: Door, waits: bool) -> None:
+        self._closings = [each for each in self._closings if not each.done.done()]
+        closing = door.connection.release(waits)
+        if closing is not None:
+            self._closings.append(closing)
+
+    def _stop(self, waits: bool = True) -> None:
+        """Stop, and wait for groups to be closed unless an event loop runs here."""
         with self._lock:
             if not self._running:
                 return
         atexit.unregister(self._stop)
         # Ctrl-C can cut short the wait for an async fetch to be cancelled, or
         # for a callback. The sources are free all the same.
+        loop = self._loop
         try:
             self._stop_fetching()
+            if waits:
+                for closing in self._closings:
+                    closing.wait()
+                if loop is not None:
+                    loop.join()
         finally:
             caller, self._caller = self._caller, None
             try:
@@ -470,6 +527,7 @@ class Poller:
     def _stop_fetching(self) -> None:
         """Bring no more readings, and release every call that waits for one."""
         self._stop_taking()
+        self._close_groups()
         threads, self._threads = self._threads, None
         loop, self._loop = self._loop, None
         for source, lane in self._run.items():
@@ -495,6 +553,18 @@ class Poller:
         raise TypeError(
             "a Poller cannot be pickled or copied. Make one where it is needed"
         )
+
+
+def _connections_of(groups: Iterable[Members]) -> Iterator[Connection]:
+    """Return those of the groups that have something to open or close."""
+    for group in groups:
+        if group.connection is not None:
+            yield group.connection
+
+
+def _doors_of(groups: Iterable[Members]) -> list[Source[Any]]:
+    """Return what to run beside the sources of these groups."""
+    return [connection.door for connection in _connections_of(groups)]
 
 
 def _held(lane: Lane | None) -> AbstractContextManager[object]:

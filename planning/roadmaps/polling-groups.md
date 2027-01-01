@@ -21,5 +21,5 @@ their own way, and the last changes how a fetch starts. So each gets a branch.
 | Phase | Done when | Branch | PR | Status |
 | --- | --- | --- | --- | --- |
 | 1. Declared sources: `SourceGroup`, `polled`, `derived` and `pushed` | Two instances of one class have separate sources, one poller runs both, and a type checker knows the type of each source | `claude/project-thread-hg3bxd` | #45 | Done |
-| 2. The connection: `open` and `close` | They run once each time polling of the group starts and stops, on threads and on the event loop, and a failure of either has a stated outcome | | | Planned |
+| 2. The connection: `open` and `close` | They run once each time polling of the group starts and stops, on threads and on the event loop, and a failure of either has a stated outcome | `claude/project-thread-hg3bxd` | #47 | Done |
 | 3. A limit on traffic: `max_concurrent` | No more fetches of a group run at once than it allows, blocking and async together, and one that hangs keeps its place | | | Planned |

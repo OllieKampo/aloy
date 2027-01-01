@@ -20,9 +20,10 @@ from typing import (
     overload,
 )
 
+from aloy.polling._connection import Connection
 from aloy.polling._derive import Derived, check_function, signature_of
 from aloy.polling._fetched import Fetched
-from aloy.polling._source import Source, name_of
+from aloy.polling._source import Source, name_of, positive_seconds
 
 if TYPE_CHECKING:
     from aloy.polling._poller import Poller
@@ -343,6 +344,10 @@ def pushed(
     return Pushed(policy)
 
 
+# The methods of a group that its poller calls as it starts and stops.
+_CONNECTS = ("open", "close")
+
+
 class Plan(NamedTuple):
     """What a class declares, in the order in which to make it."""
 
@@ -356,10 +361,14 @@ class Plan(NamedTuple):
 class Members:
     """What a group is to those that run it."""
 
-    def __init__(self, name: str, run: Sequence[Source[Any]]) -> None:
+    def __init__(
+        self, name: str, run: Sequence[Source[Any]], connection: Connection | None
+    ) -> None:
         self.name = name
         # The sources that a poller runs, which are those not computed.
         self.run = run
+        # What opens and closes it, if its class has a method for either.
+        self.connection = connection
         # What runs it for the time of its own `with` block.
         self.poller: Poller | None = None
 
@@ -399,10 +408,15 @@ class SourceGroup:
     - ``robot.battery`` is the source, and ``robot.battery.latest().value`` its
       value. It is a ``Source`` as any other for who reads it. To set it raises
       ``AttributeError``, since a value is given to it with ``push``.
-    - ``SourceGroup(name=None)``: a class with an ``__init__`` of its own has to
-      call ``super().__init__()``, which makes the sources. Each is called after
-      the group and the method, as in ``spot-1.battery``. ``name`` is by default
-      that of the class, and the group's ``name`` afterwards.
+    - ``SourceGroup(name=None, open_timeout=10.0, close_timeout=5.0)``: a class
+      with an ``__init__`` of its own has to call ``super().__init__()``, which
+      makes the sources. Each is called after the group and the method, as in
+      ``spot-1.battery``. ``name`` is by default that of the class, and the group's
+      ``name`` afterwards.
+    - ``open(self)`` and ``close(self)``, if the class has them, begin and end its
+      connection. A poller calls them as it starts and stops, or adds and removes
+      the group. They and the fetches are ``def``, and run on threads, or ``async
+      def``, and run on the event loop, where an async client has to be made.
 
     For one group alone, ``with robot:`` and ``async with robot:`` run it on a
     poller of its own. Use a ``Poller`` to wait until it is ready, for its health,
@@ -429,6 +443,39 @@ class SourceGroup:
     ...     fake.distance_left.latest().value
     15.0
 
+    Nothing of a group is fetched until its ``open`` has returned. The poller's block
+    does not wait for that, so a device that is down holds up no other. While
+    ``open`` raises, or takes longer than ``open_timeout``, each source of the group
+    has a reading with that error. It is called again after 1 s, and the wait doubles
+    with each call that fails, up to 30 s. A ``get`` or a ``refresh`` calls it at once.
+
+    >>> class Lamp(SourceGroup):
+    ...     def open(self) -> None:
+    ...         print("connects")
+    ...         self.levels = [0.5]
+    ...     def close(self) -> None:
+    ...         print("disconnects")
+    ...     @polled(interval=10.0)
+    ...     def level(self) -> float:
+    ...         return self.levels[-1]
+    >>> with Lamp() as lamp:
+    ...     lamp.level.get(timeout=5.0).value
+    connects
+    0.5
+    disconnects
+
+    ``close`` is called once for each ``open`` that returned, when no fetch of the
+    group is running any more, so a client is never closed while in use. Leaving the
+    block waits for that, for ``close_timeout`` seconds at most. If a fetch takes
+    longer, or an ``open`` on a thread, a warning is logged, and ``close`` is called
+    once it has ended. ``poller.remove`` does not wait. A call that a fetch makes with
+    ``asyncio.to_thread`` goes on when the fetch is cancelled, and ``close`` does not
+    wait for it, so use a ``def`` for a client that may not be closed while in use.
+
+    What ``close`` raises is logged. An ``open`` that raises has to undo what it did,
+    and cannot read the group's own fetched sources. A fetch that fails does not open
+    the group again.
+
     To make an instance costs what its sources do. Any thread or task can read
     them, and an instance's other attributes are the program's own to guard. A
     group belongs to its program, so it does not pickle or copy.
@@ -439,12 +486,20 @@ class SourceGroup:
     _aloy_members: Members | None = None
     name: str
 
-    def __init__(self, *, name: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        name: str | None = None,
+        open_timeout: float = 10.0,
+        close_timeout: float = 5.0,
+    ) -> None:
         if self._aloy_members is not None:
             raise RuntimeError(
                 f"{type(self).__qualname__} called SourceGroup.__init__ twice, and its "
                 "sources are made already. Call super().__init__() once"
             )
+        open_timeout = positive_seconds("open_timeout", open_timeout)
+        close_timeout = positive_seconds("close_timeout", close_timeout)
         name = type(self).__name__ if name is None else name
         plan = self._aloy_plan
         sources: dict[str, Source[Any]] = {
@@ -461,10 +516,20 @@ class SourceGroup:
                 ],
                 f"{name}.{attribute}",
             )
+        connection = None
+        opens, closes = (getattr(self, method, None) for method in _CONNECTS)
+        if opens is not None or closes is not None:
+            connection = Connection(
+                name, run, opens, closes, open_timeout, close_timeout
+            )
         for source in sources.values():
             source._group = name
+        for source in run:
+            source._connection = connection
         # Not by setattr, which refuses a source, and a frozen dataclass anything.
-        self.__dict__.update(sources, name=name, _aloy_members=Members(name, run))
+        self.__dict__.update(
+            sources, name=name, _aloy_members=Members(name, run, connection)
+        )
 
     def __init_subclass__(cls, **settings: Any) -> None:
         super().__init_subclass__(**settings)
@@ -587,6 +652,14 @@ def _plan_of(cls: type[SourceGroup]) -> Plan:
                 )
             else:
                 declared.pop(attribute, None)
+    for method in _CONNECTS:
+        if method in declared:
+            raise TypeError(
+                f"{cls.__qualname__} declares a source called {method!r}, which is "
+                "what a group calls the method that does so to its connection. Give "
+                f"the source another name, such as 'is_{method}'"
+            )
+        _check_connects(cls, method)
     if "name" in declared:
         raise TypeError(
             f"{cls.__qualname__} declares a source called 'name', which is what the "
@@ -660,6 +733,29 @@ def _check_method(method: Any, how: str) -> None:
             f"@{how} goes right above a method that takes self, but was given "
             f"{method!r}"
         )
+
+
+def _check_connects(cls: type[SourceGroup], name: str) -> None:
+    """Refuse an ``open`` or a ``close`` that a poller could not call."""
+    method = getattr(cls, name, None)
+    if method is None:
+        return
+    signature = signature_of(method) if callable(method) else None
+    if not callable(method):
+        raise TypeError(
+            f"{cls.__qualname__}.{name} is {method!r}, and a poller calls it. Write it "
+            f"as def {name}(self), or give the attribute another name"
+        )
+    if signature is None:
+        return
+    try:
+        signature.bind(None)
+    except TypeError:
+        raise TypeError(
+            f"{cls.__qualname__}.{name}{signature} is called by a poller, which gives "
+            f"it nothing but self. Write it as def {name}(self), with the rest kept on "
+            "the instance, or give the method another name"
+        ) from None
 
 
 def _check_takes_self_alone(method: Callable[..., Any]) -> None:

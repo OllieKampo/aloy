@@ -151,10 +151,34 @@ with Poller(*robots.values()):                       # many devices, one poller
 - **Names and types come from the method.** Health reports use the method names, and the return annotation types the source, which helps type checkers and agents alike. A group that is given no `name` has that of its class.
 - **A subclass can replace a source.** It declares another under the same name, and what is derived from that source follows. So a fake device for a test is a subclass with `battery = pushed()`.
 - **A source takes values by `push`.** `robot.battery = 80.0` raises `AttributeError` and says so. It would put a number where every reader expects a source.
-- **A group can open and close its connection.** Optional `open` and `close` methods, `def` or `async def`, run when polling starts and stops. In asyncio they run on the event loop, where a `grpc.aio` channel has to be created.
+- **A group can open and close its connection.** Optional `open` and `close` methods run when polling starts and stops. An `async def` runs on the event loop, where a `grpc.aio` channel has to be created, and a `def` on a thread, so that a slow one holds up no loop. [When they run](#a-groups-connection) has the rules.
 - **A method can be tested alone.** `Robot.battery.fetch(robot)` calls the raw method with no poller, and `Robot.range_left.function(robot, 80.0, pose)` does so for a derived one. A subclass that adds to what it replaces calls them too, in place of `super()`.
 - **A mistake is found as the class is made.** A setting that a `Source` would refuse, a derived method whose parameters do not match its sources, and a `Source` on the class itself, which every instance would share, each raise there.
 - **A group can limit its own traffic.** `SourceGroup(max_concurrent=1)` lets one of its fetches run at a time, which a bus such as Modbus, serial or I2C requires. A higher number caps the load on a shared upstream.
+
+### A group's connection
+
+```python
+class Robot(SourceGroup):
+    def __init__(self, host: str) -> None:
+        super().__init__(name=host, open_timeout=5.0)
+        self.host = host
+
+    def open(self) -> None:
+        self.client = RobotClient.connect(self.host)
+
+    def close(self) -> None:
+        self.client.disconnect()
+```
+
+- **Nothing is fetched until `open` has worked.** Each of the group's sources is then fetched at once.
+- **Starting does not wait for it.** `with Poller(...)` returns at once, and `wait_until_ready` waits for the first values. So one device that is down delays no other.
+- **A failed `open` is a reading, not a crash.** Every source of the group, a pushed one too, reads as failed with what `open` raised. It is tried again after 1 s, then 2, 4 and so on up to 30 s, or at once when a call asks for a fetch. The log has one line for the group, and one when it opens.
+- **`close` runs once for each `open` that worked,** before the block ends, or after `poller.remove(robot)`, which waits for neither. An `open` that raises has to clean up after itself, as a context manager's `__enter__` does. What `close` raises is logged.
+- **`close` never runs beside a fetch.** A `sqlite3` connection that is closed during a query crashes the program, and a blocked socket stays blocked. So async fetches are cancelled, and a blocking one is waited for. One that outlasts the limit is left to end, a warning says so, and `close` follows it. A call that an async fetch makes with `asyncio.to_thread` goes on after the fetch is cancelled, and is not waited for. So one that uses such a client belongs in a `def`.
+- **Both have a limit.** `SourceGroup(open_timeout=10.0, close_timeout=5.0)` are the defaults. An async `open` that takes longer is cancelled. A blocking one is left to end, and counts if it works after all. `close_timeout` is how long the end of the block may take for a group, its last fetches included.
+- **A group that starts again opens again,** once the last `close` has ended.
+- **A fetch that fails does not open the group again.** Most clients connect again by themselves, and the fetch is where the others can be told to.
 
 ## Keyed sources: fetches that take arguments
 
@@ -364,7 +388,7 @@ async with Poller(robot, clock=clock):
 ## Starting, stopping and changing a poller
 
 - **A source with no running poller still answers.** `latest()` returns what the source holds. `get` and `refresh` return the stored reading at once, since no fetch can come, and nothing raises. Asking an empty reading for its value then raises `EmptyReadingError` with a message that says no poller is running the source, which is the usual mistake.
-- **Stopping does not wait for a blocking fetch.** Async fetches are cancelled, and the block ends once they have. A thread cannot be killed, so a blocking fetch that is still running is left to end by itself, and its result is ignored. A hung upstream therefore never holds up Ctrl-C or the end of the program. The exception is a call that an async fetch makes with `asyncio.to_thread`: the block ends without it, but Python waits for it as the program ends, so a call that may hang belongs in a `def` fetch. A connection that a blocking fetch uses may still be in use for a moment after the block.
+- **Stopping does not wait for a blocking fetch.** Async fetches are cancelled, and the block ends once they have. A thread cannot be killed, so a blocking fetch that is still running is left to end by itself, and its result is ignored. A hung upstream therefore never holds up Ctrl-C or the end of the program. The exception is a call that an async fetch makes with `asyncio.to_thread`: the block ends without it, but Python waits for it as the program ends, so a call that may hang belongs in a `def` fetch. A connection that a blocking fetch uses may still be in use for a moment after the block. A [group with a `close`](#a-groups-connection) is the exception: the block waits for its fetches to end, for a limited time, and closes it.
 - **A stopped poller starts again.** `with poller:` can be entered again after it has exited, on threads or on whichever event loop is running by then. Its sources keep their readings in between, and the readings go on ageing. Each is polled at once, unless a blocking fetch from before is still running. A test that starts an application several times needs this.
 - **Sources come and go while it runs.** `poller.add(robot)` starts polling a source or a group at once, and `poller.remove(robot)` stops it. Any thread or task can call either, a callback or a fetch too, and when the poller is not running they change what it will run. Adding a source that it has already does nothing, and removing one that it does not have raises `KeyError`.
 - **Removing a source does not wait.** It releases the calls that wait for the source and ends its `updates()`, as stopping the poller does. A fetch that is running is cancelled or left to end, and what comes of it is ignored. Subscriptions stay with the source: a callback still hears what had arrived, and then what comes once a poller runs the source again.

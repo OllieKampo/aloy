@@ -992,3 +992,110 @@ with Depot() as depot:
     assert isinstance(by_hand, Charger)
 print("pass")
 ```
+
+## 12. Weather stations that are not always there
+
+Weather stations answer over a radio link. `connect(address)` returns a client for
+one, or raises `OSError` if the station does not answer. Both can take a while.
+`client.read_wind()` returns the wind in metres per second, and
+`client.disconnect()` frees the station for others, which it must be once the
+program is done with it. A client breaks if it is disconnected during a read.
+
+Write `Network(addresses, connect)`, a context manager that reads the wind at each
+station every 0.1 s.
+
+- To enter the block takes no time, even if a station does not answer. That one is
+  tried again by itself, and less often the longer it takes, so as not to flood
+  the link.
+- `network.wind(address)` returns the last wind known, or `None`. It never waits.
+- `network.trouble()` returns a dict from the address of each station whose last
+  read, or last connection, failed to the exception that it raised.
+- `network.retry(address)` tries to connect to a station now if it is not
+  connected, waits for a new wind, and returns that, or `None` if it does not
+  answer.
+- As the block ends, each client is disconnected, once, and not during a read.
+
+```python
+import threading
+import time
+from pathlib import Path
+
+from solution import Network
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+
+class Client:
+    def __init__(self, address):
+        self.address, self.reading, self.gone = address, False, 0
+        self.takes = 0.01
+
+    def read_wind(self):
+        assert not self.gone, "read after it was disconnected"
+        self.reading = True
+        time.sleep(self.takes)
+        self.reading = False
+        if self.address == "ridge" and broken:
+            raise ValueError("garbled")
+        return winds[self.address]
+
+    def disconnect(self):
+        assert not self.reading, "disconnected during a read"
+        self.gone += 1
+
+
+def connect(address):
+    tries.append((address, time.monotonic()))
+    if address in silent:
+        time.sleep(0.3)
+        raise OSError(f"{address} does not answer")
+    clients.append(Client(address))
+    return clients[-1]
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+winds = {"ridge": 9.0, "valley": 2.0, "coast": 12.0}
+silent, broken, tries, clients = {"coast", "valley"}, False, [], []
+network = Network(list(winds), connect)
+assert not tries, "nothing is connected before the block"
+begun = time.monotonic()
+with network:
+    assert time.monotonic() - begun < 0.2
+    until(lambda: network.wind("ridge") == 9.0)
+    assert network.wind("coast") is None
+    until(lambda: set(network.trouble()) == {"coast", "valley"})
+    assert isinstance(network.trouble()["coast"], OSError)
+
+    # It is tried again, and not all the time.
+    time.sleep(2.0)
+    count = sum(address == "coast" for address, _ in tries)
+    assert 2 <= count <= 4, count
+    assert network.retry("coast") is None
+    silent.discard("coast")
+    assert network.retry("coast") == 12.0
+    until(lambda: set(network.trouble()) == {"valley"})
+    silent.discard("valley")
+    until(lambda: network.wind("valley") == 2.0)
+
+    # A read that fails is no reason to connect again.
+    broken = True
+    until(lambda: set(network.trouble()) == {"ridge"})
+    assert isinstance(network.trouble()["ridge"], ValueError)
+    assert network.wind("ridge") == 9.0
+    broken = False
+    until(lambda: not network.trouble())
+    assert len(clients) == 3
+    for client in clients:
+        client.takes = 0.4
+    time.sleep(0.2)
+assert [client.gone for client in clients] == [1, 1, 1]
+assert not any(thread.name.startswith("aloy") for thread in threading.enumerate())
+print("pass")
+```
