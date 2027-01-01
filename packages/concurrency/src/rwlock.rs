@@ -195,16 +195,17 @@ impl Hold {
     }
 
     fn held_already(&self) -> PyErr {
-        let to_write = match self.access {
-            Access::Read => "",
-            Access::Write => {
-                ". To go from reading to writing, let go, take it to write, and look again, since \
-                 another may have written in between"
-            }
+        // A writer holds the lock alone, so if there is one, it is this one.
+        let (_, writes) = self.lock.get().core.holders();
+        let instead = if self.access == Access::Write && !writes {
+            "to go from reading to writing, let go, take it to write, and look again, since \
+             another may have written in between"
+        } else {
+            "take it once, around everything that needs it"
         };
         PyRuntimeError::new_err(format!(
-            "{}() would wait for ever, since this thread or task holds the RWLock already; take \
-             it once, around everything that needs it{to_write}",
+            "{}() would wait for ever, since this thread or task holds the RWLock already; \
+             {instead}",
             self.name
         ))
     }

@@ -247,7 +247,8 @@ class ConcurrentMap(MutableMapping[_K, _V]):
         5
 
         A missing key starts from default, and raises KeyError without one. fn
-        runs once. Other changes to the key wait for it, and if it raises,
+        may ignore the old value, so that threads which make it anew take turns,
+        and runs once. Other changes to the key wait for it, and if it raises,
         nothing changes. It raises RuntimeError if fn changes the map, and
         TypeError if fn is an async def function.
 

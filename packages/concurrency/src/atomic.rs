@@ -218,7 +218,14 @@ impl AtomicInt {
         let _call = CallToPython::begin_or_stop(r#fn.py());
         let mut value = self.value();
         loop {
-            let new = int_from_within("what fn returns", &r#fn.call1((value,))?)?;
+            let returned = r#fn.call1((value,))?;
+            let new = match int_from_within("what fn returns", &returned) {
+                Ok(new) => new,
+                Err(error) => {
+                    refuse_coroutine(&returned)?;
+                    return Err(error);
+                }
+            };
             match self
                 .value
                 .compare_exchange(value, new, Ordering::SeqCst, Ordering::SeqCst)

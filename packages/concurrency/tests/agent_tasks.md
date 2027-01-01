@@ -653,14 +653,18 @@ async def only_the_newest_image():
 
 
 async def nobody_is_held_up():
-    calls = []
+    calls, showing = [], []
 
     async def show(image):
         calls.append("image")
         assert len(calls) < 1000, "only images are shown"
         screen.frame(image)  # there always is another
+        showing.append(image)
+        await asyncio.sleep(0)
+        showing.pop()
 
     async def obey(text):
+        assert not showing, "two calls at a time"
         calls.append(text)
         if text == 99:
             screen.stop()
@@ -683,12 +687,18 @@ async def nobody_is_held_up():
 
 async def steady_and_at_rest():
     # It beats steadily, first beside other work and then with none.
-    times = []
+    times, showing = [], []
 
     async def show(image):
-        pass
+        showing.append(image)
+        await asyncio.sleep(0.005)
+        showing.pop()
 
-    screen = Screen(show, None, lambda: times.append(time.monotonic()), every=0.1)
+    def beat():
+        assert not showing, "two calls at a time"
+        times.append(time.monotonic())
+
+    screen = Screen(show, None, beat, every=0.1)
     running = asyncio.create_task(screen.run())
     ends = time.monotonic() + 1.05
     while time.monotonic() < ends - 0.5:

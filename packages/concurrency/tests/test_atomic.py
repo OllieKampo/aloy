@@ -387,19 +387,6 @@ class TestAtomicRef:
         assert ref.compare_and_set(value, []) is True
         assert ref.value == []
 
-    def test_update_refuses_an_async_function(self) -> None:
-        async def load(old: list[int]) -> list[int]:
-            return [*old, 2]
-
-        value = [1]
-        ref: AtomicRef[Any] = AtomicRef(value)
-        refused = r"^the function returned a coroutine, .*await .* before update\(\)"
-        with warnings.catch_warnings(record=True) as warned:
-            warnings.simplefilter("always")
-            with pytest.raises(TypeError, match=refused):
-                ref.update(load)
-        assert ref.value is value and not warned
-
     def test_it_can_hold_none(self) -> None:
         ref: AtomicRef[str | None] = AtomicRef(None)
         assert ref.value is None
@@ -541,6 +528,20 @@ class TestBoth:
         with pytest.raises(ZeroDivisionError):
             atomic.update(lambda value: value // 0)
         assert atomic.value == 1
+
+    def test_update_refuses_an_async_function(
+        self, make: Callable[[], AtomicInt | AtomicRef[int]]
+    ) -> None:
+        async def load(old: int) -> int:
+            return old + 1
+
+        atomic: Any = make()
+        refused = r"^the function returned a coroutine, .*await .* before update\(\)"
+        with warnings.catch_warnings(record=True) as warned:
+            warnings.simplefilter("always")
+            with pytest.raises(TypeError, match=refused):
+                atomic.update(load)
+        assert atomic.value == 1 and not warned
 
     def test_it_stays_in_its_process(
         self, make: Callable[[], AtomicInt | AtomicRef[int]]
