@@ -35,7 +35,12 @@ def every_level(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
 
 def lines(log: pytest.LogCaptureFixture) -> list[str]:
     """Take what has been logged since the last call."""
-    taken = [f"{each.levelname} {each.getMessage()}" for each in log.records]
+    taken = [
+        f"{each.levelname} {each.getMessage()}"
+        for each in log.records
+        # asyncio can log what an earlier test has left, once that is collected.
+        if each.name == "aloy.polling"
+    ]
     log.clear()
     return taken
 
@@ -384,7 +389,7 @@ async def test_a_close_that_raises_is_logged(world: World) -> None:
     async with polling(world, robot, other):
         await world.advance(0)
     assert other.events[-1] == "close"
-    (record,) = world.log.records
+    (record,) = (each for each in world.log.records if each.name == "aloy.polling")
     assert record.getMessage() == "the close of group 'spot' raised"
     assert record.exc_info is not None
     assert isinstance(record.exc_info[1], IndexError)
@@ -925,6 +930,7 @@ def test_a_plain_method_that_returns_an_awaitable_is_told(
         assert "the open of group 'spot' is a plain method that returned" in str(error)
         robot.down = None
         clock.advance(1.0)
-    exc_info = caplog.records[-1].exc_info
+    told = [each for each in caplog.records if each.name == "aloy.polling"]
+    exc_info = told[-1].exc_info
     assert exc_info is not None
     assert "the close of group 'spot' is a plain method" in str(exc_info[1])
