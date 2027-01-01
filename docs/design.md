@@ -107,8 +107,9 @@ The same boundary rules apply in every package with a core.
 - **Behave like a built-in value.** Every value and container pickles,
   copies, compares and prints a `repr` that rebuilds it. A compiled class
   gets none of this for free. Objects that own threads, locks or
-  connections, such as a `Poller`, a `Channel` or an `RWLock`, are exempt,
-  and their docstrings say so.
+  connections, or that threads share to change, such as a `Poller`, a
+  `Channel`, an `RWLock` or an `AtomicInt`, are exempt, and their docstrings
+  say so.
 
 ## Built for agents
 

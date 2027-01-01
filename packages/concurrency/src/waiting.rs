@@ -86,9 +86,21 @@ fn run_signal_handlers() -> Result<bool, Stop> {
     .map_err(Stop::Raised)
 }
 
+/// How a program made a call that can block, for the error that says what to
+/// use on an event loop.
+#[derive(Clone, Copy)]
+pub(crate) enum Caller {
+    /// By this name.
+    Call(&'static str),
+    /// By a turn of a `for` loop over a channel.
+    For,
+    /// By `with` and a lock's method of this name.
+    With(&'static str),
+}
+
 /// Readies a call to wait on this thread. Returns what the core sleeps with,
-/// which lets go of the interpreter. `name` is that of the call, or `None` for
-/// a turn of a `for` loop. A call that can never wait has a timeout of zero.
+/// which lets go of the interpreter. A call that can never wait has a timeout
+/// of zero.
 ///
 /// It fails if an event loop runs on this thread, since none of its tasks could
 /// go on, also if the call would not have to wait this time. Else the mistake
@@ -100,7 +112,7 @@ fn run_signal_handlers() -> Result<bool, Stop> {
 /// of the interpreter. A call into Python before that costs it a sleep.
 pub(crate) fn sleep<'py>(
     py: Python<'py>,
-    name: Option<&'static str>,
+    caller: Caller,
     timeout: Option<Duration>,
     ready: bool,
 ) -> PyResult<impl FnMut(Rest<'_>) -> Result<(), Stop> + use<'py>> {
@@ -108,7 +120,7 @@ pub(crate) fn sleep<'py>(
     // several ms to have it back.
     let never_waits = timeout.is_some_and(|timeout| timeout.is_zero());
     if ready && !never_waits {
-        may_block(py, name)?;
+        may_block(py, caller)?;
     }
     let mut asked = ready;
     let mut until = None;
@@ -126,26 +138,30 @@ pub(crate) fn sleep<'py>(
             return Err(Stop::TimedOut);
         }
         if !asked {
-            may_block(py, name).map_err(Stop::Raised)?;
+            may_block(py, caller).map_err(Stop::Raised)?;
             asked = true;
         }
         Ok(())
     })
 }
 
-/// Fails if an event loop runs on this thread. `name` is as for [`sleep`].
-fn may_block(py: Python<'_>, name: Option<&str>) -> PyResult<()> {
+/// Fails if an event loop runs on this thread.
+fn may_block(py: Python<'_>, caller: Caller) -> PyResult<()> {
     if running_loop(py)?.is_none() {
         return Ok(());
     }
     let blocks = "can block this thread, and with it the asyncio event loop that runs here";
     let too = "which a cell of a notebook can do too";
-    Err(PyRuntimeError::new_err(match name {
-        Some(name) => format!(
-            "{name}() {blocks}; await {name}_async() instead, {too}, or pass timeout=0, which \
-             never waits"
+    let or = "or pass timeout=0, which never waits";
+    Err(PyRuntimeError::new_err(match caller {
+        Caller::Call(name) => {
+            format!("{name}() {blocks}; await {name}_async() instead, {too}, {or}")
+        }
+        Caller::With(name) => format!(
+            "`with lock.{name}()` {blocks}; use `async with lock.{name}_async()` instead, {too}, \
+             {or}"
         ),
-        None => format!(
+        Caller::For => format!(
             "a loop over a channel {blocks}; use `async for` instead, {too}, or \
              receive_many(100, timeout=0), which never waits"
         ),

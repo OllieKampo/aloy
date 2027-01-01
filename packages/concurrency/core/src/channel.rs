@@ -389,7 +389,7 @@ impl<T: Send> Channel<T> {
     /// Unlocks, then wakes up to `count` of those in a line.
     fn wake<'a>(&'a self, mut state: MutexGuard<'a, State<T>>, side: Side, mut count: usize) {
         while count > 0 {
-            let Some(waiter) = state.line(side).next() else {
+            let Some((_, waiter)) = state.line(side).next() else {
                 return;
             };
             // Waking a task takes the interpreter, so not under the lock.
