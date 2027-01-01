@@ -217,14 +217,14 @@ class Source(Generic[_T]):  # noqa: UP046
 
     Code on threads, or that must miss none, gives a callback:
 
-    >>> history: list[Reading[float]] = []
+    >>> heard: list[Reading[float]] = []
     >>> with Poller(temperature, clock=clock):
-    ...     subscription = temperature.subscribe(history.append)
+    ...     subscription = temperature.subscribe(heard.append)
     ...     for degrees in (23.0, 24.0):
     ...         temperature.push(degrees)
     ...     clock.advance(0)  # the poller calls back, a moment later
     ...     subscription.close()
-    >>> [reading.value for reading in history]
+    >>> [reading.value for reading in heard]
     [22.0, 23.0, 24.0]
 
     A caller that cannot use an old value asks for a new one, and waits for
@@ -379,7 +379,9 @@ class Source(Generic[_T]):  # noqa: UP046
     81.5
 
     What is computed from the values of sources is a source as well, which
-    ``derive`` makes. So are the parts of a value that holds several.
+    ``derive`` makes. So are the parts of a value that holds several. To read
+    several sources together, call ``snapshot``. To keep past values, for a chart
+    or a database, use a ``Collector``.
 
     Any thread or task can make any of these calls, and one poller at a time
     can run a source. It belongs to its program, so it does not pickle or

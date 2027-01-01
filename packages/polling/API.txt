@@ -106,6 +106,7 @@ class aloy.polling.Snapshot(readings)
     def __init__(self, readings)
     def __iter__(self)
     def __len__(self)
+    def __reduce__(self)
     def __repr__(self)
     oldest_age: property
     skew: property

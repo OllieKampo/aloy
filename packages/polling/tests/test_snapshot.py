@@ -462,12 +462,12 @@ def test_one_can_be_made_by_hand() -> None:
     del readings[b]
     assert b in snap
     assert repr(Snapshot(readings)) == f"<Snapshot of 'a': {readings[a]!r}>"
-    for wrong in ({"a": readings[a]}, {a: 5}):
+    for wrong in ({"a": readings[a]}, {a: 5}, [a], a):
         with pytest.raises(TypeError, match=r"call snapshot\(pose, battery\)"):
             Snapshot(wrong)  # type: ignore[arg-type]
 
 
-def test_it_cannot_be_changed_hashed_or_pickled() -> None:
+def test_it_cannot_be_changed_hashed_or_copied() -> None:
     a = pushed(1, "a")
     snap = snapshot(a)
     with pytest.raises(AttributeError):
@@ -476,9 +476,9 @@ def test_it_cannot_be_changed_hashed_or_pickled() -> None:
         snap[a] = Reading()  # type: ignore[index]
     with pytest.raises(TypeError, match="unhashable"):
         hash(snap)
-    with pytest.raises(TypeError, match="Send what it holds, a Reading"):
-        pickle.dumps(snap)
-    assert copy.copy(snap) == snap
+    for copied in (pickle.dumps, copy.copy, copy.deepcopy):
+        with pytest.raises(TypeError, match=r"as in list\(snap\.values\(\)\)"):
+            copied(snap)
     assert pickle.loads(pickle.dumps(list(snap.values()))) == [snap[a]]
 
 

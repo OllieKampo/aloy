@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import logging
 import operator
+import sys
+import weakref
 from collections import deque
+from collections.abc import Callable
+from contextlib import suppress
 from types import TracebackType
 from typing import Any, Generic, NamedTuple, Self, TypeVar, final
 
@@ -65,19 +69,23 @@ class Collector(Generic[_T]):  # noqa: UP046
 
     What it does:
 
-    - ``readings()``: the window as a new list, oldest first. O(n) for n values.
+    - ``readings()``: the window as a new list, in the order in which the values
+      came. O(n) for n values.
     - ``drain()``: the same, and the window is then empty. No value is in two
-      batches, and none is lost between them. O(n).
+      batches, and none is missing but those that a limit dropped, so drain it
+      before one does. O(n).
     - ``close()``: collect no more. The window stays, so it can be drained a last
       time. Leaving its ``with`` block closes it, in a coroutine too. Until then
       it goes on, whether or not it is kept, and keeps its source awake, whatever
       the ``idle_timeout``.
 
     To collect a value costs O(1). That of a source made with ``derive`` is
-    computed, and with ``changed=True`` each is compared, which a poller does in
-    turn with its callbacks, or ``readings`` and ``drain`` do if they are called
-    first. With no poller, up to 1,000 values wait for that, or ``max_len`` if
-    that is more. A warning is logged if more came than can be compared.
+    computed for each collector, and with ``changed=True`` each is compared. A
+    poller does so in turn with its callbacks, or ``readings`` and ``drain`` do if
+    they are called first. Where no poller runs, look at the window now and then:
+    1,000 values can wait for that, or all that the limits allow if those are
+    more, and a derived one keeps all that it is computed from until it is done.
+    A warning is logged if ``changed`` has missed some.
 
     Any thread or task can call it. It belongs to its source, so it does not
     pickle or copy: send its readings.
@@ -113,12 +121,15 @@ class Collector(Generic[_T]):  # noqa: UP046
         self._source = source
         self._changed = changed
         self._window: deque[Entry] = deque(maxlen=max_len)
-        # What has to be computed or compared before it is in the window, and how
-        # often that was done. No lock is held for it, as it runs the program's code.
+        # What has to be computed or compared before it is in the window. No lock is
+        # held for that, as it runs the program's code. And how often what waits was
+        # replaced, by which whoever does it finds that another was first.
         self._waiting: deque[Entry] = deque(
             maxlen=None if max_len is None else max(max_len, BACKLOG)
         )
         self._rounds = 0
+        # The poller's caller that was asked for a turn to do it, until that comes.
+        self._asked: Callable[[], Caller | None] = _nobody
         # How many were lost that were to be compared, since that was logged.
         self._lost = 0
         # The value that came last to the window, for what is compared with it.
@@ -133,13 +144,13 @@ class Collector(Generic[_T]):  # noqa: UP046
         source._touch()
 
     def readings(self) -> list[Reading[_T]]:
-        """Return the window, oldest first."""
+        """Return the window, in the order in which the values came."""
         self._settle()
         with self._source._lock:
             return self._look()
 
     def drain(self) -> list[Reading[_T]]:
-        """Return the window, oldest first, and empty it."""
+        """Return the window as ``readings`` does, and empty it."""
         self._settle()
         with self._source._lock:
             readings = self._look()
@@ -193,8 +204,10 @@ class Collector(Generic[_T]):  # noqa: UP046
             offer = source._offer(held)
             if offer.status != "empty":
                 self._add(Entry(held.number, source._obtained(held), offer))
-        if self._waiting and source._caller is not None:
-            source._caller.ask(self)
+        caller = source._caller
+        if self._waiting and caller is not None and caller is not self._asked():
+            self._asked = weakref.ref(caller)
+            caller.ask(self)
 
     def _add(self, entry: Entry) -> None:
         if self._changed or isinstance(entry.reading, Later):
@@ -238,11 +251,16 @@ class Collector(Generic[_T]):  # noqa: UP046
             entries.clear()
             entries.extend(moved)
         self._clock = clock
+        # Whoever is at work on some that wait has their time by the other.
+        self._rounds += 1
 
     # And this with none.
 
     def _call(self, caller: Caller, moves: int) -> None:
         """Do what waits, on the poller, as its turn to be called back."""
+        with self._source._lock:
+            if self._asked() is caller:
+                self._asked = _nobody
         self._settle(on_poller=True)
 
     def _settle(self, on_poller: bool = False) -> None:
@@ -255,12 +273,15 @@ class Collector(Generic[_T]):  # noqa: UP046
             lost, self._lost = self._lost, 0
             upto = self._waiting[-1].number if self._waiting else 0
         if lost:
-            log.warning(
-                "a collector of source %r has lost %d values, which came before the "
-                "last was compared. Run a poller for the source, or look more often",
-                self._source.name,
-                lost,
-            )
+            # A log can have handlers of any kind, which must not fail a look.
+            with suppress(Exception):
+                log.warning(
+                    "a collector of source %r has lost %d values, which came before "
+                    "the last was compared. Run a poller for the source, or look more "
+                    "often",
+                    self._source.name,
+                    lost,
+                )
         while True:
             with lock:
                 if not self._waiting or self._waiting[0].number > upto:
@@ -275,7 +296,8 @@ class Collector(Generic[_T]):  # noqa: UP046
                     # It asks for the end of this thread, which is the poller's.
                     if not on_poller or is_for_the_program(error):
                         raise
-                    log.exception("a value of source %r is lost", self._source.name)
+                    with suppress(Exception):
+                        log.exception("a value of source %r is lost", self._source.name)
                     continue
                 if reading is not None:
                     last = reading
@@ -303,6 +325,10 @@ class Collector(Generic[_T]):  # noqa: UP046
         return reading
 
 
+def _nobody() -> None:
+    """Stand for a caller that is gone, as a weak reference to one does."""
+
+
 def _count(max_len: int) -> int:
     try:
         count = operator.index(max_len)
@@ -311,9 +337,10 @@ def _count(max_len: int) -> int:
             f"max_len must be a whole number of values, such as 1000, but was "
             f"{max_len!r}. For a time, pass max_age in seconds"
         ) from None
-    if count < 1:
+    if not 1 <= count <= sys.maxsize:
+        most = "1 or more" if count < 1 else f"at most {sys.maxsize}"
         raise ValueError(
-            f"max_len must be 1 or more, but was {max_len!r}. It is how many values "
+            f"max_len must be {most}, but was {max_len!r}. It is how many values "
             "to keep, as in max_len=1000"
         )
     return count

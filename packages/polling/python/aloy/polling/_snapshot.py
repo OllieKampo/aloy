@@ -48,8 +48,8 @@ class Snapshot(Mapping[Source[Any], Reading[Any]]):
 
     ``snapshot`` makes these, and a test makes its own from a dict of readings.
     Two are equal if they have equal readings of the same sources. It does not
-    hash, or pickle, since a source does not: send the readings. It can be
-    shared between threads.
+    hash. Nor does it pickle or copy, since a source does not: send
+    ``list(snap.values())``. It can be shared between threads.
     """
 
     __slots__ = ("_readings",)
@@ -57,14 +57,12 @@ class Snapshot(Mapping[Source[Any], Reading[Any]]):
     _readings: dict[Source[Any], Reading[Any]]
 
     def __init__(self, readings: Mapping[Source[Any], Reading[Any]]) -> None:
+        if not isinstance(readings, Mapping):
+            raise _wrong(repr(readings))
         self._readings = dict(readings)
         for source, reading in self._readings.items():
             if not isinstance(source, Source) or not isinstance(reading, Reading):
-                raise TypeError(
-                    "a snapshot has a Reading for each Source, but was given "
-                    f"{source!r}: {reading!r}. To read sources together, call "
-                    "snapshot(pose, battery)"
-                )
+                raise _wrong(f"{source!r}: {reading!r}")
 
     def __getitem__[T](self, source: Source[T]) -> Reading[T]:
         """Return the reading of a source."""
@@ -128,6 +126,19 @@ class Snapshot(Mapping[Source[Any], Reading[Any]]):
         each = [f"{source._name!r}: {self[source]!r}" for source in self]
         return f"<Snapshot of {', '.join(each) or 'no sources'}>"
 
+    def __reduce__(self) -> str:
+        raise TypeError(
+            "a Snapshot cannot be pickled or copied, since it is looked up by "
+            "source. Send its readings, as in list(snap.values())"
+        )
+
+
+def _wrong(given: str) -> TypeError:
+    return TypeError(
+        f"a Snapshot is made of a dict with a Reading for each Source, but was given "
+        f"{given}. To read sources together, call snapshot(pose, battery)"
+    )
+
 
 def snapshot(
     *sources: Source[Any],
@@ -159,9 +170,10 @@ def snapshot(
     all at once, and waits for the last of them to end, as ``source.get`` does
     for one. ``timeout`` is the longest that it waits, in seconds. Once that
     has passed, or a fetch fails, the reading is the stored one, which says how
-    old it is and what went wrong. On an event loop, use ``snapshot_async``. A
-    ``timeout`` with no ``max_age`` raises ``TypeError``, since there is nothing
-    to wait for.
+    old it is and what went wrong. What was recent enough at the call grows older
+    while the rest is fetched, so look at ``oldest_age`` where that matters. On an
+    event loop, use ``snapshot_async``. A ``timeout`` with no ``max_age`` raises
+    ``TypeError``, since there is nothing to wait for.
 
     All ages are as of one moment, and what the sources hold is looked at once.
     So two that are derived from parts of one message never mix it with the

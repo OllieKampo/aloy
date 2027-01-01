@@ -25,7 +25,7 @@ The agreed design of `aloy-polling`, with the reasoning behind it. It is the ref
 
 The poller does the polling. A source describes what to fetch and holds its most recent reading, and does no work by itself. A running poller calls each source's fetch function on that source's schedule and stores the result in the source, which is where consumers read it. A source with no running poller is never refreshed.
 
-A source is read in several ways. `latest()` returns the stored reading and never blocks. `get(max_age=...)` returns a reading that is fresh enough, fetching one if needed, and its `timeout` bounds the wait. With no `max_age`, any fresh reading will do. `subscribe(callback)` is for side effects such as logging, and returns a handle whose `close()` ends the subscription. `snapshot(a, b)` reads the stored readings of several sources together and never waits, and `snapshot(a, b, max_age=...)` does the same as `get` across them at once: it fetches those that are too old and waits once, for the last to end. Each call that can wait has an async twin, such as `get_async` and `snapshot_async`.
+A source is read in several ways. `latest()` returns the stored reading and never blocks. `get(max_age=...)` returns a reading that is fresh enough, fetching one if needed, and its `timeout` bounds the wait. With no `max_age`, any fresh reading will do. `subscribe(callback)` is for side effects such as logging, and returns a handle whose `close()` ends the subscription. `snapshot(a, b)` reads the stored readings of several sources together and never waits, and `snapshot(a, b, max_age=...)` does the same as `get` across them at once: it fetches those that are too old and waits once, for the last to end. The others grow older meanwhile, which `oldest_age` says. Each call that can wait has an async twin, such as `get_async` and `snapshot_async`.
 
 A snapshot's `oldest_age` and `skew` describe all of its readings, so both raise `EmptyReadingError` while any reading is empty, with a message that names the empty sources. Leaving those out would make the snapshot look complete when it is not. The readings that hold a value are still there to use.
 
@@ -301,7 +301,7 @@ with Poller(state):                                           # which runs the s
 ```python
 with Collector(robot.battery, max_len=1000, max_age=600.0) as history:
     ...
-    window = history.readings()       # the window, oldest first
+    window = history.readings()       # the window, in the order the values came
     batch = history.drain()           # return the window and clear it
 ```
 
@@ -311,8 +311,8 @@ with Collector(robot.battery, max_len=1000, max_age=600.0) as history:
 - **It needs a limit.** With neither `max_len` nor `max_age` it would take ever more memory, so that raises `TypeError`.
 - **A collector is standing demand.** Its source stays awake until the collector is closed. The window stays after that, so it can be drained a last time.
 - **`changed=True` records changes only.** It leaves out a value equal to the one before it.
-- **The program's code holds up no source.** The value of a derived source is computed, and with `changed=True` each value is compared, on the poller in turn with its callbacks, or by whoever looks at the window first. A source with no poller keeps up to 1,000 values waiting for that, or `max_len` if that is more.
-- **`drain` is the route to storage.** Writing to a database is a short loop: drain a batch, insert it. No value is in two batches, and none is lost between them. Each reading carries `at`, the time for its row. The package ships no database adapters, since each would be a dependency to track and the set would never be complete.
+- **The program's code holds up no source.** The value of a derived source is computed, and with `changed=True` each value is compared, on the poller in turn with its callbacks, or by whoever looks at the window first. With no poller, 1,000 values can wait for that, or all that the limits allow if those are more.
+- **`drain` is the route to storage.** Writing to a database is a short loop: drain a batch, insert it. No value is in two batches, and none is missing but those that a limit dropped before the batch was taken. Each reading carries `at`, the time for its row. The package ships no database adapters, since each would be a dependency to track and the set would never be complete.
 
 ## Testing without waiting
 

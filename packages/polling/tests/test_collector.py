@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import gc
+import logging
 import pickle
 import threading
 import time
@@ -427,6 +428,93 @@ def test_too_many_to_compare_are_told_of(caplog: pytest.LogCaptureFixture) -> No
     ]
 
 
+def test_a_log_handler_that_raises_fails_no_look(clock: ManualClock) -> None:
+    class Broken(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            raise OSError("the disk is full")
+
+    def leave(count: int) -> int:
+        if count == 1:
+            raise SystemExit
+        return count
+
+    source: Source[int] = Source()
+    handler = Broken()
+    logger = logging.getLogger("aloy.polling")
+    logger.addHandler(handler)
+    try:
+        with Collector(source, max_len=10, changed=True) as history:
+            for count in range(1001):
+                source.push(count)
+            assert values(history) == list(range(991, 1001))
+        history = Collector(derive(leave, source), max_len=5)
+        with Poller(source, clock=clock):
+            for count in range(3):
+                source.push(count)
+            clock.advance(0)
+            assert values(history) == [1000, 0, 2]
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_it_asks_for_one_turn_however_many_values_wait(changed: bool) -> None:
+    """A callback that is stuck must not let what the poller has to do pile up."""
+    source: Source[int] = Source()
+    each = source if changed else derive(lambda count: count, source)
+    stuck, free = threading.Event(), threading.Event()
+
+    def block(reading: object) -> None:
+        stuck.set()
+        free.wait(LIMIT)
+
+    with Poller(source) as poller, Collector(each, max_len=5, changed=changed) as kept:
+        other: Source[int] = Source()
+        poller.add(other)
+        other.subscribe(block)
+        other.push(1)
+        assert stuck.wait(LIMIT)
+        for count in range(3000):
+            source.push(count)
+        assert source._caller is not None
+        assert len(source._caller.waiting) == 1
+        assert values(kept) == list(range(2995, 3000))
+        source.push(0)
+        free.set()
+        # It has its turn, and then asks for another.
+        for count in range(1, 4):
+            wait_until(lambda: not kept._waiting)
+            source.push(count)
+        wait_until(lambda: not kept._waiting)
+        assert [each.value for each in kept._look()] == [2999, 0, 1, 2, 3]
+    assert kept._asked() is None
+
+
+def test_a_value_ages_by_the_clock_of_a_poller_that_starts_meanwhile() -> None:
+    """It is computed as the poller starts, and is then to go by its clock."""
+    source: Source[int] = Source()
+    clock = ManualClock()
+    poller = Poller(source, clock=clock)
+    calls: list[int] = []
+
+    def slow(count: int) -> int:
+        calls.append(count)
+        if len(calls) == 1:
+            poller.__enter__()
+        return count
+
+    with Collector(derive(slow, source), max_age=10.0) as history:
+        source.push(1)
+        assert values(history) == [1]
+        try:
+            clock.advance(9.0)
+            assert values(history) == [1]
+            clock.advance(2.0)
+            assert values(history) == []
+        finally:
+            poller.__exit__(None, None, None)
+
+
 @pytest.mark.parametrize("call", ["readings", "drain"])
 def test_the_programs_code_runs_with_no_lock_held(call: str) -> None:
     """A function and a comparison may wait for a thread that uses the source."""
@@ -594,6 +682,8 @@ def test_what_makes_no_sense_is_refused() -> None:
     for wrong in (0, -1):
         with pytest.raises(ValueError, match="max_len must be 1 or more"):
             Collector(source, max_len=wrong)
+    with pytest.raises(ValueError, match="max_len must be at most 9"):
+        Collector(source, max_len=10**20)
     with pytest.raises(TypeError, match=r"max_len must be a whole.*10\.0.*max_age"):
         Collector(source, max_len=10.0)  # type: ignore[arg-type]
     for age in (0.0, -1.0, float("inf"), float("nan")):
