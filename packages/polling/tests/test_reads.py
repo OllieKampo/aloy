@@ -615,7 +615,7 @@ async def test_wait_for_accepts_the_stored_value_only_while_it_is_fresh(
             await world.call(source, "wait_for", some, timeout=0)
         assert str(caught.value) == (
             "no value of source 'arm' satisfied the predicate within 0 s: the "
-            "last value came 15.0 s ago"
+            "last value was 15.0 s old"
         )
         assert caught.value.__cause__ is upstream.fails
         upstream.fails = None

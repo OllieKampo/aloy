@@ -579,3 +579,93 @@ assert all(0.09 < seconds < 0.5 for seconds in timed_out)
 assert all(0.015 < seconds < 0.1 for _, seconds, worked in seen["pose"] if worked)
 print("pass")
 ```
+
+## 8. A screen that shows another service's data
+
+A service shows a value that another service measures. The value can be old
+by the time it gets here, and whoever looks at it must see how old. Write
+`Mirror(ask, every, limit)`, a context manager. `ask()` asks the other
+service. It takes a while, and returns a dict with `value` and with `age`, how
+many seconds before its answer that value was measured. It can raise. It is
+called every `every` seconds.
+
+- `mirror.hear(text)` takes a message that the other service sends as the
+  value changes: the same dict, as JSON.
+- `mirror.show()` returns at once a dict with `value`, with `age`, the seconds
+  since the value was measured, and with `current`, which is `False` once that
+  is `limit` or more. It returns `None` as long as there is no value.
+
+A mirror can ask another mirror, and must then show the right age too. The
+other service runs on several machines, and some are far behind: an answer
+measured long before what is shown changes nothing.
+
+```python
+import json
+import time
+from pathlib import Path
+
+from solution import Mirror
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+measured, value, down = time.monotonic() - 2.0, "docked", False
+
+
+def service():
+    if down:
+        raise ConnectionError("no route")
+    time.sleep(0.03)
+    answer = {"value": value, "age": time.monotonic() - measured}
+    time.sleep(0.03)
+    return answer
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+def check(mirror, value, slack=0.2):
+    shown = mirror.show()
+    assert shown["value"] == value
+    age = time.monotonic() - measured
+    assert age - 0.01 < shown["age"] < age + slack, (shown, age)
+    assert shown["current"] is (shown["age"] < 3.0)
+
+
+with Mirror(service, every=0.1, limit=3.0) as near:
+    assert near.show() is None or near.show()["value"] == "docked"
+    until(near.show)
+    with Mirror(near.show, every=0.1, limit=3.0) as far:
+        until(far.show)
+        check(near, "docked")
+        check(far, "docked")
+
+        # One of its machines is behind.
+        now, value, measured = measured, "left the dock", measured - 30.0
+        time.sleep(0.3)
+        value, measured = "docked", now
+        check(near, "docked")
+
+        # It can be reached no more, and what it said last grows old.
+        down = True
+        time.sleep(1.0)
+        for mirror in (near, far):
+            check(mirror, "docked")
+            assert mirror.show()["current"] is False
+
+        # Two messages that were held up on their way, and came together.
+        value, measured = "docking", time.monotonic() - 0.02
+        near.hear(json.dumps({"value": "moving", "age": 0.0}))
+        near.hear(json.dumps({"value": "docking", "age": 0.02}))
+        check(near, "docking")
+        until(lambda: far.show()["value"] == "docking")
+        check(far, "docking")
+        assert far.show()["current"] is True
+        near.hear(json.dumps({"value": "docking", "age": 3.5}))
+        assert near.show()["current"] is False
+print("pass")
+```
