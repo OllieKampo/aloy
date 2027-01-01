@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2027-01-01 · In polling, a poller runs all the sources of a `SourceGroup` or none, and one given a single source of a group raises `TypeError`. A subclass can declare another source under the same name, and what is derived from it follows. Assigning to such an attribute raises `AttributeError`. A group with no `name` has that of its class. A `polled` method with parameters raises `TypeError` until keyed sources are built.
+  Why: a source alone would be fetched with its group's connection closed and its limit on traffic ignored. A test needs a fake device that differs in one source. `robot.battery = 80.0` is easily written for a push, and would leave a number where every reader expects a source.
+
 2027-01-01 · In concurrency, free-threaded Python no longer counts the references to an `AtomicInt` once `add` finds that another thread changed it at the same moment. This is the third use of `unsafe` in the repository, one call to Python, and it stays denied everywhere else, for channels and references too. Such a counter is freed at a garbage collection, and no longer as soon as nothing refers to it.
   Why: with several threads, most of the time of `self.count.add(1)` went on the count of references, and on some processors it took as long as a lock around an `int`. It now takes 0.5 to 0.9 times as long as it did. A counter that one thread uses, or that threads use in turn, is freed as before.
 

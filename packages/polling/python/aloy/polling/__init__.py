@@ -12,6 +12,7 @@ from aloy.polling._collector import Collector
 from aloy.polling._core import __version__
 from aloy.polling._derive import derive
 from aloy.polling._fetched import Fetched
+from aloy.polling._group import SourceGroup, derived, polled, pushed
 from aloy.polling._health import Health, SourceHealth
 from aloy.polling._hook import FetchEvent
 from aloy.polling._manual_clock import ManualClock
@@ -31,9 +32,13 @@ __all__ = [
     "Reading",
     "Snapshot",
     "Source",
+    "SourceGroup",
     "SourceHealth",
     "__version__",
     "derive",
+    "derived",
+    "polled",
+    "pushed",
     "snapshot",
     "snapshot_async",
 ]

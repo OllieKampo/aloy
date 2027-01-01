@@ -2,8 +2,7 @@
 
 A fresh local copy of remote state, with its age and status.
 
-> **Status: in development.** All that is named below works. `SourceGroup`, for
-> the sources of one device, is planned for 0.1.
+> **Status: in development.** All that is named below works. Not released yet.
 
 ## Use it when
 
@@ -17,7 +16,8 @@ A fresh local copy of remote state, with its age and status.
   once for all who ask, and `wait_for(...)` waits for one.
 - Values also arrive unasked, over MQTT or a stream: `push`. Or code must act on
   each change, or needs past values: `subscribe`, `updates()` or a `Collector`.
-- Devices come and go, with `poller.add` and `remove`, or are polled only while
+- You have several devices of a kind: a `SourceGroup` class declares the sources
+  of each. They come and go with `poller.add` and `remove`, or are polled only when
   someone looks, with `idle_timeout`. In tests, a `ManualClock` moves by hand.
 - A service, on threads or asyncio, answers from data it polls. Its clients
   cannot flood the upstream, with `cooldown`, nor get data too old to trust, with
