@@ -40,8 +40,8 @@ added.
 - [x] `perf(concurrency): make counters that threads share faster`
 - [x] `test(concurrency): stress every type with eight threads`
 - [x] `test(concurrency): race with up to sixteen threads`
-- [ ] `docs(concurrency): say how each type does as threads are added`
+- [x] `docs(concurrency): say how each type does as threads are added`
 
 ## Next step
 
-The docs, with the figures of GitHub's machines.
+Finish the branch: the description, the review and its findings.

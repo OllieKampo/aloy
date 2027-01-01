@@ -16,7 +16,7 @@ atomics and `RWLock` have a Rust core. `ConcurrentMap` is plain Python.
 | G3 | Async twins on the same objects | One channel passes values between a thread and an asyncio task in both directions. No value is lost or repeated when waits are cancelled or time out, on threads and on asyncio. A blocking call on a running event loop raises, and Ctrl-C ends a blocked call on each system | Done |
 | G4 | `AtomicInt`, `AtomicRef` and `RWLock` | A counter loses no increments under contention, and a waiting writer is not starved by readers. Uncontended, `AtomicInt` is at least twice as fast as a lock around an int, and an `RWLock` read as one of readerwriterlock | Done |
 | G5 | `ConcurrentMap`, in plain Python | `update_value` and `get_or_insert` are atomic under contention, a missing key is made once, and a slow function holds up changes to its own key alone | Done |
-| G6 | Proof on free-threaded Python | Every primitive passes a multi-threaded stress test with the GIL off. As threads are added, a channel stays ahead of `queue.Queue` and an atomic stays ahead of a lock, and the comparison with cereggii is reported | To do |
+| G6 | Proof on free-threaded Python | Every primitive passes a multi-threaded stress test with the GIL off. As threads are added, a channel stays ahead of `queue.Queue` and an atomic stays ahead of a lock, and the comparison with cereggii is reported | Done |
 | G7 | An agent can use the package unaided | The `first-use-tester` agent passes every task in `tests/agent_tasks.md` on its first attempt | To do |
 | G8 | Released | `aloy-concurrency` 0.1.0 is on PyPI and in the `aloy` bundle | To do |
 
