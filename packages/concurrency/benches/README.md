@@ -371,24 +371,29 @@ wheel for 3.14t, and of five Linux machines with four processors each, 1 January
   the counter for each, and threads fight over that count more than over the
   number. `add` has Python leave it alone once another thread gets in the midst
   of a sum. With 2 to 16 threads on Linux, Windows and an ARM Mac, that took 0.5
-  to 0.75 times as long as a build without it, and 0.7 to 0.9 on an Intel Mac.
+  to 0.75 times as long as a build without it, and 0.7 to 0.9 on an Intel Mac. A
+  thread that keeps `add = count.add` in a variable gains nothing from it. From
+  four threads on that form took 1.1 to 1.3 times as long with it on Linux on
+  ARM, and at most 1.2 times elsewhere.
 - **Reads of a counter go side by side, and reads of a reference do not.** Each
   read of a reference counts one to the object that it gives. A plain attribute
   with no lock took 0.5 to 2.1 times as long.
 - **Many threads that replace a reference are better off with a lock.** An
   `update` that finds another was first starts over.
 - **The map gains where functions take a while.** With work of 1 ms and 16
-  threads, one lock took 10 to 13 times as long. Short changes and reads gain
-  nothing from more threads. With cereggii's dictionary, a change at a key of each
-  thread's own took a tenth as long from four threads on. On Windows, 16 threads
-  that only count at one key took 43 to 64 µs a change, and under a lock 0.3 to
-  1.4.
-- **Other systems show the same.** On 3.15t, on two Windows machines and on
-  Linux on ARM, `queue.Queue` took at least 3.5 times as long as a channel too. A lock took at
-  least 1.9 times as long as `add`, 1.4 times as long as `self.count.add(1)`, and
-  4.8 times as long to read a counter from two threads on. To read a reference it
-  took 1.03 to 5.4 times as long. The least of these is from a machine on which a
-  plain attribute took longer still.
+  threads, one lock took ten times as long or more. Short changes and reads gain
+  nothing from more threads. With cereggii's dictionary, a change at a key of
+  each thread's own took about a tenth as long from four threads on. On Windows
+  and ARM Macs, 16 threads that only count at one key took 43 to 67 µs a change,
+  and under a lock 0.2 to 1.4.
+- **Other systems show the same.** These are the lowest figures of ten machines,
+  which are two with Windows, two ARM Macs and one with Linux on ARM besides the
+  five, on 3.14t and 3.15t. `queue.Queue` took at least 3.1 times as long as a
+  channel. A lock took at least 1.5 times as long as `add`, 1.4 times as long as
+  `self.count.add(1)`, and 1.8 times as long to read a counter. To read a
+  reference it took at least 1.9 times as long with up to four threads. On one
+  machine with 16 it took as long as `AtomicRef` did, and a plain attribute took
+  longer still.
 
 ## tick
 
