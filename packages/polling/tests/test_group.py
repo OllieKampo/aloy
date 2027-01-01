@@ -252,6 +252,24 @@ def test_a_source_of_a_group_is_not_run_alone(clock: ManualClock, name: str) -> 
             change(source)
 
 
+def test_what_is_computed_from_a_group_is_not_run(clock: ManualClock) -> None:
+    robot, loose = Robot(Upstream(clock), "spot-3"), Source[int](name="loose")
+    both = derive(lambda *values: values, robot.battery, robot.speed, loose)
+    with pytest.raises(TypeError, match=r"computed from: group 'spot-3', 'loose'$"):
+        Poller(both)
+
+
+def test_a_group_with_nothing_to_poll_runs_once_at_a_time() -> None:
+    class Empty(SourceGroup):
+        pass
+
+    empty = Empty()
+    for _ in range(2):
+        already = pytest.raises(RuntimeError, match="its own with block already")
+        with empty, already, empty:
+            raise AssertionError("it runs already")
+
+
 @four_ways
 async def test_a_group_runs_itself(world: World) -> None:
     asked = threading.Event()
@@ -269,7 +287,7 @@ async def test_a_group_runs_itself(world: World) -> None:
             async with lamp as entered:
                 assert entered is lamp
                 assert (await lamp.lit.refresh_async(timeout=LIMIT)).value
-                with pytest.raises(RuntimeError, match="is run by another poller"):
+                with pytest.raises(RuntimeError, match="its own with block already"):
                     async with lamp:
                         raise AssertionError("it runs already")
                 assert lamp.lit.health().state == "ok"
@@ -277,11 +295,18 @@ async def test_a_group_runs_itself(world: World) -> None:
             with lamp as entered:
                 assert entered is lamp
                 assert lamp.lit.refresh(timeout=LIMIT).value
-                with pytest.raises(RuntimeError, match="is run by another"), lamp:
+                with pytest.raises(RuntimeError, match="its own with block"), lamp:
                     raise AssertionError("it runs already")
                 assert lamp.lit.health().state == "ok"
         assert asked.is_set()
         assert lamp.lit.health().state == "stopped"
+        async with world.polling(lamp):
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match="is run by another poller"):
+                    if world.on_loop:
+                        await lamp.__aenter__()
+                    else:
+                        lamp.__enter__()
 
 
 # What a subclass does to it.
@@ -319,12 +344,47 @@ def test_a_fetch_can_add_to_the_one_it_replaces(clock: ManualClock) -> None:
         def range_left(self, battery: float, speed: float) -> float:
             return 1 + Robot.range_left.function(self, battery, speed)
 
+        def tell(self) -> tuple[Any, ...]:
+            # What is not replaced is the instance's own, by super() too.
+            return super().speed, self.speed
+
     robot = Doubled(Upstream(clock))
+    first, second = robot.tell()
+    assert first is second
     robot.speed.push(3.0)
     with Poller(robot, clock=clock):
         clock.advance(1.0)
     assert robot.battery.latest().value == 4
     assert robot.range_left.latest().value == 13.0
+
+
+def test_super_of_what_is_replaced_says_what_to_call() -> None:
+    class Twice(Robot):
+        speed = pushed()
+
+        @polled(interval=1.0)
+        def battery(self) -> Any:
+            return super().battery
+
+        @derived(battery, speed)
+        def range_left(self, battery: float, speed: float) -> Any:
+            return super().range_left
+
+        def tell(self) -> Any:
+            return super().speed
+
+    twice = Twice(Upstream(ManualClock()))
+    battery = (
+        r"Twice replaces <polled Robot\.battery>.* call Robot\.battery\.fetch\(self"
+    )
+    with pytest.raises(AttributeError, match=battery):
+        Twice.battery.fetch(twice)
+    with pytest.raises(
+        AttributeError, match=r"Robot\.range_left\.function\(self, \.\.\."
+    ):
+        Twice.range_left.function(twice, 1.0, 2.0)
+    with pytest.raises(AttributeError, match=r"Use self\.speed, which is the one"):
+        twice.tell()
 
 
 def test_a_fetched_source_can_be_replaced_with_a_computed_one() -> None:
@@ -407,8 +467,9 @@ def test_an_abstract_source_has_to_be_declared() -> None:
     assert "every 5.0 s" in repr(Lamp().battery)
 
 
-def test_a_dataclass_can_be_a_group() -> None:
-    @dataclass
+@pytest.mark.parametrize("frozen", [False, True])
+def test_a_dataclass_can_be_a_group(frozen: bool) -> None:
+    @dataclass(frozen=frozen)
     class Lamp(SourceGroup):
         address: str
         name: str = "lamp"
@@ -426,6 +487,21 @@ def test_a_dataclass_can_be_a_group() -> None:
         poller.add(second)
         poller.remove(first)
         assert list(poller.health().sources) == ["hall.lit"]
+
+
+def test_a_declaration_is_refused_on_an_instance() -> None:
+    @dataclass(slots=True)
+    class Slotted(SourceGroup):
+        lit: Source[bool] = pushed()  # noqa: RUF009
+
+    class Late(SourceGroup):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lit = pushed()
+
+    for make in (Slotted, Late):
+        with pytest.raises(TypeError, match=r"'lit' of this .* belongs on the class\."):
+            make()
 
 
 # What it is made of.

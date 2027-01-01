@@ -16,6 +16,7 @@ from typing import (
     Protocol,
     Self,
     TypeVar,
+    cast,
     overload,
 )
 
@@ -66,10 +67,25 @@ class Declared(Generic[_T_co]):  # noqa: UP046
                 f"{owner.__name__}(SourceGroup)"
             )
         members_of(group)
-        raise AttributeError(
-            f"this {owner.__qualname__} has no source for {self!r}, which was deleted, "
-            "or put on the class once that was made. Declare it inside the class"
-        )
+        cls = type(group)
+        if getattr(cls, self._name, None) is not self:
+            # This was reached by super().
+            raise AttributeError(
+                f"{cls.__qualname__} replaces {self!r}, so its instances have no "
+                f"source for that. {self._instead()}"
+            )
+        source = group.__dict__.get(self._name)
+        if source is None:
+            raise AttributeError(
+                f"this {cls.__qualname__} has no source for {self!r}, which was "
+                "deleted, or put on the class once that was made. Declare it inside "
+                "the class"
+            )
+        return cast("Source[_T_co]", source)
+
+    def _instead(self) -> str:
+        """Say what to use in place of ``super()``, once this is replaced."""
+        return f"Use self.{self._name}, which is the one that they have"
 
     def __repr__(self) -> str:
         return f"<{self._how} {self._owner}.{self._name}>"
@@ -90,6 +106,9 @@ class Polled(Declared[_T_co], Generic[_T_co, _F_co]):  # noqa: UP046
         """The method as it was written, to call with an instance."""
         return self._fetch
 
+    def _instead(self) -> str:
+        return f"To add to its method, call {self._owner}.{self._name}.fetch(self)"
+
     def _make(self, group: SourceGroup, name: str) -> Source[Any]:
         fetch = functools.partial(self._fetch, group)
         return Source(fetch, name=name, **self._policy)
@@ -109,6 +128,10 @@ class Computed(Declared[_T_co], Generic[_T_co, _F_co]):  # noqa: UP046
     def function(self) -> _F_co:
         """The method as it was written, to call with an instance and the values."""
         return self._function
+
+    def _instead(self) -> str:
+        called = f"{self._owner}.{self._name}.function(self, ...)"
+        return f"To add to its method, call {called} with the values"
 
 
 class Pushed(Declared[_T_co]):
@@ -267,7 +290,8 @@ def derived(*sources: Input[Any]) -> Any:
 
     The method must be quick, and change nothing, since it runs for the first read
     after an input has changed, on the thread or task that reads. ``derive`` says
-    more, and what it costs. Parameters that do not match the sources raise
+    more. To make one for an instance and to read it cost O(n) for the n sources
+    that it is computed from. Parameters that do not match the sources raise
     ``TypeError``, and so does an ``async def``, as the class is made. On the
     class, ``Robot.charge.function`` is the method as it was written.
     """
@@ -421,7 +445,7 @@ class SourceGroup:
                 f"{type(self).__qualname__} called SourceGroup.__init__ twice, and its "
                 "sources are made already. Call super().__init__() once"
             )
-        name = self.name = type(self).__name__ if name is None else name
+        name = type(self).__name__ if name is None else name
         plan = self._aloy_plan
         sources: dict[str, Source[Any]] = {
             attribute: each._make(self, f"{name}.{attribute}")
@@ -439,18 +463,20 @@ class SourceGroup:
             )
         for source in sources.values():
             source._group = name
-        # Not by setattr, which refuses it.
-        self.__dict__.update(sources)
-        self._aloy_members = Members(name, run)
+        # Not by setattr, which refuses a source, and a frozen dataclass anything.
+        self.__dict__.update(sources, name=name, _aloy_members=Members(name, run))
 
     def __init_subclass__(cls, **settings: Any) -> None:
         super().__init_subclass__(**settings)
         cls._aloy_plan = _plan_of(cls)
 
     def __enter__(self) -> Self:
-        poller = _poller_of(self)
-        poller.__enter__()
-        members_of(self).poller = poller
+        poller = self._aloy_begin()
+        try:
+            poller.__enter__()
+        except BaseException:
+            self._aloy_end()
+            raise
         return self
 
     def __exit__(
@@ -459,12 +485,15 @@ class SourceGroup:
         error: BaseException | None,
         trace: TracebackType | None,
     ) -> None:
-        self._aloy_leave().__exit__(kind, error, trace)
+        self._aloy_end().__exit__(kind, error, trace)
 
     async def __aenter__(self) -> Self:
-        poller = _poller_of(self)
-        await poller.__aenter__()
-        members_of(self).poller = poller
+        poller = self._aloy_begin()
+        try:
+            await poller.__aenter__()
+        except BaseException:
+            self._aloy_end()
+            raise
         return self
 
     async def __aexit__(
@@ -473,9 +502,23 @@ class SourceGroup:
         error: BaseException | None,
         trace: TracebackType | None,
     ) -> None:
-        await self._aloy_leave().__aexit__(kind, error, trace)
+        await self._aloy_end().__aexit__(kind, error, trace)
 
-    def _aloy_leave(self) -> Poller:
+    def _aloy_begin(self) -> Poller:
+        """Return the poller to run this alone, which one block has at a time."""
+        # Here, since that module needs this one.
+        from aloy.polling._poller import Poller
+
+        members = members_of(self)
+        if members.poller is not None:
+            raise RuntimeError(
+                f"{self!r} is run by its own with block already. Read its sources "
+                "anywhere, and leave that block before another begins"
+            )
+        members.poller = Poller(self)
+        return members.poller
+
+    def _aloy_end(self) -> Poller:
         members = members_of(self)
         poller, members.poller = members.poller, None
         assert poller is not None
@@ -486,6 +529,13 @@ class SourceGroup:
         def __setattr__(self, attribute: str, value: object) -> None:
             declared = self._aloy_plan.declared.get(attribute)
             if declared is None:
+                if isinstance(value, Declared):
+                    raise TypeError(
+                        f"{attribute!r} of this {type(self).__qualname__} is set to "
+                        f"what {value._how} declares, which belongs on the class. Move "
+                        "it there from __init__, or leave slots=True out of a "
+                        "dataclass, which takes it off"
+                    )
                 super().__setattr__(attribute, value)
             # A dataclass sets each of its fields to what the class has for it.
             elif value is not declared:
@@ -520,13 +570,6 @@ def members_of(group: SourceGroup) -> Members:
             "call super().__init__() first, which makes them"
         )
     return group._aloy_members
-
-
-def _poller_of(group: SourceGroup) -> Poller:
-    # Here, since that module needs this one.
-    from aloy.polling._poller import Poller
-
-    return Poller(group)
 
 
 def _plan_of(cls: type[SourceGroup]) -> Plan:

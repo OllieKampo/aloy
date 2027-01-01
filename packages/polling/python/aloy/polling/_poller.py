@@ -521,7 +521,12 @@ def _run_of(source: object) -> Sequence[Source[Any]]:
             "runs a group whole. Give it the group"
         )
     if source._roots() != (source,):
-        names = ", ".join([repr(root.name) for root in source._roots()])
+        names = ", ".join(
+            dict.fromkeys(
+                repr(root.name) if root._group is None else f"group {root._group!r}"
+                for root in source._roots()
+            )
+        )
         raise TypeError(
             f"source {source.name!r} is computed, and a Poller runs what is fetched or "
             f"pushed. Give it what that is computed from: {names}"
