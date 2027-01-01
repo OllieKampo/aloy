@@ -1,8 +1,10 @@
 """Ticks through the binding: rate, receivers, closing and errors."""
 
 import copy
+import itertools
 import math
 import pickle
+import random
 import subprocess
 import sys
 import time
@@ -10,12 +12,13 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import timedelta
+from functools import partial
 from itertools import pairwise
 from typing import Any
 
 import pytest
 
-from aloy.concurrency import Channel, ChannelClosed, tick
+from aloy.concurrency import CancelToken, Channel, ChannelClosed, select, tick
 
 from .threads import LONG, finish, interrupted, start, still_waits
 
@@ -126,6 +129,48 @@ def test_each_tick_goes_to_one_receiver() -> None:
     finish(threads)
     assert received
     assert set(Counter(received).values()) == {1}
+
+
+def test_threads_that_mix_every_wait_share_the_ticks() -> None:
+    interval = 0.0002
+    began = time.monotonic()
+    heartbeat, stop = tick(interval), CancelToken()
+    received: list[list[float]] = [[] for _ in range(8)]
+
+    def receive(mine: list[float], seed: int) -> None:
+        waits = random.Random(seed)
+        while True:
+            timeout = waits.choice([0, 1e-5, LONG])
+            try:
+                match waits.randrange(4):
+                    case 0:
+                        mine.append(heartbeat.receive(timeout=timeout))
+                    case 1:
+                        mine += heartbeat.receive_many(3, timeout=timeout)
+                    case 2:
+                        source, due = select(heartbeat, stop, timeout=timeout)
+                        if source is stop:
+                            return
+                        mine.append(due)
+                    case _:
+                        mine.append(next(heartbeat))
+            except TimeoutError:
+                pass
+            except (ChannelClosed, StopIteration):
+                return
+
+    threads = start(*[partial(receive, received[n], n) for n in range(8)])
+    time.sleep(0.5)
+    heartbeat.close()
+    stop.cancel()
+    finish(threads)
+    passed = time.monotonic() + time.get_clock_info("monotonic").resolution - began
+    everything = sorted(itertools.chain(*received))
+    counts = [intervals_between(everything[0], due, interval) for due in everything]
+    assert counts == sorted(set(counts))
+    assert 1 <= len(counts) <= passed / interval
+    for mine in received:
+        assert mine == sorted(mine)
 
 
 def test_closing_ends_every_wait() -> None:

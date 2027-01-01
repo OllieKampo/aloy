@@ -1,31 +1,41 @@
 """Channel through the binding: behaviour, waits, errors, protocols, threads."""
 
 import _thread
+import contextlib
 import copy
 import gc
+import itertools
 import math
 import pickle
 import random
 import signal
 import subprocess
 import sys
-import sysconfig
 import threading
 import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection
 from datetime import timedelta
-from pathlib import Path
+from functools import partial
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aloy.concurrency import Channel, ChannelClosed, _core
+from aloy.concurrency import Channel, ChannelClosed
 
-from .threads import LONG, finish, interrupted, start, still_waits
+from .threads import (
+    LONG,
+    SEES_REFERENCES,
+    WITHOUT_THE_GIL,
+    finish,
+    interrupted,
+    rounds,
+    start,
+    still_waits,
+)
 
 # The design's examples.
 
@@ -598,6 +608,39 @@ def test_threads_with_short_timeouts_lose_and_repeat_nothing(
             assert numbers == sorted(numbers)
 
 
+@pytest.mark.parametrize("capacity", [None, 1, 10])
+def test_a_close_among_threads_loses_nothing_that_was_sent(
+    capacity: int | None,
+) -> None:
+    def race() -> None:
+        channel: Channel[tuple[int, int]] = Channel(capacity)
+        ready = threading.Barrier(8)
+        sent: list[tuple[int, int]] = []
+        received: list[tuple[int, int]] = []
+
+        def send(sender: int) -> None:
+            ready.wait()
+            with contextlib.suppress(ChannelClosed):
+                for number in itertools.count():
+                    channel.send((sender, number))
+                    sent.append((sender, number))
+
+        def receive() -> None:
+            ready.wait()
+            received.extend(channel)
+
+        def close() -> None:
+            ready.wait()
+            time.sleep(0.001)
+            channel.close()
+
+        finish(start(*[partial(send, n) for n in range(4)], *[receive] * 3, close))
+        assert sorted(received) == sorted(sent)
+
+    for _ in rounds(50):
+        race()
+
+
 def test_threads_that_drop_lose_only_the_oldest() -> None:
     channel: Channel[int] = Channel(capacity=2, overflow="drop_oldest")
     received = []
@@ -684,8 +727,7 @@ def test_a_value_is_finalised_once_its_last_thread_drops_it() -> None:
 
 
 @pytest.mark.skipif(
-    bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
-    and "abi3t" in Path(_core.__file__).name,
+    WITHOUT_THE_GIL and not SEES_REFERENCES,
     reason="a wheel for many Pythons cannot see how this one counts references",
 )
 def test_a_receiver_frees_a_value_without_its_sender() -> None:

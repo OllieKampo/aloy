@@ -1,5 +1,6 @@
 """AtomicInt and AtomicRef: what each call does, and that threads lose nothing."""
 
+import contextlib
 import copy
 import gc
 import inspect
@@ -8,8 +9,9 @@ import pickle
 import subprocess
 import sys
 import threading
+import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from fractions import Fraction
 from functools import partial
@@ -22,7 +24,7 @@ from hypothesis import strategies as st
 
 from aloy.concurrency import AtomicInt, AtomicRef
 
-from .threads import LONG, finish, start
+from .threads import LONG, SEES_REFERENCES, finish, start
 
 LARGEST = 2**63 - 1
 SMALLEST = -(2**63)
@@ -122,6 +124,15 @@ def together(*targets: Callable[[], object]) -> None:
         target()
 
     finish(start(*[partial(run, target) for target in targets]))
+
+
+@contextlib.contextmanager
+def no_garbage_collection() -> Iterator[None]:
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.enable()
 
 
 class TestAtomicInt:
@@ -324,6 +335,37 @@ class TestAtomicInt:
         together(*[add] * 7, reset)
         assert read.value + count.value == 70_000
 
+    def test_it_is_freed_as_soon_as_nothing_refers_to_it(self) -> None:
+        with no_garbage_collection():
+            count = AtomicInt()
+            for _ in range(10):
+                count.add(1)
+            freed = weakref.ref(count)
+            del count
+            assert freed() is None
+
+    def test_the_garbage_collector_frees_one_that_threads_fought_over(self) -> None:
+        # Without the GIL, Python leaves the references to such a counter
+        # alone, which makes it faster and takes a collection to free it. Two
+        # threads may miss each other for a while, so they try again.
+        def add(count: AtomicInt) -> None:
+            for _ in range(10_000):
+                count.add(1)
+
+        began = time.monotonic()
+        with no_garbage_collection():
+            while time.monotonic() - began < LONG:
+                count = AtomicInt()
+                together(*[partial(add, count)] * 8)
+                assert count.value == 80_000
+                freed = weakref.ref(count)
+                del count
+                if freed() is not None or not SEES_REFERENCES:
+                    break
+            assert (freed() is not None) is SEES_REFERENCES
+            gc.collect()
+            assert freed() is None
+
 
 class TestAtomicRef:
     def test_each_change_returns_an_object(self) -> None:
@@ -463,6 +505,20 @@ class TestBoth:
         assert atomic.update(fn) == 5001
         assert seen == [1, 5000]
         assert atomic.value == 5001
+
+    def test_threads_that_compare_and_set_lose_no_change(
+        self, make: Callable[[], AtomicInt | AtomicRef[int]]
+    ) -> None:
+        atomic = make()
+
+        def add() -> None:
+            for _ in range(2_000):
+                value = atomic.value
+                while not atomic.compare_and_set(value, value + 1):
+                    value = atomic.value
+
+        together(*[add] * 8)
+        assert atomic.value == 16_001
 
     def test_an_error_from_fn_changes_nothing(
         self, make: Callable[[], AtomicInt | AtomicRef[int]]
