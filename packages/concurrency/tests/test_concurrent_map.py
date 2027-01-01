@@ -1,0 +1,524 @@
+"""ConcurrentMap: a dict's calls, its own two, and what threads may see."""
+
+import asyncio
+import contextlib
+import copy
+import doctest
+import pickle
+import random
+import sys
+import threading
+import time
+import warnings
+from collections.abc import Callable, Iterator, MutableMapping
+from functools import partial
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from aloy.concurrency import ConcurrentMap
+
+from .tasks import send_ctrl_c
+from .threads import LONG, finish, start, still_waits
+
+type Map = ConcurrentMap[Any, Any]
+type Change = Callable[[Map], object]
+
+# Every call that changes a map, here at the key "a".
+CHANGES: dict[str, Change] = {
+    "set": lambda map: map.__setitem__("a", 5),
+    "delete": lambda map: map.__delitem__("a"),
+    "pop": lambda map: map.pop("a", None),
+    "popitem": lambda map: map.popitem(),
+    "setdefault": lambda map: map.setdefault("a", 5),
+    "update": lambda map: map.update(a=5),
+    "merge": lambda map: map.__ior__({"a": 5}),
+    "clear": lambda map: map.clear(),
+    "update_value": lambda map: map.update_value("a", lambda _: 5, default=0),
+    "get_or_insert": lambda map: map.get_or_insert("a", lambda: 5),
+}
+# These only read a key that has a value.
+each_change = pytest.mark.parametrize("name", CHANGES)
+each_change_to_a_value = pytest.mark.parametrize(
+    "name", [name for name in CHANGES if name not in {"setdefault", "get_or_insert"}]
+)
+
+
+@contextlib.contextmanager
+def at_work(map: Map, key: object) -> Iterator[None]:
+    """Keep a function at work on a key for the block. Then it adds 100."""
+    inside, leave = threading.Event(), threading.Event()
+
+    def slow(value: int) -> int:
+        inside.set()
+        assert leave.wait(LONG)
+        return value + 100
+
+    threads = start(lambda: map.update_value(key, slow, default=0))
+    assert inside.wait(LONG)
+    try:
+        yield
+    finally:
+        leave.set()
+        finish(threads)
+
+
+@pytest.fixture
+def quick_switches() -> Iterator[None]:
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)
+    yield
+    sys.setswitchinterval(before)
+
+
+def test_the_examples_in_the_methods_run() -> None:
+    # Doctest looks for a method's examples only in the module that defines
+    # it, and the class names the public module, so pytest misses these.
+    finder, runner = doctest.DocTestFinder(), doctest.DocTestRunner()
+    for name, method in vars(ConcurrentMap).items():
+        for test in finder.find(method, name, globs={"ConcurrentMap": ConcurrentMap}):
+            runner.run(test)
+    failed, tried = runner.summarize(verbose=False)
+    assert failed == 0 and tried >= 10
+
+
+class TestUpdateValue:
+    def test_it_replaces_a_value_and_returns_the_new_one(self) -> None:
+        stock: ConcurrentMap[str, int] = ConcurrentMap(tea=3)
+        assert stock.update_value("tea", lambda count: count * 2) == 6
+        assert stock.update_value("tea", lambda count: count + 1, default=50) == 7
+        assert stock.update_value("cake", lambda count: count + 1, default=50) == 51
+        assert stock == {"tea": 7, "cake": 51}
+
+    def test_none_is_a_value_and_a_default(self) -> None:
+        map: Map = ConcurrentMap(a=None)
+        assert map.update_value("a", lambda value: [value]) == [None]
+        assert map.update_value("b", lambda value: [value], default=None) == [None]
+
+    def test_a_missing_key_without_a_default_says_what_to_pass(self) -> None:
+        map: Map = ConcurrentMap()
+        with pytest.raises(KeyError) as caught:
+            map.update_value("a", lambda value: value)
+        assert caught.value.args == ("a",)
+        assert caught.value.__notes__ == [
+            "The key is missing. To start from a value, pass default=."
+        ]
+        assert map == {}
+
+    def test_threads_lose_no_change(self, quick_switches: None) -> None:
+        map: ConcurrentMap[int, int] = ConcurrentMap()
+
+        def add() -> None:
+            keys = random.Random(0)
+            for _ in range(2_000):
+                map.update_value(keys.randrange(3), lambda value: value + 1, default=0)
+
+        finish(start(*[add] * 8))
+        assert sum(map.values()) == 16_000
+
+    def test_an_error_changes_nothing(self) -> None:
+        map: Map = ConcurrentMap(a=1)
+        for key in ("a", "b"):
+            with pytest.raises(ZeroDivisionError):
+                map.update_value(key, lambda value: value // 0, default=1)
+        assert map == {"a": 1}
+        map["a"] = map["b"] = 2  # and holds up nobody afterwards
+
+
+class TestGetOrInsert:
+    def test_it_makes_only_a_missing_value(self) -> None:
+        map: Map = ConcurrentMap(a=None)
+        assert map.get_or_insert("a", lambda: 5) is None
+        assert map.get_or_insert("b", lambda: 5) == 5
+        assert map.get_or_insert("b", lambda: 6) == 5
+
+    def test_a_missing_value_is_made_once(self, quick_switches: None) -> None:
+        map: ConcurrentMap[int, object] = ConcurrentMap()
+        made: list[object] = []
+        got: list[list[object]] = []
+
+        def make() -> object:
+            made.append(object())
+            return made[-1]
+
+        def ask() -> None:
+            got.append([map.get_or_insert(key, make) for key in range(2_000)])
+
+        finish(start(*[ask] * 8))
+        assert len(made) == 2_000
+        assert got == [list(map.values())] * 8
+
+    def test_after_an_error_the_next_thread_makes_it(self) -> None:
+        map: Map = ConcurrentMap()
+        inside, leave = threading.Event(), threading.Event()
+        errors, got = [], []
+
+        def fail() -> int:
+            inside.set()
+            assert leave.wait(LONG)
+            raise ConnectionError("refused")
+
+        def first() -> None:
+            try:
+                map.get_or_insert("a", fail)
+            except ConnectionError as error:
+                errors.append(error)
+
+        threads = start(first)
+        assert inside.wait(LONG)
+        threads += start(*[lambda: got.append(map.get_or_insert("a", object))] * 3)
+        assert still_waits(threads[-1]) and "a" not in map
+        leave.set()
+        finish(threads)
+        assert len(errors) == 1 and got == [map["a"]] * 3
+
+
+class TestWhileAFunctionRuns:
+    @each_change_to_a_value
+    def test_a_change_to_its_key_waits(self, name: str) -> None:
+        map: Map = ConcurrentMap(a=1)
+        with at_work(map, "a"):
+            threads = start(partial(CHANGES[name], map))
+            assert still_waits(threads[0])
+            assert map == {"a": 1}
+        finish(threads)
+        assert map == (
+            {} if name in {"delete", "pop", "popitem", "clear"} else {"a": 5}
+        )
+
+    @pytest.mark.parametrize("name", ["setdefault", "get_or_insert"])
+    def test_a_call_that_may_add_its_key_waits(self, name: str) -> None:
+        map: Map = ConcurrentMap()
+        got: list[object] = []
+        with at_work(map, "a"):
+            threads = start(lambda: got.append(CHANGES[name](map)))
+            assert still_waits(threads[0])
+        finish(threads)
+        assert got == [100] and map == {"a": 100}
+
+    @each_change
+    def test_changes_to_other_keys_go_on(self, name: str) -> None:
+        map: Map = ConcurrentMap(slow=1, a=1)
+        model: Map = ConcurrentMap(slow=1, a=1)
+        with at_work(map, "slow"):
+            if name == "clear":  # It gets to every key, so to the busy one too.
+                return
+            finish(start(partial(CHANGES[name], map)))
+            CHANGES[name](model)
+            assert map == model
+
+    def test_reads_go_on(self) -> None:
+        map: Map = ConcurrentMap(a=1)
+
+        def read() -> None:
+            assert map["a"] == 1 and "a" in map and len(map) == 1
+            assert map.get("a") == map.pop("none", 1) == map.setdefault("a", 9) == 1
+            assert map.get_or_insert("a", lambda: 9) == 1
+            assert list(map) == ["a"] and list(map.values()) == [1]
+            assert map.copy() == {"a": 1} and repr(map) == "ConcurrentMap({'a': 1})"
+
+        with at_work(map, "a"), at_work(map, "b"):
+            finish(start(read))
+        assert map == {"a": 101, "b": 100}
+
+    def test_popitem_takes_the_last_key_of_when_it_is_done(self) -> None:
+        map: Map = ConcurrentMap(a=1, b=2)
+        got: list[object] = []
+        later = contextlib.ExitStack()
+        with at_work(map, "b"):
+            threads = start(lambda: got.append(map.popitem()))
+            assert still_waits(threads[0])
+            map["c"] = 3
+            later.enter_context(at_work(map, "c"))
+        assert still_waits(threads[0])
+        later.close()
+        finish(threads)
+        assert got == [("c", 103)] and map == {"a": 1, "b": 102}
+
+    def test_functions_on_many_keys_run_side_by_side(self) -> None:
+        map: Map = ConcurrentMap()
+        together = threading.Barrier(4)
+
+        def meet(value: int) -> int:
+            together.wait(LONG)  # breaks unless all four are in a function
+            return value + 1
+
+        finish(start(*[partial(map.update_value, k, meet, default=0) for k in "abcd"]))
+        assert map == dict.fromkeys("abcd", 1)
+
+    def test_a_thread_can_wait_for_a_long_time_without_work(self) -> None:
+        map: Map = ConcurrentMap()
+        spent = []
+
+        def wait() -> None:
+            before = time.thread_time()
+            map["a"] = 5
+            spent.append(time.thread_time() - before)
+
+        with at_work(map, "a"):
+            threads = start(wait)
+            time.sleep(0.5)
+        finish(threads)
+        assert spent[0] < 0.02
+
+
+class TestInsideAFunction:
+    @each_change_to_a_value
+    @pytest.mark.parametrize("key", ["a", "b"])
+    def test_a_change_to_the_map_is_refused(self, name: str, key: str) -> None:
+        map: Map = ConcurrentMap(a=1)
+
+        def change(value: int) -> int:
+            CHANGES[name](map)
+            return value + 1
+
+        refused = "^a function that a ConcurrentMap is running tried to change the map"
+        with pytest.raises(RuntimeError, match=refused):
+            map.update_value(key, change, default=0)
+        with pytest.raises(RuntimeError, match=refused):
+            map.get_or_insert("new", partial(change, 0))
+        assert map == {"a": 1}
+        map.update(a=2, b=2, new=2)  # and holds up nobody afterwards
+
+    def test_a_refused_change_leaves_the_key_to_its_function(self) -> None:
+        map: Map = ConcurrentMap(a=1)
+
+        def slow(value: int) -> int:
+            with pytest.raises(RuntimeError):
+                map.update_value("a", lambda value: value)
+            threads.extend(start(lambda: map.__setitem__("a", 5)))
+            assert still_waits(threads[0])
+            return value + 1
+
+        threads: list[threading.Thread] = []
+        assert map.update_value("a", slow) == 2
+        finish(threads)
+        assert map == {"a": 5}
+
+    def test_reading_the_map_and_changing_another_are_allowed(self) -> None:
+        prices, total = ConcurrentMap(tea=3, cake=5), ConcurrentMap(all=0)
+
+        def add_up(_: int) -> int:
+            first = prices.get_or_insert("tea", lambda: 0)
+            return first + prices["cake"] + prices.setdefault("cake", 0)
+
+        prices.update_value("tea", lambda _: total.update_value("all", add_up))
+        assert prices == {"tea": 13, "cake": 5} and total == {"all": 13}
+
+    def test_an_async_function_is_refused(self) -> None:
+        async def fetch(*value: int) -> int:
+            return 1
+
+        map: Map = ConcurrentMap(a=1)
+        refused = r"^the function returned a coroutine, .*asyncio\.create_task"
+        with warnings.catch_warnings(record=True) as warned:
+            warnings.simplefilter("always")
+            with pytest.raises(TypeError, match=refused):
+                map.update_value("a", fetch)
+            with pytest.raises(TypeError, match=refused):
+                map.get_or_insert("b", fetch)
+        assert map == {"a": 1} and not warned
+
+
+def test_a_finaliser_may_change_the_map_that_drops_its_object() -> None:
+    map: Map = ConcurrentMap()
+
+    class Session:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def __del__(self) -> None:
+            map.update_value("ended", lambda names: [*names, self.name], default=[])
+
+    map["a"] = Session("a")
+    map["a"] = Session("b")
+    map.update_value("a", lambda _: Session("c"))
+    del map["a"]
+    assert map.copy() == {"ended": ["a", "b", "c"]}
+
+
+def test_ctrl_c_ends_a_wait_or_a_function_and_frees_the_key() -> None:
+    map: Map = ConcurrentMap(a=1)
+
+    def work(_: int) -> int:
+        send_ctrl_c()
+        time.sleep(LONG)
+        return 5
+
+    with at_work(map, "a"), pytest.raises(KeyboardInterrupt):
+        threading.Timer(0.1, send_ctrl_c).start()
+        map["a"] = 5
+    assert map == {"a": 101}
+    with pytest.raises(KeyboardInterrupt):
+        map.update_value("a", work)
+    assert map == {"a": 101}
+    finish(start(partial(map.__setitem__, "a", 5)))
+    assert map == {"a": 5}
+
+
+def test_tasks_share_what_a_task_makes() -> None:
+    fetched = []
+
+    async def fetch(page: str) -> str:
+        fetched.append(page)
+        await asyncio.sleep(0)
+        return page.upper()
+
+    async def main() -> None:
+        pages: ConcurrentMap[str, asyncio.Task[str]] = ConcurrentMap()
+
+        async def show() -> str:
+            make = partial(asyncio.create_task, fetch("home"))
+            return await pages.get_or_insert("home", make)
+
+        assert await asyncio.gather(*[show() for _ in range(5)]) == ["HOME"] * 5
+
+    with pytest.warns(RuntimeWarning, match="never awaited"):
+        asyncio.run(main())
+    assert fetched == ["home"]
+
+
+class TestAsADict:
+    def test_it_can_be_made_as_a_dict_is(self) -> None:
+        assert ConcurrentMap() == {}
+        assert ConcurrentMap({"a": 1}, b=2) == ConcurrentMap([("a", 1), ("b", 2)])
+        assert ConcurrentMap(ConcurrentMap(a=1), a=2) == {"a": 2}
+        assert ConcurrentMap.fromkeys("ab") == {"a": None, "b": None}
+        assert ConcurrentMap.fromkeys("ab", 1) == {"a": 1, "b": 1}
+        with pytest.raises(TypeError, match="not iterable"):
+            ConcurrentMap(5)  # type: ignore[call-overload]
+
+    def test_it_does_not_change_with_the_dict_it_was_made_from(self) -> None:
+        plain = {"a": 1}
+        map = ConcurrentMap(plain)
+        plain["a"] = 2
+        map.copy()["a"] = 3
+        assert map == {"a": 1}
+
+    def test_its_views_follow_the_map(self) -> None:
+        map: Map = ConcurrentMap(a=1)
+        keys, values, items = map.keys(), map.values(), map.items()
+        map["b"] = [2]
+        assert list(keys) == ["a", "b"] and keys & {"b", "c"} == {"b"}
+        assert list(values) == [1, [2]] and [2] in values and 3 not in values
+        assert list(items) == [("a", 1), ("b", [2])] and ("b", [2]) in items
+        assert len(keys) == len(values) == len(items) == 2
+
+    def test_a_loop_reads_a_snapshot(self) -> None:
+        map: Map = ConcurrentMap.fromkeys(range(5), 0)
+        for key in map:
+            del map[key]
+            map[key + 10] = 1
+        for key, _ in map.items():
+            map[key + 10] = 2
+        assert list(map) == [*range(10, 15), *range(20, 25)]
+        assert list(reversed(map)) == list(map)[::-1]
+
+    def test_merging_returns_a_plain_dict(self) -> None:
+        map: Map = ConcurrentMap(a=1, b=2)
+        assert type(map | {"b": 3}) is dict and map | {"b": 3} == {"a": 1, "b": 3}
+        assert type({"b": 3} | map) is dict and {"b": 3, "c": 4} | map == {
+            "b": 2,
+            "c": 4,
+            "a": 1,
+        }
+        assert map | ConcurrentMap(c=4) == {"a": 1, "b": 2, "c": 4}
+        same = map
+        map |= [("c", 3)]
+        assert map is same and map == {"a": 1, "b": 2, "c": 3}
+        with pytest.raises(TypeError, match="unsupported operand"):
+            map | [("c", 3)]
+        with pytest.raises(TypeError, match="unsupported operand"):
+            [("c", 3)] | map
+
+    def test_it_equals_any_mapping_with_the_same_items(self) -> None:
+        map: Map = ConcurrentMap(a=1, b=2)
+        assert map == {"b": 2, "a": 1} and ConcurrentMap(b=2, a=1) == map
+        assert map != {"a": 1} and map != [("a", 1), ("b", 2)]
+        assert map and not ConcurrentMap()
+        assert isinstance(map, MutableMapping) and not isinstance(map, dict)
+        with pytest.raises(TypeError, match="unhashable"):
+            hash(map)
+
+    def test_its_repr_rebuilds_it(self) -> None:
+        map: Map = ConcurrentMap({"a": 1, 2: None})
+        assert repr(map) == "ConcurrentMap({'a': 1, 2: None})"
+        assert eval(repr(map)) == map
+        map["self"] = map
+        assert repr(map).endswith("'self': ConcurrentMap({...})})")
+
+    @pytest.mark.parametrize("copies", [copy.copy, copy.deepcopy, pickle.dumps])
+    def test_it_stays_in_its_process(self, copies: Callable[[object], object]) -> None:
+        with pytest.raises(TypeError, match=r"cannot be copied or pickled.*map\.copy"):
+            copies(ConcurrentMap(a=1))
+
+
+keys, numbers = st.integers(0, 4), st.integers(0, 99)
+calls = st.one_of(
+    st.tuples(st.just("__setitem__"), keys, numbers),
+    st.tuples(st.just("__delitem__"), keys),
+    st.tuples(st.just("__getitem__"), keys),
+    st.tuples(st.sampled_from(["pop", "get"]), keys),
+    st.tuples(st.sampled_from(["pop", "get", "setdefault"]), keys, numbers),
+    st.tuples(st.sampled_from(["popitem", "clear", "copy"])),
+    st.tuples(
+        st.sampled_from(["update", "__or__", "__ror__"]), st.dictionaries(keys, numbers)
+    ),
+)
+
+
+@given(st.lists(calls))
+def test_it_answers_as_a_dict_does(calls: list[tuple[Any, ...]]) -> None:
+    map: Map = ConcurrentMap()
+    model: dict[int, int] = {}
+
+    def answer(holder: object, name: str, *arguments: object) -> object:
+        try:
+            return getattr(holder, name)(*arguments)
+        except KeyError as error:
+            return type(error)
+
+    for name, *arguments in calls:
+        assert answer(map, name, *arguments) == answer(model, name, *arguments)
+        assert list(map.items()) == list(model.items())
+        assert list(map) == list(model) and len(map) == len(model)
+
+
+def test_reads_of_the_whole_map_hold_while_threads_change_it(
+    quick_switches: None,
+) -> None:
+    """Each pair of keys is added and removed in order, so no snapshot has b alone."""
+    map: ConcurrentMap[tuple[int, str], int] = ConcurrentMap()
+    done = threading.Event()
+
+    def churn(seed: int) -> None:
+        while not done.is_set():
+            for number in range(20):
+                map[number + seed, "a"] = number
+                map[number + seed, "b"] = number
+            for number in range(20):
+                del map[number + seed, "b"]
+                map.pop((number + seed, "a"))
+
+    def copies(map: Map) -> Map:
+        other: Map = ConcurrentMap(map)
+        other.update(map)
+        return ConcurrentMap(other | map)
+
+    def read() -> None:
+        for _ in range(300):
+            for snapshot in (map.copy(), dict(map.items()), set(map), copies(map)):
+                assert all((n, "a") in snapshot for n, letter in snapshot)
+            assert len(list(map.values())) <= 80
+            assert map != {0: 0} and repr(map)
+
+    threads = start(partial(churn, 0), partial(churn, 1_000))
+    readers = start(read, read)
+    try:
+        finish(readers)
+        assert len(readers) == 2
+    finally:
+        done.set()
+        finish(threads)

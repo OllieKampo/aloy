@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2027-01-01 · In concurrency, a function that a `ConcurrentMap` runs may read the map, and gets a `RuntimeError` if it changes it, at any key. An `async def` function raises `TypeError`. Loops, `items()`, `values()` and `==` read a snapshot, and `copy()` and `|` return a plain dict. `update`, `|=` and `clear` go key by key.
+  Why: two functions that each change the other's key would wait for each other, and only now and then, so a rule by key would hide it. A coroutine can be awaited once, so the second caller would get an error. A loop over a plain dict fails when another thread adds a key. A bulk change in one step would have to wait for every function that runs, and hold up every thread meanwhile.
+
 2026-12-31 · In concurrency, `AtomicInt.add` takes its argument from Python by a function written by hand, with two short `unsafe` blocks. It does the sum for an `int`, and passes every other call on to the method that PyO3 makes. It takes `delta` by position only. This is the second use of `unsafe` in the repository, after that of 2026-12-26 for `Channel`, and it stays denied everywhere else.
   Why: PyO3 takes longer to unpack one argument than the sum takes. Python 3.15 made its own locks a third faster, and `add` was then 1.5 times as fast as a lock around an `int`, short of the 2 it has to be. By hand it is 2.1 to 2.6 times as fast. No way without `unsafe` gained anything.
 

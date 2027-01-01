@@ -2,7 +2,7 @@
 
 Channels with `select`, atomics and locks, for threads and asyncio.
 
-> **Status: in development.** All but `ConcurrentMap` works.
+> **Status: in development.** All of it works, and nothing is released yet.
 
 ## Use it when
 
@@ -12,9 +12,9 @@ Channels with `select`, atomics and locks, for threads and asyncio.
 - A thread must wait on several queues, a timer and a stop signal: use `select`.
 - Threads and asyncio tasks share a queue: await `receive_async`, and so on.
 - Many workers must stop on one signal, or share one deadline: a `CancelToken`.
-- Threads share a counter, or settings that are replaced now and then: use an
-  `AtomicInt` or an `AtomicRef`. For a large structure or a file that many read
-  and few change, use an `RWLock`.
+- Threads share a counter (`AtomicInt`), settings that are replaced now and then
+  (`AtomicRef`), counts or cached values by key (`ConcurrentMap`), or a file or a
+  large structure that many read and few change (`RWLock`).
 
 ## Not when
 

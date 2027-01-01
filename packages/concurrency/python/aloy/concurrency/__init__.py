@@ -13,6 +13,7 @@ from aloy.concurrency import _task as _task
 from aloy.concurrency._atomic import AtomicInt, AtomicRef
 from aloy.concurrency._cancel_token import CancelToken
 from aloy.concurrency._channel import Channel
+from aloy.concurrency._concurrent_map import ConcurrentMap
 from aloy.concurrency._core import ChannelClosed, __version__, select
 from aloy.concurrency._rwlock import RWLock
 from aloy.concurrency._select import select_async
@@ -24,6 +25,7 @@ __all__ = [
     "CancelToken",
     "Channel",
     "ChannelClosed",
+    "ConcurrentMap",
     "RWLock",
     "__version__",
     "select",

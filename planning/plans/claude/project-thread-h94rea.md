@@ -27,9 +27,9 @@ Threads and tasks share a dictionary and change a value in one step, or make a m
 
 ## Commit points
 
-- [ ] `feat(concurrency): add ConcurrentMap`
+- [x] `feat(concurrency): add ConcurrentMap`
 - [ ] `docs(concurrency): benchmark and explain ConcurrentMap`
 
 ## Next step
 
-Write the map and its tests.
+Race the map on GitHub's machines and write the figures into the benchmarks' README.
