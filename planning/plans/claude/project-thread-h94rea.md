@@ -33,7 +33,7 @@ Release `aloy-concurrency` 0.1.0, the bundle `aloy` 0.4.0, and the crates
 ## Commit points
 
 - [x] `feat(concurrency): let rust programs use the core`
-- [ ] `docs(concurrency): make the readme's links work on pypi`
+- [x] `docs(concurrency): make the readme's links work on pypi`
 - [ ] `chore(concurrency): release 0.1.0`
 
 ## The developer's part
@@ -44,4 +44,4 @@ Release `aloy-concurrency` 0.1.0, the bundle `aloy` 0.4.0, and the crates
 
 ## Next step
 
-Make the package README's links absolute, and check each one.
+Close the changelogs and the milestone, and add the package to the bundle.

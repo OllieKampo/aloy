@@ -56,5 +56,5 @@ print(results.receive())  # 4
 With no limit, on Linux with Python 3.14, `Channel` is 6x as fast as `queue.Queue`
 between threads, and at least 3.5x as fast as janus and culsans from a thread to a
 task. With the GIL `queue.SimpleQueue` is faster still, but has no limit or `close`
-([figures](benches/README.md)). See [the design](../../docs/concurrency.md),
-[every public name](API.txt) and [every change](CHANGELOG.md).
+([figures](https://github.com/OllieKampo/aloy/blob/main/packages/concurrency/benches/README.md)). See [the design](https://github.com/OllieKampo/aloy/blob/main/docs/concurrency.md),
+[every public name](https://github.com/OllieKampo/aloy/blob/main/packages/concurrency/API.txt) and [every change](https://github.com/OllieKampo/aloy/blob/main/packages/concurrency/CHANGELOG.md).
