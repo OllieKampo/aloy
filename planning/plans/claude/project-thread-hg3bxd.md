@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2027-01-01
 
 **Goal:** [ages and derived values](../../roadmaps/polling-derived-values.md), phase 2
 
@@ -50,4 +50,4 @@ Proposed, the first and third against the design:
 
 ## Next step
 
-Agree this plan.
+Write `derive`, `latest` and `health`.
