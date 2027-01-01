@@ -164,12 +164,7 @@ def derive(
             )
     if name is None:
         name = name_of(function)
-    if is_async(function):
-        raise TypeError(
-            f"{name!r} is an async function, and a read of a derived source has "
-            "nothing to await it. Await in the fetch of a source, and derive from that"
-        )
-    _check_parameters(function, name, len(sources))
+    check_function(function, name, len(sources))
     return Derived(function, sources, name)
 
 
@@ -548,8 +543,33 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
                 self._call_from(caller)
 
 
-def _check_parameters(function: Callable[..., Any], name: str, count: int) -> None:
-    """Refuse a function that cannot take so many values."""
+def check_function(
+    function: Callable[..., Any], name: str, count: int, *, after_self: bool = False
+) -> None:
+    """Refuse a function that cannot compute something of so many values.
+
+    One that is a method takes those after its ``self``.
+    """
+    if is_async(function):
+        raise TypeError(
+            f"{name!r} is an async function, and a read of a derived source has "
+            "nothing to await it. Await in the fetch of a source, and derive from that"
+        )
+    signature = signature_of(function)
+    if signature is None:
+        return
+    try:
+        signature.bind(*[None] * (count + after_self))
+    except TypeError as error:
+        raise TypeError(
+            f"{name!r} cannot take the values of {count} source"
+            f"{'' if count == 1 else 's'}: {error}. It is given one for each, in "
+            f"their order{', after self' if after_self else ''}"
+        ) from None
+
+
+def signature_of(function: Callable[..., Any]) -> inspect.Signature | None:
+    """Return what a function can be called with, if it says so."""
     # Of what is called, and not of what it wraps.
     settings: dict[str, Any] = {"follow_wrapped": False}
     if sys.version_info >= (3, 14):
@@ -558,15 +578,7 @@ def _check_parameters(function: Callable[..., Any], name: str, count: int) -> No
         # An annotation can name what only a type checker imports.
         settings["annotation_format"] = Format.STRING
     try:
-        signature = inspect.signature(function, **settings)
+        return inspect.signature(function, **settings)
     except Exception:
         # Some that are written in C have none.
-        return
-    try:
-        signature.bind(*[None] * count)
-    except TypeError as error:
-        raise TypeError(
-            f"{name!r} cannot take the values of {count} source"
-            f"{'' if count == 1 else 's'}: {error}. It is given one for each, in "
-            "their order"
-        ) from None
+        return None

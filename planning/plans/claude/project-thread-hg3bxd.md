@@ -40,9 +40,9 @@ Agreed, where the design was silent:
 
 ## Commit points
 
-- [ ] `feat(polling): declare sources on a class`
-- [ ] `feat(polling): run groups of sources in a poller`
+- [x] `feat(polling): declare sources on a class`, which a poller runs too: a
+  group's own `with` needs that, so this was two commits and is one
 
 ## Next step
 
-Write `SourceGroup` and its declarations in `_group.py`.
+Finish the branch: other Pythons, the review, and the pull request.

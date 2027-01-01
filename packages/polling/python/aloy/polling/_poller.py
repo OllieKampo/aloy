@@ -8,14 +8,20 @@ import itertools
 import threading
 from asyncio import _get_running_loop
 from collections import Counter
-from collections.abc import Callable, Iterator
-from contextlib import AbstractAsyncContextManager, contextmanager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    contextmanager,
+    nullcontext,
+)
 from functools import partial
 from types import TracebackType
 from typing import Any, Self, final
 
 from aloy.polling._callbacks import LoopCaller, ThreadCaller
 from aloy.polling._clock import REAL_CLOCK, Clock, fetch_here
+from aloy.polling._group import SourceGroup, members_of
 from aloy.polling._health import Health, SourceHealth
 from aloy.polling._hook import FetchEvent
 from aloy.polling._lanes import Lane, LoopLane, ThreadLane
@@ -77,8 +83,10 @@ class Poller:
     ...     poller.wait_until_ready(timeout=5.0)
     True
 
-    - ``Poller(*sources, clock=None, on_fetch=None)``: a source that ``derive``
-      made raises ``TypeError``, so give it what that is computed from. ``clock``
+    - ``Poller(*sources, clock=None, on_fetch=None)``: each is a ``Source`` or a
+      ``SourceGroup``, all of whose sources it runs. One source of a group raises
+      ``TypeError``, so give it the group. So does one that ``derive`` made, so
+      give it what that is computed from. ``clock``
       is a ``ManualClock``, for a test that moves time by hand. ``on_fetch`` is
       called with a ``FetchEvent`` for each fetch that finishes, for a
       program's metrics. It is called as a callback is, and like one it must be
@@ -93,10 +101,11 @@ class Poller:
       running event loop, where the other raises ``RuntimeError``.
     - ``health()``: how every source is doing, as a ``Health``, for a probe or a
       dashboard. It is no read of any source. O(n).
-    - ``add(source)``: run a source as well. If the poller is running, that
-      begins at once. A source that it has already is left as it is. O(log n).
-    - ``remove(source)``: run a source no longer, or raise ``KeyError`` if the
-      poller does not have it. Calls that wait for the source return as they
+    - ``add(source)``: run a source or a group as well. If the poller is running,
+      that begins at once. One that it has already is left as it is. O(log n) for
+      each source.
+    - ``remove(source)``: run a source or a group no longer, or raise ``KeyError``
+      if the poller does not have it. Calls that wait for the source return as they
       do when the poller stops, and its ``updates()`` end. A fetch that is
       running is not waited for: a blocking one is left to end, an async one is
       cancelled, and what comes of it is ignored. Callbacks stay subscribed,
@@ -133,12 +142,11 @@ class Poller:
 
     def __init__(
         self,
-        *sources: Source[Any],
+        *sources: Source[Any] | SourceGroup,
         clock: ManualClock | None = None,
         on_fetch: Callable[[FetchEvent], object] | None = None,
     ) -> None:
-        for source in sources:
-            _check_source(source)
+        run = [each for source in sources for each in _run_of(source)]
         if clock is not None and not isinstance(clock, ManualClock):
             raise TypeError(
                 f"clock must be a ManualClock, but was {clock!r}. "
@@ -149,7 +157,10 @@ class Poller:
         self._on_fetch = on_fetch
         # Each has a rank, by which those that are due at one moment go first.
         self._ranks = itertools.count()
-        self._sources = dict(zip(dict.fromkeys(sources), self._ranks, strict=False))
+        self._sources = dict(zip(dict.fromkeys(run), self._ranks, strict=False))
+        self._groups = {
+            members_of(each) for each in sources if isinstance(each, SourceGroup)
+        }
         self._clock: Clock = REAL_CLOCK if clock is None else clock._hand
         # Held to change any of what follows, and never while a fetch or a
         # callback is waited for, since either may add a source.
@@ -208,35 +219,52 @@ class Poller:
         finally:
             self._stop()
 
-    def add(self, source: Source[Any]) -> None:
-        """Run a source as well, from now on if the poller is running."""
-        _check_source(source)
+    def add(self, source: Source[Any] | SourceGroup) -> None:
+        """Run a source or a group as well, from now on if the poller is running."""
+        run = _run_of(source)
         with self._lock:
-            if source in self._sources:
+            if self._has(source):
                 return
-            rank = next(self._ranks)
+            ranked = dict(zip(run, self._ranks, strict=False))
             if self._taking:
-                source._claim(self, self._clock)
+                claimed: list[Source[Any]] = []
                 try:
-                    self._take(source, rank)
+                    for each in run:
+                        each._claim(self, self._clock)
+                        claimed.append(each)
+                    self._take(ranked)
                     self._open_lanes()
                 except BaseException:
-                    self._let_go(source)
+                    self._let_go(claimed)
                     raise
-            self._sources[source] = rank
+            self._sources |= ranked
+            if isinstance(source, SourceGroup):
+                self._groups.add(members_of(source))
 
-    def remove(self, source: Source[Any]) -> None:
-        """Run a source no longer, without waiting for a fetch that is running."""
-        _check_source(source)
+    def remove(self, source: Source[Any] | SourceGroup) -> None:
+        """Run it no longer, without waiting for a fetch that is running."""
+        run = _run_of(source)
         with self._lock:
-            if source not in self._sources:
+            if not self._has(source):
+                kind, name = "source", getattr(source, "name", None)
+                if isinstance(source, SourceGroup):
+                    kind, name = "group", members_of(source).name
                 raise KeyError(
-                    f"this poller has no source {source.name!r} to remove. It runs "
-                    "those that it was made with or given by poller.add(source)"
+                    f"this poller has no {kind} {name!r} to remove. It runs those "
+                    f"that it was made with or given by poller.add({kind})"
                 )
-            del self._sources[source]
+            for each in run:
+                del self._sources[each]
+            if isinstance(source, SourceGroup):
+                self._groups.discard(members_of(source))
             if self._taking:
-                self._let_go(source)
+                self._let_go(run)
+
+    def _has(self, source: Source[Any] | SourceGroup) -> bool:
+        if isinstance(source, SourceGroup):
+            # Which can have no source that a poller runs.
+            return members_of(source) in self._groups
+        return source in self._sources
 
     def wait_until_ready(self, timeout: float | None) -> bool:
         """Block until every source has a value, and return whether each does."""
@@ -351,9 +379,7 @@ class Poller:
                 if isinstance(caller, LoopCaller):
                     # Even with no use for it yet: any thread may add a source.
                     self._loop = LoopLane(self._clock)
-                # All, before any fetch starts, since it may ask for another.
-                for source, rank in self._sources.items():
-                    self._take(source, rank)
+                self._take(self._sources)
                 caller.begin()
                 self._open_lanes()
                 self._taking = True
@@ -363,21 +389,26 @@ class Poller:
         # For a program that ends without leaving the block.
         atexit.register(self._stop)
 
-    def _take(self, source: Source[Any], rank: int) -> None:
-        """Fetch a source that is claimed, and call back for it."""
+    def _take(self, ranked: Mapping[Source[Any], int]) -> None:
+        """Fetch sources that are claimed, and call back for them."""
         assert self._caller is not None
-        source._attach(self._caller)
-        lane: Lane | None = None
-        if source._fetch is None:
-            with source._lock:
-                source._join(NoFetcher())
-        elif source._is_async:
-            lane = self._loop = self._loop or LoopLane(self._clock)
-        else:
-            lane = self._threads = self._threads or ThreadLane(self._clock)
-        self._run[source] = lane
-        if lane is not None:
-            lane.take(source, rank)
+        for source in ranked:
+            source._attach(self._caller)
+            lane: Lane | None = None
+            if source._fetch is None:
+                with source._lock:
+                    source._join(NoFetcher())
+            elif source._is_async:
+                lane = self._loop = self._loop or LoopLane(self._clock)
+            else:
+                lane = self._threads = self._threads or ThreadLane(self._clock)
+            self._run[source] = lane
+        # A fetch may ask for another of these, so none starts until all are taken.
+        with _held(self._threads), _held(self._loop):
+            for source, rank in ranked.items():
+                lane = self._run[source]
+                if lane is not None:
+                    lane.take(source, rank)
 
     def _open_lanes(self) -> None:
         """Start to fetch, on whichever threads are needed for the first time."""
@@ -386,16 +417,20 @@ class Poller:
         if self._loop is not None and isinstance(self._caller, ThreadCaller):
             self._loop.open()
 
-    def _let_go(self, source: Source[Any]) -> None:
-        """Undo ``_take``, and give up the source."""
-        lane = self._run.pop(source, None)
-        if lane is not None:
-            lane.drop(source)
-        source._part()
-        source._detach()
-        if self._caller is not None:
-            self._caller.forget(source)
-        source._release()
+    def _let_go(self, sources: Sequence[Source[Any]]) -> None:
+        """Undo ``_take``, and give up the sources."""
+        # A fetch of one may be waiting for another. What comes of it is ignored
+        # by the time that the wait ends.
+        for source in sources:
+            lane = self._run.pop(source, None)
+            if lane is not None:
+                lane.drop(source)
+        for source in sources:
+            source._part()
+            source._detach()
+            if self._caller is not None:
+                self._caller.forget(source)
+            source._release()
 
     def _stop(self) -> None:
         with self._lock:
@@ -455,11 +490,28 @@ class Poller:
         )
 
 
-def _check_source(source: object) -> None:
+def _held(lane: Lane | None) -> AbstractContextManager[object]:
+    return nullcontext() if lane is None else lane.lock
+
+
+def _run_of(source: object) -> Sequence[Source[Any]]:
+    """Return what to run for what a poller was given."""
+    if isinstance(source, SourceGroup):
+        return members_of(source).run
+    if isinstance(source, type) and issubclass(source, SourceGroup):
+        raise TypeError(
+            f"a Poller runs an instance of {source.__qualname__}, but was given the "
+            f"class. Make one first, as in {source.__name__}()"
+        )
     if not isinstance(source, Source):
         raise TypeError(
-            f"a Poller runs Source objects, but was given {source!r}. Wrap a fetch "
-            "function as Source(read_battery, interval=10.0)"
+            f"a Poller runs Source and SourceGroup objects, but was given {source!r}. "
+            "Wrap a fetch function as Source(read_battery, interval=10.0)"
+        )
+    if source._group is not None:
+        raise TypeError(
+            f"source {source.name!r} is one of group {source._group!r}, and a Poller "
+            "runs a group whole. Give it the group"
         )
     if source._roots() != (source,):
         names = ", ".join([repr(root.name) for root in source._roots()])
@@ -467,6 +519,7 @@ def _check_source(source: object) -> None:
             f"source {source.name!r} is computed, and a Poller runs what is fetched or "
             f"pushed. Give it what that is computed from: {names}"
         )
+    return (source,)
 
 
 def _check_hook(on_fetch: Any) -> None:

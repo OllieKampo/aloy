@@ -128,6 +128,16 @@ class aloy.polling.Source(fetch=None, *, interval=None, timeout=None, idle_timeo
     def updates(self, *, changed=False)
     def wait_for(self, predicate, *, timeout)
     def wait_for_async(self, predicate, *, timeout)
+class aloy.polling.SourceGroup(*, name=None)
+    def __aenter__(self)
+    def __aexit__(self, kind, error, trace)
+    def __enter__(self)
+    def __exit__(self, kind, error, trace)
+    def __init__(self, *, name=None)
+    classmethod __init_subclass__(cls, **settings)
+    def __reduce__(self)
+    def __repr__(self)
+    def __setattr__(self, attribute, value)
 class aloy.polling.SourceHealth(*, state, since, consecutive_failures=0, last_error=None, last_duration=None)
     __dataclass_fields__: dict
     __dataclass_params__: _DataclassParams
@@ -148,5 +158,8 @@ class aloy.polling.SourceHealth(*, state, since, consecutive_failures=0, last_er
     state: member_descriptor
 aloy.polling.__version__: str
 def aloy.polling.derive(function, /, *sources, name=None)
+def aloy.polling.derived(*sources)
+def aloy.polling.polled(*, interval, timeout=None, idle_timeout=None, cooldown=None, fresh_for=None, expires_after=None)
+def aloy.polling.pushed(*, fresh_for=None, expires_after=None)
 def aloy.polling.snapshot(*sources, max_age=None, timeout=None)
 def aloy.polling.snapshot_async(*sources, max_age, timeout=None)

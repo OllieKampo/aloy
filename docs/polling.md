@@ -152,7 +152,8 @@ with Poller(*robots.values()):                       # many devices, one poller
 - **A subclass can replace a source.** It declares another under the same name, and what is derived from that source follows. So a fake device for a test is a subclass with `battery = pushed()`.
 - **A source takes values by `push`.** `robot.battery = 80.0` raises `AttributeError` and says so. It would put a number where every reader expects a source.
 - **A group can open and close its connection.** Optional `open` and `close` methods, `def` or `async def`, run when polling starts and stops. In asyncio they run on the event loop, where a `grpc.aio` channel has to be created.
-- **A fetch can be tested alone.** `Robot.battery.fetch(robot)` calls the raw method with no poller.
+- **A method can be tested alone.** `Robot.battery.fetch(robot)` calls the raw method with no poller, and `Robot.range_left.function(robot, 80.0, pose)` does so for a derived one. A subclass that adds to what it replaces calls them too, in place of `super()`.
+- **A mistake is found as the class is made.** A setting that a `Source` would refuse, a derived method whose parameters do not match its sources, and a `Source` on the class itself, which every instance would share, each raise there.
 - **A group can limit its own traffic.** `SourceGroup(max_concurrent=1)` lets one of its fetches run at a time, which a bus such as Modbus, serial or I2C requires. A higher number caps the load on a shared upstream.
 
 ## Keyed sources: fetches that take arguments

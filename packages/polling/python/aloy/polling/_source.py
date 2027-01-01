@@ -381,7 +381,8 @@ class Source(Generic[_T]):  # noqa: UP046
     What is computed from the values of sources is a source as well, which
     ``derive`` makes. So are the parts of a value that holds several. To read
     several sources together, call ``snapshot``. To keep past values, for a chart
-    or a database, use a ``Collector``.
+    or a database, use a ``Collector``. To declare the sources of a kind of device
+    on a class, write a ``SourceGroup``.
 
     Any thread or task can make any of these calls, and one poller at a time
     can run a source. It belongs to its program, so it does not pickle or
@@ -532,6 +533,8 @@ class Source(Generic[_T]):  # noqa: UP046
         # Held to change what the source holds or who runs it, never to read.
         self._lock = threading.Lock()
         self._poller: object | None = None
+        # The name of the group that it is of, which a poller runs whole.
+        self._group: str | None = None
         # What fetches it, from when its poller starts until that is to stop.
         self._fetcher: Fetcher | None = None
         # How often a poller has stopped running it.

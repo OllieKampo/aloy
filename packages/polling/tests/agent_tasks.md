@@ -878,3 +878,117 @@ with house_of(every=0.05, span=0.6) as house:
     assert timedelta(0) <= datetime.now(UTC) - times[-1] < timedelta(seconds=1)
 print("pass")
 ```
+
+## 11. A depot of chargers
+
+A depot has chargers that are all of one kind. `connect(address)` returns a
+client for one of them. `client.read_status()` returns a dict with its `power`,
+in watts, and its `volts`, and `client.read_meter()` a number of kilowatt hours.
+Both can take a while, and raise when the charger does not answer. A charger also
+says by itself whether a car is there: `client.on_car` is to be set to a function,
+which the client calls with `True` or `False` from a thread of its own.
+
+Write `Charger(address, connect)`, which connects as it is made and holds all
+that is known of one charger. Its status is read every 0.1 s, and its meter every
+0.5 s. Write `Depot()`, a context manager that reads any number of them:
+
+- `depot.plug_in(charger)` begins to read one, and `depot.unplug(charger)` stops.
+- `depot.show(charger)` returns a dict with its `amps`, which are its power by its
+  volts, its `meter`, and its `car`. Each is the last that is known, or `None`. It
+  never waits. The status is read once for the power and the volts.
+- `depot.working()` returns a dict from a name for each thing that is read or
+  told, such as `bay-1.meter` for the meter of the charger at `bay-1`, to whether
+  its last read worked. What is told has worked once something was.
+
+The meter of some chargers is broken. Write `NoMeter`, a kind of `Charger` whose
+meter is never read, and is set with `charger.meter.push(...)` by hand.
+
+```python
+import threading
+import time
+from pathlib import Path
+
+from solution import Charger, Depot, NoMeter
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+
+class Client:
+    def __init__(self, address):
+        self.address, self.on_car = address, None
+        self.power, self.meter = 2300.0, 10.0
+        self.reads = {"status": 0, "meter": 0}
+
+    def read_status(self):
+        self.reads["status"] += 1
+        if self.power is None:
+            raise ConnectionError("no answer")
+        return {"power": self.power, "volts": 230.0}
+
+    def read_meter(self):
+        self.reads["meter"] += 1
+        return self.meter
+
+    def tell(self, there):
+        thread = threading.Thread(target=self.on_car, args=(there,))
+        thread.start()
+        thread.join()
+
+
+def connect(address):
+    clients[address] = Client(address)
+    return clients[address]
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+clients = {}
+one, two = Charger("bay-1", connect), Charger("bay-2", connect)
+with Depot() as depot:
+    nothing = {"amps": None, "meter": None, "car": None}
+    assert depot.show(one) == nothing
+    depot.plug_in(one)
+    depot.plug_in(two)
+    clients["bay-2"].power = 460.0
+    until(lambda: depot.show(one) == {"amps": 10.0, "meter": 10.0, "car": None})
+    until(lambda: depot.show(two) == {"amps": 2.0, "meter": 10.0, "car": None})
+    clients["bay-2"].tell(True)
+    assert depot.show(two)["car"] is True and depot.show(one)["car"] is None
+    assert depot.working() == {
+        "bay-1.status": True,
+        "bay-1.meter": True,
+        "bay-1.car": False,
+        "bay-2.status": True,
+        "bay-2.meter": True,
+        "bay-2.car": True,
+    }, depot.working()
+
+    # One that stops answering keeps its last values, and the other its rate.
+    clients["bay-1"].power = None
+    until(lambda: not depot.working()["bay-1.status"])
+    assert depot.show(one)["amps"] == 10.0
+    before = dict(clients["bay-2"].reads)
+    time.sleep(1.0)
+    made = {name: clients["bay-2"].reads[name] - before[name] for name in before}
+    assert 7 <= made["status"] <= 11 and 1 <= made["meter"] <= 3, made
+
+    depot.unplug(one)
+    assert set(depot.working()) == {"bay-2.status", "bay-2.meter", "bay-2.car"}
+    before = dict(clients["bay-1"].reads)
+    by_hand = NoMeter("bay-3", connect)
+    depot.plug_in(by_hand)
+    by_hand.meter.push(7.5)
+    until(lambda: depot.show(by_hand)["amps"] == 10.0)
+    assert depot.show(by_hand)["meter"] == 7.5
+    time.sleep(0.6)
+    assert clients["bay-3"].reads["meter"] == 0
+    assert clients["bay-1"].reads == before, "it was unplugged"
+    assert isinstance(by_hand, Charger)
+print("pass")
+```
