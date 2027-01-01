@@ -269,6 +269,30 @@ class TestWhileAFunctionRuns:
         finish(threads)
         assert got == [("c", 103)] and map == {"a": 1, "b": 102}
 
+    def test_popitem_takes_each_item_once(self, quick_switches: None) -> None:
+        map: Map = ConcurrentMap()
+        added: list[list[object]] = [[], []]
+        taken: list[list[object]] = [[], []]
+
+        def add(name: int) -> None:
+            for number in rounds(20_000):
+                map[name, number] = number
+                added[name].append(((name, number), number))
+
+        def take(items: list[object]) -> None:
+            for _ in rounds(20_000):
+                with contextlib.suppress(KeyError):
+                    items.append(map.popitem())
+
+        finish(
+            start(
+                *[partial(add, n) for n in (0, 1)], *[partial(take, t) for t in taken]
+            )
+        )
+        assert sorted([*taken[0], *taken[1], *map.items()]) == sorted(
+            added[0] + added[1]
+        )
+
     def test_functions_on_many_keys_run_side_by_side(self) -> None:
         map: Map = ConcurrentMap()
         together = threading.Barrier(4)
@@ -294,10 +318,15 @@ class TestWhileAFunctionRuns:
             CHANGES[name](map)
             spent.append(time.thread_time() - before)
 
-        with at_work(map, "a"):
-            threads = start(wait)
-            time.sleep(0.5)
-        finish(threads)
+        with at_work(map, "b"):
+            with at_work(map, "a"):
+                threads = start(wait)
+                time.sleep(0.3)
+                # It goes to sleep later, and its key is not the one that gets free.
+                others = start(lambda: map.__setitem__("b", 5))
+                assert still_waits(others[0])
+            finish(threads)
+        finish(others)
         assert spent[0] < 0.02
 
 
@@ -376,9 +405,10 @@ def test_a_finaliser_may_change_the_map_that_drops_its_object() -> None:
     assert map.copy() == {"ended": ["a", "b", "c"]}
 
 
+# A signal's handler or a finaliser can run on a map's own thread at any moment. An
+# update hashes its key five times and a set four times, so these try every step.
 @pytest.mark.parametrize("after", range(5))
-def test_no_change_on_the_same_thread_is_lost(after: int) -> None:
-    # A signal's handler or a finaliser can run on this thread at any moment.
+def test_a_change_during_an_update_on_its_thread_counts_or_raises(after: int) -> None:
     map: Map = ConcurrentMap(a=0)
     done = []
 
@@ -389,30 +419,47 @@ def test_no_change_on_the_same_thread_is_lost(after: int) -> None:
 
     key = Key(handle, after)
     map.update_value(key, lambda count: count + 1)
-    assert key.left < 0, "the key was hashed less often than this tries"
-    assert map["a"] == 1 + len(done)
+    assert key.left < 0 and map["a"] == 1 + len(done)
 
 
-@pytest.mark.parametrize("after", range(5))
-def test_an_interrupt_at_any_step_frees_the_key(after: int) -> None:
+@pytest.mark.parametrize("after", range(4))
+def test_a_change_during_a_set_on_its_thread_is_let_in(after: int) -> None:
+    map: Map = ConcurrentMap(a=0)
+    got = []
+    key = Key(lambda: got.append(map.update_value("a", lambda count: count + 1)), after)
+    map[key] = 5
+    assert key.left < 0 and got in ([1], [6])
+    assert map["a"] == (5 if got == [1] else 6)
+    finish(start(partial(map.__setitem__, "a", 7)))
+
+
+@pytest.mark.parametrize(
+    ("name", "after"),
+    [("update", n) for n in range(5)] + [("set", n) for n in range(4)],
+)
+def test_an_interrupt_at_any_step_frees_the_key(name: str, after: int) -> None:
     map: Map = ConcurrentMap(a=0)
 
     def interrupt() -> None:
         raise KeyboardInterrupt
 
+    key = Key(interrupt, after)
     with pytest.raises(KeyboardInterrupt):
-        map.update_value(Key(interrupt, after), lambda count: count + 1)
+        if name == "set":
+            map[key] = 1
+        else:
+            map.update_value(key, lambda count: count + 1)
     finish(start(partial(map.__setitem__, "a", 5)))
     assert map == {"a": 5}
 
 
-@pytest.mark.parametrize("key", ["a", "new"])
-def test_ctrl_c_frees_the_key_while_another_thread_has_the_lock(key: str) -> None:
+def test_a_key_that_is_slow_to_compare_holds_up_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_concurrent_map, "_NAP", 2 * LONG)
     comparing, go_on = threading.Event(), threading.Event()
 
     class Slow:
-        """A key that is slow to compare, which the map does under its lock."""
-
         def __hash__(self) -> int:
             return 1
 
@@ -420,23 +467,22 @@ def test_ctrl_c_frees_the_key_while_another_thread_has_the_lock(key: str) -> Non
             comparing.set()
             return go_on.wait(LONG) and self is other
 
-    map: Map = ConcurrentMap({Slow(): 0, "a": 0})
-    threads = []
-
-    def change(value: int) -> int:
-        threads.extend(start(lambda: map.__setitem__(key, 5)))
-        assert still_waits(threads[0])
-        threads.extend(start(lambda: map.__setitem__(Slow(), 0)))
+    map: Map = ConcurrentMap({Slow(): 0, "a": 1})
+    key = Slow()
+    threads = start(lambda: map.__setitem__(key, 0))
+    try:
         assert comparing.wait(LONG)
-        threading.Timer(0.1, send_ctrl_c).start()
-        # On Windows, Ctrl-C ends no wait for a lock.
-        threading.Timer(0.3, go_on.set).start()
-        return value + 1
-
-    with pytest.raises(KeyboardInterrupt):
-        map.update_value(key, change, default=0)
-    finish(threads)
-    assert map[key] == 5 and len(map) in {3, 4}
+        # These two can get to the slow key as well.
+        for name in sorted(CHANGES.keys() - {"clear", "popitem"}):
+            finish(start(partial(CHANGES[name], map)))
+        map["a"] = 5
+        assert list(map.copy().values()) == [0, 5]
+        threads.extend(start(lambda: map.__setitem__(key, 1)))
+        assert still_waits(threads[1])
+    finally:
+        go_on.set()
+        finish(threads)
+    assert list(map.values()) == [0, 5, 1]
 
 
 def test_ctrl_c_ends_a_wait_or_a_function_and_frees_the_key() -> None:

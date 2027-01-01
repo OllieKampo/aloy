@@ -1,11 +1,12 @@
-"""The public ConcurrentMap: a dict, a lock, and a note of which keys are busy."""
+"""The public ConcurrentMap: a dict, and a note of which keys are busy."""
 
 from __future__ import annotations
 
 from collections import abc
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
+from operator import delitem, setitem
 from reprlib import recursive_repr
-from threading import Condition, RLock, get_ident
+from threading import Lock, get_ident
 from time import sleep
 from types import CoroutineType
 from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, Self, TypeVar, cast, overload
@@ -55,10 +56,10 @@ class ItemsView(abc.ItemsView[_K, _V]):
     _mapping: ConcurrentMap[_K, _V]
 
     def __iter__(self) -> Iterator[tuple[_K, _V]]:
-        return iter(self._mapping.copy().items())
+        return iter(list(self._mapping._data.items()))
 
     def __reversed__(self) -> Iterator[tuple[_K, _V]]:
-        return reversed(self._mapping.copy().items())
+        return reversed(list(self._mapping._data.items()))
 
 
 class ValuesView(abc.ValuesView[_V]):
@@ -68,13 +69,13 @@ class ValuesView(abc.ValuesView[_V]):
     _mapping: ConcurrentMap[Any, _V]
 
     def __iter__(self) -> Iterator[_V]:
-        return iter(self._mapping.copy().values())
+        return iter(list(self._mapping._data.values()))
 
     def __reversed__(self) -> Iterator[_V]:
-        return reversed(self._mapping.copy().values())
+        return reversed(list(self._mapping._data.values()))
 
     def __contains__(self, value: object) -> bool:
-        return value in self._mapping.copy().values()
+        return value in list(self._mapping._data.values())
 
 
 class ConcurrentMap(MutableMapping[_K, _V]):
@@ -143,6 +144,8 @@ class ConcurrentMap(MutableMapping[_K, _V]):
       key after another and raises ``KeyError`` if one goes meanwhile. O(n).
     - ``update(...)``, ``map |= other`` and ``clear()`` change one key after
       another, so another thread can see some changed and some not yet.
+    - ``popitem()`` takes the last key but one, if another thread adds a key in
+      that very moment.
 
     Every other call is atomic, on free-threaded builds too. Two calls are two
     steps, so ``map[key] += 1`` loses changes here as well.
@@ -163,7 +166,7 @@ class ConcurrentMap(MutableMapping[_K, _V]):
 
     # What a traceback, a repr or a help page names is the public path.
     __module__ = "aloy.concurrency"
-    __slots__ = ("_busy", "_data", "_ended", "_lock", "_waiting")
+    __slots__ = ("_asleep", "_busy", "_data")
     # Mapping already sets this, but where type checkers cannot see it.
     __hash__: ClassVar[None] = None  # type: ignore[assignment]
 
@@ -181,15 +184,14 @@ class ConcurrentMap(MutableMapping[_K, _V]):
         **kwargs: _V,
     ) -> None: ...
     def __init__(self, items: Any = (), /, **kwargs: Any) -> None:
-        # Reads look here without a lock. It changes only under the lock.
+        # There is no lock, since each step of a dict is atomic by itself. Reads look
+        # here at any time. A key changes only while it is busy.
         self._data: dict[_K, _V] = _as_dict(items, kwargs)
-        # The keys that a function is at work on, and on which thread.
-        self._busy: dict[_K, int] = {}
-        # One that a thread may take again, since a value that goes can have a
-        # __del__ that changes the map.
-        self._lock = RLock()
-        self._ended = Condition(self._lock)
-        self._waiting = 0
+        # The keys that a call is changing. Its mark says on which thread, and
+        # whether it runs a function.
+        self._busy: dict[_K, tuple[int, bool]] = {}
+        # A lock for each thread that sleeps until its key is free, to wake it.
+        self._asleep: list[Lock] = []
 
     @overload
     @classmethod
@@ -234,31 +236,15 @@ class ConcurrentMap(MutableMapping[_K, _V]):
 
         Cost: O(1), and that of fn.
         """
-        # Threads that use other keys wait for the lock as well. So it is held for
-        # as short as can be, and attributes are looked up first.
-        lock, busy, data = self._lock, self._busy, self._data
-        looks, mine, thread = _LOOKS, False, get_ident()
+        busy, data, mark = self._busy, self._data, (get_ident(), True)
         try:
-            while True:
-                with lock:
-                    # list() copies in one step, as keys are let go with no lock.
-                    if busy and (not looks or thread in list(busy.values())):
-                        self._wait_for(key)
-                    if key not in busy:
-                        busy[key] = thread
-                        mine = True
-                        break
-                while looks and key in busy:
-                    looks -= 1
-                    sleep(0)
-            # Not before the key is busy. A signal's handler or a __del__ can run on
-            # this thread at any moment, and the lock does not keep it out.
-            value = data.get(key, _MISSING)
-            known = value is not _MISSING
-            if not known:
-                value = default
-                if value is _MISSING:
-                    raise _no_value(key)
+            # setdefault() looks whether the key is busy, and marks it, in one step.
+            if busy or busy.setdefault(key, mark) is not mark:
+                self._wait_for(key, mark)
+            # Held until the key is free, so that its __del__ may change the map.
+            value = data.get(key, default)
+            if value is _MISSING:
+                raise _no_value(key)
             new = fn(value)
             if isinstance(new, CoroutineType):
                 new.close()  # or Python warns that nobody awaited it
@@ -267,25 +253,19 @@ class ConcurrentMap(MutableMapping[_K, _V]):
                     "once; pass one that returns the value itself, or a task, for "
                     "instance from asyncio.create_task()"
                 )
-            if known:
-                # This takes no lock, since the map's keys stay as they are.
-                data[key] = new
-            else:
-                with lock:
-                    data[key] = new
+            data[key] = new
             return new
         finally:
-            # Nor does this, since Ctrl-C can end a wait for the lock, and the key
-            # has to be let go all the same.
-            if mine:
-                try:
+            # Ctrl-C can raise after any call, here too, and the key has to be let
+            # go all the same. So no call may come before this try.
+            try:
+                if busy and busy.get(key) is mark:
                     del busy[key]
-                except BaseException:  # Ctrl-C, in a __hash__ of the key's own
-                    busy.pop(key, None)
-                    raise
-                if self._waiting:
-                    with lock:
-                        self._ended.notify_all()
+            except BaseException:
+                self._free(key, mark)
+                raise
+            if self._asleep:
+                self._wake()
 
     def get_or_insert(self, key: _K, make: Callable[[], _V]) -> _V:
         """Return the value of a key, which a missing one gets from make().
@@ -310,36 +290,70 @@ class ConcurrentMap(MutableMapping[_K, _V]):
             key, lambda value: make() if value is _ABSENT else value, default=_ABSENT
         )
 
-    def _wait_for(self, key: _K) -> None:
-        """Wait until no function is at work on a key. The caller has the lock."""
-        busy = self._busy
-        if get_ident() in list(busy.values()):
+    def _change(self, key: _K, step: Callable[..., Any], /, *args: Any) -> Any:
+        """Return step(*args), once no other thread is at work on the key."""
+        # As update_value does, which has these lines too because it is faster so.
+        busy, mark = self._busy, (get_ident(), False)
+        try:
+            if busy or busy.setdefault(key, mark) is not mark:
+                self._wait_for(key, mark)
+            return step(*args)
+        finally:
+            try:
+                if busy and busy.get(key) is mark:
+                    del busy[key]
+            except BaseException:
+                self._free(key, mark)
+                raise
+            if self._asleep:
+                self._wake()
+
+    def _wait_for(self, key: _K, mark: tuple[int, bool]) -> None:
+        """Mark a key as busy, once no other thread is at work on it."""
+        busy, thread = self._busy, mark[0]
+        if (thread, True) in list(busy.values()):
             raise RuntimeError(
                 "a function that a ConcurrentMap is running tried to change the map, "
                 "and could wait for itself; have it only read the map, and make the "
                 "other change before or after the call"
             )
-        self._waiting += 1
-        try:
-            while key in busy:
-                self._ended.wait(_NAP)
-        finally:
-            self._waiting -= 1
+        looks, bed = _LOOKS, None
+        while (other := busy.setdefault(key, mark)) is not mark:
+            if other[0] == thread:
+                # A signal's handler or a __del__ runs in the midst of a change of
+                # this thread's, which keeps the key for both.
+                return
+            if looks:
+                looks -= 1
+                sleep(0)
+            elif bed is None:
+                bed = Lock()
+                bed.acquire()
+                self._asleep.append(bed)  # and look once more before it sleeps
+            elif bed.acquire(timeout=_NAP):
+                bed = None
+
+    def _free(self, key: _K, mark: tuple[int, bool]) -> None:
+        if self._busy.get(key) is mark:
+            del self._busy[key]
+
+    def _wake(self) -> None:
+        """Wake every thread that sleeps, to look whether its key is free."""
+        while self._asleep:
+            try:
+                bed = self._asleep.pop()
+            except IndexError:  # Another thread has just woken the last.
+                return
+            bed.release()
 
     def __getitem__(self, key: _K) -> _V:
         return self._data[key]
 
     def __setitem__(self, key: _K, value: _V) -> None:
-        with self._lock:
-            if self._busy:
-                self._wait_for(key)
-            self._data[key] = value
+        self._change(key, setitem, self._data, key, value)
 
     def __delitem__(self, key: _K) -> None:
-        with self._lock:
-            if self._busy:
-                self._wait_for(key)
-            del self._data[key]
+        self._change(key, delitem, self._data, key)
 
     def __contains__(self, key: object) -> bool:
         return key in self._data
@@ -348,10 +362,10 @@ class ConcurrentMap(MutableMapping[_K, _V]):
         return len(self._data)
 
     def __iter__(self) -> Iterator[_K]:
-        return iter(self.copy())
+        return iter(list(self._data))
 
     def __reversed__(self) -> Iterator[_K]:
-        return reversed(self.copy())
+        return reversed(list(self._data))
 
     def keys(self) -> KeysView[_K]:
         """Return the keys, as a set-like view.
@@ -409,28 +423,25 @@ class ConcurrentMap(MutableMapping[_K, _V]):
 
         Cost: O(1).
         """
-        with self._lock:
-            if self._busy:
-                self._wait_for(key)
-            if default is _MISSING:
-                return self._data.pop(key)
-            return self._data.pop(key, default)
+        if default is _MISSING:
+            return self._change(key, self._data.pop, key)
+        return self._change(key, self._data.pop, key, default)
 
     def popitem(self) -> tuple[_K, _V]:
         """Remove the key that was added last, and return it with its value.
 
-        An empty map raises KeyError.
+        If another thread adds one in that moment, it is the last but one. An empty
+        map raises KeyError.
 
         Cost: O(1).
         """
-        with self._lock:
-            while self._busy and self._data:
-                key = next(reversed(self._data))
-                self._wait_for(key)
-                # Another thread can have changed the map during a wait.
-                if self._data and key is next(reversed(self._data)):
-                    break
-            return self._data.popitem()
+        while True:
+            key = _last(self._data)
+            if key is _ABSENT:
+                raise KeyError("popitem(): the map is empty")
+            value = self._change(key, _pop_last, self._data, key)
+            if value is not _ABSENT:
+                return key, value
 
     def clear(self) -> None:
         """Remove every key that the map has now, one after another.
@@ -452,10 +463,7 @@ class ConcurrentMap(MutableMapping[_K, _V]):
             value = self._data.get(key, _ABSENT)
             if value is not _ABSENT:
                 return value
-            with self._lock:
-                if self._busy:
-                    self._wait_for(key)
-                return self._data.setdefault(key, default)
+            return self._change(key, self._data.setdefault, key, default)
 
         def update(self, items=(), /, **kwargs):
             """Set many keys, one after another, as dict.update does.
@@ -477,12 +485,9 @@ class ConcurrentMap(MutableMapping[_K, _V]):
 
         Cost: O(n).
         """
-        # Without the lock, a key whose own __eq__ runs during the copy could
-        # let another thread change the dict halfway.
-        with self._lock:
-            # Without the GIL, dict.copy() waits for a lock that it holds itself, if
-            # keys have been removed. Python ends that, on a busy machine after 0.1 s.
-            return dict(self._data)
+        # dict(self._data) is not one step if it has to compare two keys whose
+        # __eq__ is their own, since other threads can run meanwhile.
+        return dict(list(self._data.items()))
 
     def __or__[L, W](self, other: Mapping[L, W], /) -> dict[_K | L, _V | W]:
         if not isinstance(other, Mapping):
@@ -512,6 +517,19 @@ def _as_dict(items: Any, kwargs: dict[str, Any]) -> dict[Any, Any]:
     if isinstance(items, ConcurrentMap):
         items = items.copy()
     return dict(items, **kwargs)
+
+
+def _last(data: dict[Any, Any]) -> Any:
+    while True:
+        try:
+            return next(reversed(data), _ABSENT)
+        except RuntimeError:  # Another thread changed it between the two calls.
+            continue
+
+
+def _pop_last(data: dict[Any, Any], key: object) -> Any:
+    # Another thread can have changed the map before the key was free.
+    return data.pop(key, _ABSENT) if _last(data) is key else _ABSENT
 
 
 def _no_value(key: object) -> KeyError:
