@@ -99,7 +99,7 @@ class aloy.polling.Source(fetch=None, *, interval=None, timeout=None, idle_timeo
     def health(self)
     def latest(self)
     name: property
-    def push(self, value, *, at=None)
+    def push(self, value, *, at=None, age=None)
     def refresh(self, *, timeout=None)
     def refresh_async(self, *, timeout=None)
     def subscribe(self, callback, *, changed=False)

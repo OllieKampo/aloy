@@ -43,8 +43,8 @@ Proposed, where the design is silent:
 ## Commit points
 
 - [x] `feat(polling): keep the age that a fetched value comes with`
-- [ ] `feat(polling): push a value with its age`
+- [x] `feat(polling): push a value with its age`
 
 ## Next step
 
-Commit `push(age=)`.
+Finish the branch.

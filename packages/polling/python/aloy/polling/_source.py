@@ -34,7 +34,7 @@ from aloy.polling._clock import (
     check_seconds,
     fetch_here,
 )
-from aloy.polling._fetched import Fetched
+from aloy.polling._fetched import Fetched, check_age
 from aloy.polling._health import SourceHealth, Vitals
 from aloy.polling._reading import Reading, empty_reading, in_utc
 from aloy.polling._updates import Updates
@@ -69,6 +69,9 @@ class Held(NamedTuple):
     # How many values have come, and how many values and errors.
     number: int = 0
     news: int = 0
+    # The value was obtained no earlier than this. Not known, if it was pushed
+    # with its age, since nobody can say how long that took to get here.
+    floor: float = -math.inf
     # Whether the value was stale as it came.
     came_stale: bool = False
 
@@ -283,11 +286,12 @@ class Source(Generic[_T]):  # noqa: UP046
 
     New readings are stored, and followed, with:
 
-    - ``push(value, *, at=None)``: store a value as the new reading. ``at`` is
-      when it was obtained, a ``datetime`` with a time zone, and by default
-      now. So a value that was saved keeps its age when it is pushed again,
-      and is ignored if it is so old that it has expired. O(1), and one more
-      for each call that waits.
+    - ``push(value, *, at=None, age=None)``: store a value as the new reading,
+      obtained now, at ``at`` or ``age`` seconds ago. ``at`` is a ``datetime``
+      with a time zone, which a value that was saved brings along. ``age`` is
+      for a value from another machine, whose clock may not agree. Either
+      keeps the value's age, and one so old that it has expired is ignored.
+      O(1), and one more for each call that waits.
     - ``updates(*, changed=False)``: an async iterator over the readings, for
       one task. It gives the stored one first, and then each that comes: a
       new value, an error, or that a value has turned stale or expired, which
@@ -315,10 +319,14 @@ class Source(Generic[_T]):  # noqa: UP046
     Newer never loses to older. A push whose ``at`` is before that of the
     stored reading is ignored, and so is what comes of a fetch that began
     before a push, even if what was pushed has expired by then. A ``Fetched``
-    that is older than what is stored replaces nothing, though its fetch has
-    succeeded. A push ends no fetch and delays no poll. Callbacks wait for
-    a poller to start, and leaving its block first makes the calls for what
-    has come by then.
+    from before the stored value replaces nothing, though its fetch has
+    succeeded. Nor does a push with an ``age``, unless the stored value came
+    with one too: nobody knows how long a message took, so those keep the
+    order they come in.
+
+    A push ends no fetch and delays no poll. Callbacks wait for a poller to
+    start, and leaving its block first makes the calls for what has come by
+    then.
 
     ``get`` and ``refresh`` return once the fetch has ended, or ``timeout``
     seconds after the call, and the fetch then runs on for others. A push
@@ -620,8 +628,16 @@ class Source(Generic[_T]):  # noqa: UP046
                     raise self._too_late(timeout)
             return reading
 
-    def push(self, value: _T, *, at: datetime | None = None) -> None:
+    def push(
+        self, value: _T, *, at: datetime | None = None, age: float | None = None
+    ) -> None:
         """Store a value that arrived unasked as the new reading."""
+        if isinstance(value, Fetched):
+            raise TypeError(
+                f"source {self._name!r} was pushed a Fetched, which is for a fetch to "
+                f"return. Push the value with its age, as in source.push(value, "
+                f"age={value.age!r})"
+            )
         if inspect.isawaitable(value):
             if inspect.iscoroutine(value):
                 value.close()
@@ -630,20 +646,38 @@ class Source(Generic[_T]):  # noqa: UP046
                 "is not a value yet. Push what comes of it, as in "
                 "source.push(await client.read())"
             )
+        since = None
         if at is not None:
+            if age is not None:
+                raise TypeError(
+                    "push takes at or age, and was given both. Pass at for a time "
+                    "that this machine noted, and age for one that another did"
+                )
             at = in_utc(at)
+        elif age is not None:
+            since = round(check_age(age) * SECOND)
         with self._lock:
             held = self._held
             clock = held.clock
             now, wall = clock.now(), clock.wall()
             number = held.number + 1
             order: Order = (now, number)
+            floor: float = now
             arrived = now
-            if at is None or at >= wall:
+            if since is not None:
+                arrived -= since
+                at = wall - timedelta(microseconds=since // 1000)
+                if since > 0:
+                    order = (arrived, -1)
+                if arrived < held.floor:
+                    return
+                floor = -math.inf
+            elif at is None or at >= wall:
                 at = wall
             else:
                 arrived -= (wall - at) // _MICROSECOND * 1000
                 order = (arrived, -1)
+                floor = arrived
                 # Unless that is far from true by the other clock, which means
                 # that the system's was set back.
                 late = held.arrived + SECOND
@@ -654,9 +688,18 @@ class Source(Generic[_T]):  # noqa: UP046
             # The error of a fetch that began since then is still news.
             error = held.error if order < held.order else None
             order = max(order, held.order)
-            stale = (now - arrived) / SECOND >= self._fresh_for
-            news = held.news + 1
-            held = Held(clock, value, at, arrived, error, order, number, news, stale)
+            held = Held(
+                clock,
+                value,
+                at,
+                arrived,
+                error,
+                order,
+                number,
+                held.news + 1,
+                floor,
+                came_stale=(now - arrived) / SECOND >= self._fresh_for,
+            )
             if self._awaits_success and error is None:
                 self._note(held)
             self._change(held, PUSHED)
@@ -962,6 +1005,7 @@ class Source(Generic[_T]):  # noqa: UP046
                 clock=clock,
                 arrived=held.arrived + later,
                 order=(held.order[0] + later, held.order[1]),
+                floor=held.floor + later,
             )
             # What waits for the value to turn stale does so by its clock.
             self._tell(clock)

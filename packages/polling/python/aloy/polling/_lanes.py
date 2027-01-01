@@ -98,18 +98,22 @@ class Fetch:
                 order=self.began,
                 number=held.number + 1,
                 news=held.news + 1,
+                floor=self.began[0],
             )
         )
 
     def _came_old(self, fetched: Fetched[Any], held: Held, now: int) -> Held:
         """Give what to hold, given a value that was some seconds old."""
-        # Counted from before it was asked for, it is never said to be too new.
-        arrived = self.began[0] - round(fetched.age * SECOND)
-        if held.at is not None and arrived < held.arrived:
-            # Another copy of the upstream knew more. This one answered too.
+        age = round(fetched.age * SECOND)
+        if now - age < held.floor:
+            # It was older however long the reply took, so another copy of the
+            # upstream knew more. This one answered too. If that is not sure, as
+            # when the last reply was quicker, this one could be the newer.
             if held.error is None:
                 return held
             return held._replace(error=None, order=self.began, news=held.news + 1)
+        # Counted from before it was asked for, it is never said to be too new.
+        arrived = self.began[0] - age
         age = now - arrived
         return Held(
             self.clock,
@@ -119,6 +123,7 @@ class Fetch:
             order=self.began,
             number=held.number + 1,
             news=held.news + 1,
+            floor=arrived,
             came_stale=age / SECOND >= self.source._fresh_for,
         )
 
@@ -158,6 +163,7 @@ class Fetch:
             self.began,
             held.number,
             held.news + 1,
+            held.floor,
         )
 
     def _settle(

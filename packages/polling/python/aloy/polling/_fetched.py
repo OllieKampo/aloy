@@ -46,9 +46,9 @@ class Fetched(Generic[_T_co]):  # noqa: UP046
     Give the source a ``fresh_for`` that leaves room for the age. The default,
     two intervals, seldom does.
 
-    The source keeps the newer of this value and the one it holds, and the
-    fetch has succeeded either way. So nothing goes back in time when a
-    service answers from several copies, some of them behind the others.
+    One that is older than the value held, however long the reply took,
+    replaces nothing, and the fetch has succeeded all the same. So a service
+    can answer from several copies, some of them behind the others.
 
     A fetch that returns this does so each time, with ``age=0.0`` for a value
     that is new, or a type checker cannot tell what the source holds: it is
