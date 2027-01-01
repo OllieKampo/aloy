@@ -19,7 +19,7 @@ _V = TypeVar("_V")
 # functions end sooner than a thread can go to sleep and be woken.
 _LOOKS = 20
 
-# How long it then sleeps before it looks once more, if nobody wakes it. A wait for
+# How long it then sleeps before it looks once more, if nobody wakes it. A sleep on
 # a lock hides Ctrl-C until it ends on Windows, and now and then without the GIL.
 _NAP = 0.05
 
@@ -135,7 +135,7 @@ class ConcurrentMap(MutableMapping[_K, _V]):
     removed. Await ``asyncio.shield(task)``, so that a caller that is cancelled
     does not cancel it for the others.
 
-    The other calls do what a dict's do, and cost the same, except that:
+    The other calls do what a dict's do, in O(1) or O(n) as there, except that:
 
     - ``for key in map``, ``items()``, ``values()`` and ``==`` read a snapshot,
       so the map may change during a loop. O(n), also to start the loop.
@@ -151,10 +151,10 @@ class ConcurrentMap(MutableMapping[_K, _V]):
     steps, so ``map[key] += 1`` loses changes here as well.
 
     For short functions, a plain dict and a ``threading.Lock`` around each
-    change take a quarter of the time. Use the map where a function can be slow,
-    since it holds up one key and a lock holds up them all, or where the two
-    calls say best what you mean. For one number use an ``AtomicInt``, and for
-    settings that are replaced as a whole an ``AtomicRef``.
+    change take about a third of the time. Use the map where a function can be
+    slow, since it holds up one key and a lock holds up them all, or where the
+    two calls say best what you mean. For one number use an ``AtomicInt``, and
+    for settings that are replaced as a whole an ``AtomicRef``.
 
     An asyncio task may use the map as it would a dict. It holds up its event
     loop only while a thread runs a function on the same key.
