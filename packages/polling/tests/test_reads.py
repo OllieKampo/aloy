@@ -985,10 +985,12 @@ async def test_a_wait_ends_on_time_in_real_time(world: World) -> None:
     else:
         poller.__enter__()
     try:
-        began = time.perf_counter()
+        # The clock of an event loop's timers. On Windows with Python 3.12 it moves
+        # 16 ms at once, and a wait there may end that much early by any other.
+        began = time.monotonic()
         for name in ("get", "refresh"):
             assert (await world.call(source, name, timeout=0.05)).status == "empty"
-        assert 0.09 < time.perf_counter() - began < LIMIT
+        assert 0.09 < time.monotonic() - began < LIMIT
         # The longest wait there is, which some platforms cannot do in one go.
         get, refresh = (
             world.begin(source, name, timeout=1e9) for name in ("get", "refresh")
