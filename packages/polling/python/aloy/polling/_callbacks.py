@@ -17,7 +17,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, final
+from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, final
 
 from aloy.polling._clock import (
     SECOND,
@@ -30,6 +30,7 @@ from aloy.polling._clock import (
 from aloy.polling._reading import Reading, is_change
 
 if TYPE_CHECKING:
+    from aloy.polling._hook import FetchEvent
     from aloy.polling._source import Source
 
 log = logging.getLogger("aloy.polling")
@@ -194,20 +195,69 @@ class Subscription(Generic[_T]):  # noqa: UP046
             return
         self._last = reading
         try:
-            result = self._callback(reading)
-            if inspect.isawaitable(result):
-                if inspect.iscoroutine(result):
-                    result.close()
-                raise TypeError(
-                    f"the callback returned an awaitable, {result!r}, which nothing "
-                    "awaits. Iterate over source.updates() instead"
-                )
+            _call_back(self._callback, reading, "Iterate over source.updates() instead")
         except BaseException as error:
             log.exception("a callback of source %r raised", self._source.name)
-            # Ctrl-C and sys.exit() are meant for the program.
-            on_main = threading.current_thread() is threading.main_thread()
-            if on_main and isinstance(error, KeyboardInterrupt | SystemExit):
+            if _is_for_the_program(error):
                 raise
+
+
+class Hook:
+    """A poller's ``on_fetch``, and the events that wait for it.
+
+    The lock of its caller guards what waits.
+    """
+
+    def __init__(self, function: Callable[[FetchEvent], object]) -> None:
+        self.function = function
+        self.waiting: deque[FetchEvent] = deque()
+        # It has lost an event, and that is logged, since none last waited.
+        self.behind = self.warned = False
+
+    def _call(self, caller: Caller, moves: int) -> None:
+        """Call it with the oldest event that waits."""
+        with caller.changed:
+            event = self.waiting.popleft()
+            warn = self.behind and not self.warned
+            self.warned = self.behind
+            if not self.waiting:
+                self.behind = self.warned = False
+        if warn:
+            log.warning(
+                "on_fetch is %d fetches behind, so it loses the oldest. Let it do "
+                "less, or hand each event on, as to a queue, and return",
+                BACKLOG,
+            )
+        try:
+            _call_back(self.function, event, "Give the event to a task instead")
+        except BaseException as error:
+            log.exception("on_fetch raised for source %r", event.source.name)
+            if _is_for_the_program(error):
+                raise
+
+
+def _call_back[N](callback: Callable[[N], object], news: N, instead: str) -> None:
+    result = callback(news)
+    if inspect.isawaitable(result):
+        if inspect.iscoroutine(result):
+            result.close()
+        raise TypeError(
+            f"the callback returned an awaitable, {result!r}, which nothing awaits. "
+            f"{instead}"
+        )
+
+
+def _is_for_the_program(error: BaseException) -> bool:
+    """Return whether it is Ctrl-C or sys.exit(), on the program's own thread."""
+    on_main = threading.current_thread() is threading.main_thread()
+    return on_main and isinstance(error, KeyboardInterrupt | SystemExit)
+
+
+class Turn(Protocol):
+    """What a caller calls: a subscription, or its hook."""
+
+    def _call(self, caller: Caller, moves: int) -> None:
+        """Call back with the oldest that waits, unless the turn is void."""
 
 
 class Call:
@@ -223,17 +273,25 @@ class Call:
 class Caller:
     """Calls a poller's callbacks, one at a time, in the order readings came.
 
-    It also notices when a value turns stale or expires, for those sources.
+    It calls the hook in the same way, for each fetch that has ended. It also
+    notices when a value turns stale or expires, for sources with callbacks.
     """
 
-    def __init__(self, clock: Clock) -> None:
+    def __init__(
+        self, clock: Clock, on_fetch: Callable[[FetchEvent], object] | None = None
+    ) -> None:
         self.clock = clock
+        self.hook = None if on_fetch is None else Hook(on_fetch)
         self.by_hand = clock if isinstance(clock, HandClock) else None
         # Taken by who holds a source's lock, and never the other way round.
         self.changed = threading.Condition()
         # The turns to call back, as a heap: the number of a reading, how often
-        # its subscription had moved by then, and the subscription.
-        self.waiting: list[tuple[int, int, Subscription[Any]]] = []
+        # its subscription had moved by then, and the subscription. The hook's
+        # are numbered with them, and it never moves.
+        self.waiting: list[tuple[int, int, Turn]] = []
+        # Those from before every source was there, when an older reading may be
+        # yet to come from another. None from then on.
+        self.early: list[tuple[int, int, Turn]] | None = []
         # When a source's value may be too old to be fresh, or to be kept, as a
         # heap. Each has one entry, which is put off when it falls due if a newer
         # value has come.
@@ -250,14 +308,42 @@ class Caller:
         if self.by_hand is not None:
             self.by_hand.drive(self)
 
+    def begin(self) -> None:
+        """Call back from now on, now that every source is there."""
+        with self.changed:
+            early, self.early = self.early, None
+            for turn in early or ():
+                self._add(turn)
+
     def post(self, number: int, moves: int, subscription: Subscription[Any]) -> None:
         """Have a subscription called, for a reading that waits in it."""
         with self.changed:
             if self.stopped:
                 # The reading waits for the next poller.
                 return
-            heapq.heappush(self.waiting, (number, moves, subscription))
-            self._begin_call()
+            turn = (number, moves, subscription)
+            if self.early is None:
+                self._add(turn)
+            else:
+                self.early.append(turn)
+
+    def _add(self, turn: tuple[int, int, Turn]) -> None:
+        heapq.heappush(self.waiting, turn)
+        self._begin_call()
+
+    def tell(self, event: FetchEvent) -> None:
+        """Have the hook called, if there is one, for a fetch that has ended."""
+        with self.changed:
+            if self.hook is None or self.stopped:
+                return
+            waiting = self.hook.waiting
+            waiting.append(event)
+            if len(waiting) > BACKLOG:
+                # Each turn goes to the oldest that waits, so this needs no other.
+                waiting.popleft()
+                self.hook.behind = True
+            else:
+                self._add((next(_arrivals), 0, self.hook))
 
     def expect(self, source: Source[Any], due: int) -> None:
         """Look at a source again by that time, for a value that grows too old."""
@@ -293,16 +379,16 @@ class Caller:
         with self.changed:
             if not self.waiting:
                 return
-            _, moves, subscription = heapq.heappop(self.waiting)
+            _, moves, turn = heapq.heappop(self.waiting)
             by_hand = self.by_hand
             call = Call(None if by_hand is None else Sleeper(by_hand, self))
             self.call = call
-        self.context.copy().run(self._call, call, moves, subscription)
+        self.context.copy().run(self._call, call, moves, turn)
 
-    def _call(self, call: Call, moves: int, subscription: Subscription[Any]) -> None:
+    def _call(self, call: Call, moves: int, turn: Turn) -> None:
         fetch_here.set(call)
         try:
-            subscription._call(self, moves)
+            turn._call(self, moves)
         finally:
             call.running = False
             self._end_call(call)
@@ -342,8 +428,10 @@ class Caller:
 class ThreadCaller(Caller):
     """Calls back on a thread of its own, which starts when it is needed."""
 
-    def __init__(self, clock: Clock) -> None:
-        super().__init__(clock)
+    def __init__(
+        self, clock: Clock, on_fetch: Callable[[FetchEvent], object] | None = None
+    ) -> None:
+        super().__init__(clock, on_fetch)
         self.thread: threading.Thread | None = None
         # The manual clock counts this as awake, for all that waits at once: a
         # callback that is asleep holds up the others, which must not hold it.
@@ -411,8 +499,13 @@ class ThreadCaller(Caller):
 class LoopCaller(Caller):
     """Calls back on an event loop, with a turn for the rest after each call."""
 
-    def __init__(self, clock: Clock, loop: asyncio.AbstractEventLoop) -> None:
-        super().__init__(clock)
+    def __init__(
+        self,
+        clock: Clock,
+        on_fetch: Callable[[FetchEvent], object] | None,
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
+        super().__init__(clock, on_fetch)
         self.loop = loop
         self.timer: asyncio.TimerHandle | None = None
         # A turn has been asked for.
@@ -439,10 +532,10 @@ class LoopCaller(Caller):
         if self.timer is not None:
             self.timer.cancel()
 
-    def _call(self, call: Call, moves: int, subscription: Subscription[Any]) -> None:
+    def _call(self, call: Call, moves: int, turn: Turn) -> None:
         if self.by_hand is not None:
             self.by_hand.enter()
-        super()._call(call, moves, subscription)
+        super()._call(call, moves, turn)
 
     def _begin_call(self) -> None:
         # The loop may have closed, and its callbacks with it.

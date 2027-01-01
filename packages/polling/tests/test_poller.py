@@ -980,7 +980,10 @@ def test_a_program_ends_beside_a_fetch_that_does_not(fetches: str, leave: bool) 
     done = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, timeout=LIMIT
     )
-    assert (done.returncode, done.stderr) == (0, b"")
+    # Most run out of time, which is logged, and nothing else goes wrong.
+    told = b"source 'fetch' has started to fail: TimeoutError("
+    lines = done.stderr.splitlines()
+    assert (done.returncode, [line for line in lines if told not in line]) == (0, [])
 
 
 @pytest.mark.parametrize("fetches", ["def", "async def"])

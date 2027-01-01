@@ -9,6 +9,8 @@ True
 """
 
 from aloy.polling._core import __version__
+from aloy.polling._health import Health, SourceHealth
+from aloy.polling._hook import FetchEvent
 from aloy.polling._manual_clock import ManualClock
 from aloy.polling._poller import Poller
 from aloy.polling._reading import EmptyReadingError, Reading
@@ -16,9 +18,12 @@ from aloy.polling._source import Source
 
 __all__ = [
     "EmptyReadingError",
+    "FetchEvent",
+    "Health",
     "ManualClock",
     "Poller",
     "Reading",
     "Source",
+    "SourceHealth",
     "__version__",
 ]

@@ -7,6 +7,7 @@ import atexit
 import itertools
 import threading
 from asyncio import _get_running_loop
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
 from functools import partial
@@ -15,9 +16,11 @@ from typing import Any, Self, final
 
 from aloy.polling._callbacks import LoopCaller, ThreadCaller
 from aloy.polling._clock import REAL_CLOCK, Clock, fetch_here
+from aloy.polling._health import Health, SourceHealth
+from aloy.polling._hook import FetchEvent
 from aloy.polling._lanes import Lane, LoopLane, ThreadLane
 from aloy.polling._manual_clock import ManualClock
-from aloy.polling._source import Ear, NoFetcher, Source
+from aloy.polling._source import Ear, NoFetcher, Source, is_async
 from aloy.polling._waits import Wait, check_timeout, refuse_to_block
 
 
@@ -74,8 +77,11 @@ class Poller:
     ...     poller.wait_until_ready(timeout=5.0)
     True
 
-    - ``Poller(*sources, clock=None)``: ``clock`` is a ``ManualClock``, for a
-      test that moves time by hand.
+    - ``Poller(*sources, clock=None, on_fetch=None)``: ``clock`` is a
+      ``ManualClock``, for a test that moves time by hand. ``on_fetch`` is
+      called with a ``FetchEvent`` for each fetch that finishes, for a
+      program's metrics. It is called as a callback is, and like one it must be
+      quick: when 1,000 events wait for it, it loses the oldest.
     - ``wait_until_ready(timeout)``: block until every source has a value,
       fresh or stale, and return ``True``, or ``False`` if one still has none
       after ``timeout`` seconds or when the poller stops. The ``latest()`` of
@@ -84,6 +90,8 @@ class Poller:
       sources.
     - ``wait_until_ready_async(timeout)``: the same, awaited. Use it on a
       running event loop, where the other raises ``RuntimeError``.
+    - ``health()``: how every source is doing, as a ``Health``, for a probe or a
+      dashboard. It is no read of any source. O(n).
     - ``add(source)``: run a source as well. If the poller is running, that
       begins at once. A source that it has already is left as it is. O(log n).
     - ``remove(source)``: run a source no longer, or raise ``KeyError`` if the
@@ -109,16 +117,25 @@ class Poller:
     loop. Its sources keep what they hold meanwhile.
 
     What code asked for with ``source.subscribe`` is called back on one more
-    thread, or on the loop of ``async with``. Leaving the block waits for the
-    calls that are left, so a callback that hangs holds it up, and so it does
-    the end of a program that never leaves the block.
+    thread, or on the loop of ``async with``, and so is ``on_fetch``. Leaving
+    the block waits for the calls that are left, so a callback that hangs holds
+    it up, and so it does the end of a program that never leaves the block.
+
+    The ``aloy.polling`` logger has one warning when a source starts to fail, and
+    one line when it recovers, however many fetches fail in between. A poll that
+    works logs nothing.
 
     One poller at a time runs a source: a second raises ``RuntimeError``.
     Share the sources between threads, and enter and leave the poller in one.
     It owns threads and tasks, so it does not pickle or copy.
     """
 
-    def __init__(self, *sources: Source[Any], clock: ManualClock | None = None) -> None:
+    def __init__(
+        self,
+        *sources: Source[Any],
+        clock: ManualClock | None = None,
+        on_fetch: Callable[[FetchEvent], object] | None = None,
+    ) -> None:
         for source in sources:
             _check_source(source)
         if clock is not None and not isinstance(clock, ManualClock):
@@ -126,6 +143,9 @@ class Poller:
                 f"clock must be a ManualClock, but was {clock!r}. "
                 "Leave it out to poll in real time"
             )
+        if on_fetch is not None:
+            _check_hook(on_fetch)
+        self._on_fetch = on_fetch
         # Each has a rank, by which those that are due at one moment go first.
         self._ranks = itertools.count()
         self._sources = dict(zip(dict.fromkeys(sources), self._ranks, strict=False))
@@ -145,7 +165,7 @@ class Poller:
         self._stay: AbstractAsyncContextManager[None] | None = None
 
     def __enter__(self) -> Self:
-        self._start(ThreadCaller(self._clock))
+        self._start(ThreadCaller(self._clock, self._on_fetch))
         return self
 
     def __exit__(
@@ -157,7 +177,8 @@ class Poller:
         self._stop()
 
     async def __aenter__(self) -> Self:
-        self._start(LoopCaller(self._clock, asyncio.get_running_loop()))
+        loop = asyncio.get_running_loop()
+        self._start(LoopCaller(self._clock, self._on_fetch, loop))
         try:
             assert self._loop is not None
             self._stay = self._loop.running()
@@ -233,6 +254,22 @@ class Poller:
                 if not await wait.pause():
                     return is_ready() is True
             return ready
+
+    def health(self) -> Health:
+        """Return how every source is doing, which is no read of any."""
+        with self._lock:
+            sources = list(self._sources)
+        ready = all(not source._is_empty(source._held) for source in sources)
+        named: dict[str, SourceHealth] = {}
+        # How many had each name before.
+        seen: Counter[str] = Counter()
+        for source in sources:
+            name = source._name
+            while name in named:
+                seen[source._name] += 1
+                name = f"{source._name} ({seen[source._name] + 1})"
+            named[name] = source.health()
+        return Health(ready=ready, sources=named)
 
     @contextmanager
     def _until_ready(
@@ -316,6 +353,7 @@ class Poller:
                 # All, before any fetch starts, since it may ask for another.
                 for source, rank in self._sources.items():
                     self._take(source, rank)
+                caller.begin()
                 self._open_lanes()
                 self._taking = True
         except BaseException:
@@ -330,7 +368,8 @@ class Poller:
         source._attach(self._caller)
         lane: Lane | None = None
         if source._fetch is None:
-            source._fetcher = NoFetcher()
+            with source._lock:
+                source._join(NoFetcher())
         elif source._is_async:
             lane = self._loop = self._loop or LoopLane(self._clock)
         else:
@@ -420,4 +459,18 @@ def _check_source(source: object) -> None:
         raise TypeError(
             f"a Poller runs Source objects, but was given {source!r}. Wrap a fetch "
             "function as Source(read_battery, interval=10.0)"
+        )
+
+
+def _check_hook(on_fetch: Any) -> None:
+    if not callable(on_fetch):
+        raise TypeError(
+            f"on_fetch must be a function of a FetchEvent, but was {on_fetch!r}. "
+            "Pass one, as in Poller(battery, on_fetch=record)"
+        )
+    if is_async(on_fetch):
+        raise TypeError(
+            f"on_fetch is an async function, {on_fetch!r}, and is called with "
+            "nothing to await it. Pass a plain one, which can put the event on a "
+            "queue for a task"
         )

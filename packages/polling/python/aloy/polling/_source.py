@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import functools
 import inspect
+import logging
 import math
 import threading
 import weakref
 from asyncio import _get_running_loop
 from collections import deque
 from collections.abc import Callable, Coroutine, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
 from enum import Enum
 from fractions import Fraction
@@ -34,12 +35,16 @@ from aloy.polling._clock import (
     check_seconds,
     fetch_here,
 )
+from aloy.polling._health import SourceHealth, Vitals
 from aloy.polling._reading import Reading, empty_reading, in_utc
 from aloy.polling._updates import Updates
 from aloy.polling._waits import Wait, check_max_age, check_timeout, refuse_to_block
 
 if TYPE_CHECKING:
+    from aloy.polling._health import _State
     from aloy.polling._lanes import Fetch
+
+log = logging.getLogger("aloy.polling")
 
 # Not `class Source[T]`, for the reason that _reading.py gives.
 _T = TypeVar("_T")
@@ -294,6 +299,9 @@ class Source(Generic[_T]):  # noqa: UP046
       poller runs. With no ``fetch``, one that is made after that waits for the
       next push. It is also an async context manager, which closes it. O(1) for
       each reading.
+    - ``health()``: how the source is doing, as a ``SourceHealth``: whether its
+      fetches work, since when, and how many have failed in a row. It is no
+      read, so monitoring does not keep a source awake. O(1).
     - ``subscribe(callback, *, changed=False)``: call ``callback(reading)`` for
       the stored reading and then for each that comes, as with ``updates`` but
       for every one, as it was when it came. The poller calls back on a thread
@@ -406,6 +414,8 @@ class Source(Generic[_T]):  # noqa: UP046
         # None for a source whose values are all pushed.
         self._fetch: Any = fetch
         self._interval = self._timeout = math.inf
+        # The interval in nanoseconds, by which to count polls.
+        self._every = 1
         # How long with no read it is polled for, in nanoseconds.
         self._idle_after: int | None = None
         # The least time from one fetch to the next, in nanoseconds.
@@ -431,6 +441,7 @@ class Source(Generic[_T]):  # noqa: UP046
             )
         else:
             self._interval = self._timeout = _seconds("interval", interval)
+            self._every = max(1, round(self._interval * SECOND))
             if timeout is not None:
                 self._timeout = _seconds("timeout", timeout)
             if idle_timeout is not None:
@@ -459,7 +470,7 @@ class Source(Generic[_T]):  # noqa: UP046
         if name is None:
             name = "pushed" if fetch is None else _name_of(fetch)
         self._name = name
-        self._is_async = fetch is not None and _is_async(fetch)
+        self._is_async = fetch is not None and is_async(fetch)
         self._held = Held(REAL_CLOCK)
         # Held to change what the source holds or who runs it, never to read.
         self._lock = threading.Lock()
@@ -484,6 +495,17 @@ class Source(Generic[_T]):  # noqa: UP046
         self._asleep = False
         # The streams that are open, which keep it from sleeping.
         self._streams: dict[object, weakref.ref[Updates[_T]]] = {}
+        # What is asked of its health. A read of it takes no lock either.
+        self._vitals = Vitals(REAL_CLOCK.wall())
+        # How long the latest fetch took, in nanoseconds.
+        self._took: int | None = None
+        # A success would change its state, so it is to be noted. Most do not,
+        # and cost a poll nothing.
+        self._awaits_success = False
+        # What to log once no lock is held: a level, a message and its detail.
+        self._unsaid: deque[tuple[int, str, object]] = deque()
+        # A thread is logging that, and goes on until there is no more.
+        self._reporting = False
 
     @property
     def name(self) -> str:
@@ -605,8 +627,12 @@ class Source(Generic[_T]):  # noqa: UP046
             error = held.error if order < held.order else None
             order = max(order, held.order)
             held = Held(clock, value, at, arrived, error, order, number, held.news + 1)
+            if self._awaits_success and error is None:
+                self._note(held)
             is_fresh = (now - arrived) / SECOND < self._fresh_for
             self._change(held, Pushed.FRESH if is_fresh else Pushed.STALE)
+        if self._unsaid:
+            self._report()
 
     def updates(self, *, changed: bool = False) -> Updates[_T]:
         """Return an async iterator over the readings, from the stored one."""
@@ -622,7 +648,7 @@ class Source(Generic[_T]):  # noqa: UP046
                 f"callback must be a function of a reading, but was {callback!r}. "
                 "Pass one, as in source.subscribe(lambda reading: print(reading))"
             )
-        if _is_async(callback):
+        if is_async(callback):
             raise TypeError(
                 f"callback is an async function, {callback!r}, and is called with "
                 "nothing to await it. Use `async for reading in source.updates()`"
@@ -634,6 +660,17 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._publish([subscription])
         self._touch()
         return subscription
+
+    def health(self) -> SourceHealth:
+        """Return how the source is doing, which is no read of it."""
+        vitals, took = self._vitals, self._took
+        return SourceHealth(
+            state=vitals.state,
+            since=vitals.since,
+            consecutive_failures=self._failures(vitals),
+            last_error=vitals.last_error,
+            last_duration=None if took is None else took / SECOND,
+        )
 
     @contextmanager
     def _watching(
@@ -953,6 +990,36 @@ class Source(Generic[_T]):  # noqa: UP046
             if due is not None:
                 caller.expect(self, due)
 
+    def _join(self, fetcher: Fetcher, stuck: int | None = None) -> None:
+        """Begin to be run by a poller. The caller holds the lock."""
+        self._fetcher = fetcher
+        self._note(self._held, stuck)
+
+    def _report(self) -> None:
+        """Log that it has started to fail, or recovered, if it has.
+
+        The caller holds no lock, since a log can have handlers of any kind. One
+        thread at a time does this, or a recovery could be logged before the
+        failure. A handler that raises must not end the thread that polls.
+        """
+        with self._lock:
+            if self._reporting:
+                return
+            self._reporting = True
+        try:
+            while True:
+                with self._lock:
+                    if not self._unsaid:
+                        self._reporting = False
+                        return
+                    level, message, detail = self._unsaid.popleft()
+                with suppress(Exception):
+                    log.log(level, message, self._name, detail)
+        except BaseException:
+            # Ctrl-C, on the program's own thread.
+            self._reporting = False
+            raise
+
     def _part(self) -> None:
         """Release every call that waits, because the poller is to stop."""
         with self._lock:
@@ -961,7 +1028,62 @@ class Source(Generic[_T]):  # noqa: UP046
                 self._stops += 1
                 self._asleep = False
                 self._streams.clear()
+                self._note(self._held)
                 self._tell(None)
+
+    def _sleep(self, asleep: bool) -> None:
+        """Note whether its polls have stopped. The caller holds the lock."""
+        self._asleep = asleep
+        self._note(self._held)
+
+    def _state(self, held: Held) -> _State:
+        """Return the state that it is in if this is what it holds."""
+        if self._fetcher is None:
+            return "stopped"
+        if self._asleep:
+            return "idle"
+        if held.error is not None:
+            return "failing"
+        return "ok" if held.number > 0 else "starting"
+
+    def _failures(self, vitals: Vitals, ago: int = 0) -> int:
+        """Return how many fetches have failed in a row, polls missed included.
+
+        That is of the polls due by now, or by so many nanoseconds ago.
+        """
+        if vitals.stuck is None:
+            return vitals.failures
+        since = self._held.clock.now() - ago - vitals.stuck
+        return vitals.failures + max(0, since // self._every)
+
+    def _note(
+        self,
+        held: Held,
+        stuck: int | None = None,
+        error: BaseException | None = None,
+    ) -> None:
+        """Note how the source is doing, now that it holds this.
+
+        With an error, a fetch has failed. The caller holds the lock.
+        """
+        was, state = self._vitals, self._state(held)
+        # It holds an error for as long as its fetches fail. One that a push has
+        # made old news is not held, and does not count.
+        fails, failures = held.error is not None, self._failures(was)
+        if fails and failures == 0:
+            message = "source %r has started to fail: %r"
+            self._unsaid.append((logging.WARNING, message, error))
+        elif failures > 0 and not fails:
+            message = "source %r has recovered. Its failures in a row were %d"
+            self._unsaid.append((logging.INFO, message, failures))
+        self._vitals = Vitals(
+            was.since if state == was.state else held.clock.wall(),
+            state,
+            failures + (error is not None) if fails else 0,
+            was.last_error if error is None else error,
+            stuck if fails else None,
+        )
+        self._awaits_success = fails or state == "starting"
 
     def _listen(self, ear: Ear) -> None:
         with self._lock:
@@ -1030,7 +1152,8 @@ def _unbound(fetch: Callable[..., Any]) -> Callable[..., Any]:
     return fetch
 
 
-def _is_async(fetch: Callable[..., Any]) -> bool:
+def is_async(fetch: Callable[..., Any]) -> bool:
+    """Return whether calling it gives a coroutine."""
     fetch = _unbound(fetch)
     # An object can be called as an async def too, by its class's method.
     return inspect.iscoroutinefunction(fetch) or inspect.iscoroutinefunction(

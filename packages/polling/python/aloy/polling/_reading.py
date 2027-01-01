@@ -201,7 +201,7 @@ class Reading(Generic[_T_co]):  # noqa: UP046
         if not isinstance(other, Reading):
             return NotImplemented
         return self._members() == other._members() and (
-            _comparable(self._error) == _comparable(other._error)
+            comparable(self._error) == comparable(other._error)
         )
 
     def __hash__(self) -> int:
@@ -261,7 +261,7 @@ def is_change(last: Reading[Any], new: Reading[Any]) -> bool:
     if last._status != new._status:
         return True
     try:
-        if _comparable(last._error) != _comparable(new._error):
+        if comparable(last._error) != comparable(new._error):
             return True
         if new._status == "empty" or new._value is last._value:
             return False
@@ -271,10 +271,10 @@ def is_change(last: Reading[Any], new: Reading[Any]) -> bool:
         return True
 
 
-def _comparable(part: object) -> object:
+def comparable(part: object) -> object:
     """Give an error as its type and arguments, and so any error in those."""
     if isinstance(part, BaseException):
-        return type(part), _comparable(part.args)
+        return type(part), comparable(part.args)
     if isinstance(part, list | tuple):
-        return type(part), [_comparable(each) for each in part]
+        return type(part), [comparable(each) for each in part]
     return part

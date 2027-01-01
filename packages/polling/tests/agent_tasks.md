@@ -463,3 +463,119 @@ time.sleep(0.4)
 assert len(asked) == total, "it stops with the block"
 print("pass")
 ```
+
+## 7. A service that says how its upstreams are
+
+A service depends on several other servers, and whoever runs it must see
+which of them works. Write `Watch(upstreams, every, count)`, a context
+manager. `upstreams` is a dict from a name to a function with no arguments,
+which returns that server's latest value and can raise or never return. Each
+is called every `every` seconds, and one that takes longer than that has
+failed.
+
+- `watch.value(name)` returns the latest value at once, or `None`.
+- `watch.ready()` says whether every server has given a value so far, for the
+  load balancer. A server that fails after that changes nothing.
+- `watch.down(limit)` returns the set of names of those that have failed
+  `limit` times in a row or more, up to now. One that never returns fails
+  again each time that it should have been called.
+- `watch.page()` returns a JSON text for a status page: an object from each
+  name to an object with `works`, `true` or `false`, and `error`, the message
+  of the latest failure or `null` if there was none.
+- `count(name, seconds, worked)` is called for each call of a server that has
+  ended, or has run out of time, for the service's metrics. If it raises, all
+  else goes on.
+
+An outage puts one line in the log for a server, and not one for each call.
+
+```python
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+
+from solution import Watch
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+lines: list[str] = []
+
+
+class Handler(logging.Handler):
+    def emit(self, record):
+        if record.levelno >= logging.WARNING and "battery" in record.getMessage():
+            lines.append(record.getMessage())
+
+
+logging.getLogger().addHandler(Handler())
+down, hung, hangs = False, threading.Event(), False
+counted: list[tuple[str, float, bool]] = []
+calls = 0
+
+
+def battery():
+    global calls
+    calls += 1
+    if down:
+        raise ConnectionError("no route")
+    return 81.5
+
+
+def pose():
+    if hangs:
+        hung.wait()
+    time.sleep(0.02)
+    return (1.0, 2.0)
+
+
+def count(name, seconds, worked):
+    counted.append((name, seconds, worked))
+    if name == "pose":
+        raise ValueError("no such metric")
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+with Watch({"battery": battery, "pose": pose}, every=0.1, count=count) as watch:
+    until(watch.ready)
+    assert watch.value("battery") == 81.5
+    assert watch.value("pose") == (1.0, 2.0)
+    assert watch.down(1) == set()
+    page = json.loads(watch.page())
+    assert page["battery"] == {"works": True, "error": None}
+    time.sleep(0.5)
+
+    down = True
+    until(lambda: watch.down(5) == {"battery"})
+    assert watch.ready() and watch.value("battery") == 81.5
+    page = json.loads(watch.page())
+    assert page["battery"]["works"] is False
+    assert "no route" in page["battery"]["error"]
+    assert page["pose"] == {"works": True, "error": None}
+    assert len(lines) == 1
+
+    down, hangs = False, True
+    until(lambda: watch.down(1) == {"pose"})
+    until(lambda: watch.down(5) == {"pose"})
+    assert json.loads(watch.page())["battery"]["works"] is True
+    hung.set()
+    hangs = False
+    until(lambda: watch.down(1) == set())
+    assert len(lines) == 1
+
+seen = {name: [each for each in counted if each[0] == name] for name in page}
+assert abs(len(seen["battery"]) - calls) <= 1
+assert sum(not worked for _, _, worked in seen["battery"]) >= 5
+timed_out = [seconds for _, seconds, worked in seen["pose"] if not worked]
+assert 1 <= len(timed_out) <= 2
+assert all(0.09 < seconds < 0.5 for seconds in timed_out)
+assert all(0.015 < seconds < 0.1 for _, seconds, worked in seen["pose"] if worked)
+print("pass")
+```
