@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import (
     Callable,
     ItemsView,
@@ -26,9 +25,9 @@ _V = TypeVar("_V")
 # functions end sooner than a thread can go to sleep and be woken.
 _LOOKS = 20
 
-# How long it then sleeps before it looks once more. On Windows, a wait for a lock
-# hides Ctrl-C until it ends.
-_NAP = 0.05 if sys.platform == "win32" else None
+# How long it then sleeps before it looks once more, if nobody wakes it. A wait for
+# a lock hides Ctrl-C until it ends on Windows, and now and then without the GIL.
+_NAP = 0.05
 
 
 class _Missing:
@@ -290,10 +289,11 @@ class ConcurrentMap(MutableMapping[_K, _V]):
         looks = _LOOKS
         while key in busy:
             if looks:
-                looks -= 1
                 try:
                     self._lock.release()
-                    sleep(0)
+                    while looks and key in busy:
+                        looks -= 1
+                        sleep(0)
                 finally:
                     self._lock.acquire()
                 continue
@@ -447,7 +447,9 @@ class ConcurrentMap(MutableMapping[_K, _V]):
         # Without the lock, a key whose own __eq__ runs during the copy could
         # let another thread change the dict halfway.
         with self._lock:
-            return self._data.copy()
+            # Without the GIL, dict.copy() waits for a lock that it holds itself, if
+            # keys have been removed. Python ends that, on a busy machine after 0.1 s.
+            return dict(self._data)
 
     def __or__[L, W](self, other: Mapping[L, W], /) -> dict[_K | L, _V | W]:
         if not isinstance(other, Mapping):

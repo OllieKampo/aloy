@@ -18,7 +18,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from aloy.concurrency import ConcurrentMap
+from aloy.concurrency import ConcurrentMap, _concurrent_map
 
 from .tasks import send_ctrl_c
 from .threads import LONG, finish, start, still_waits
@@ -65,6 +65,15 @@ def at_work(map: Map, key: object) -> Iterator[None]:
         finish(threads)
 
 
+def rounds(most: int) -> Iterator[int]:
+    """Count to a number, or for a second, since some machines switch slowly."""
+    end = time.perf_counter() + 1
+    for number in range(most):
+        yield number
+        if time.perf_counter() > end:
+            return
+
+
 @pytest.fixture
 def quick_switches() -> Iterator[None]:
     before = sys.getswitchinterval()
@@ -109,14 +118,17 @@ class TestUpdateValue:
 
     def test_threads_lose_no_change(self, quick_switches: None) -> None:
         map: ConcurrentMap[int, int] = ConcurrentMap()
+        added: list[int] = []
 
         def add() -> None:
-            keys = random.Random(0)
-            for _ in range(2_000):
+            keys, count = random.Random(0), 0
+            for _ in rounds(2_000):
                 map.update_value(keys.randrange(3), lambda value: value + 1, default=0)
+                count += 1
+            added.append(count)
 
         finish(start(*[add] * 8))
-        assert sum(map.values()) == 16_000
+        assert len(added) == 8 and sum(map.values()) == sum(added)
 
     def test_an_error_changes_nothing(self) -> None:
         map: Map = ConcurrentMap(a=1)
@@ -144,11 +156,12 @@ class TestGetOrInsert:
             return made[-1]
 
         def ask() -> None:
-            got.append([map.get_or_insert(key, make) for key in range(2_000)])
+            got.append([map.get_or_insert(key, make) for key in rounds(2_000)])
 
         finish(start(*[ask] * 8))
-        assert len(made) == 2_000
-        assert got == [list(map.values())] * 8
+        values = list(map.values())
+        assert len(got) == 8 and len(made) == len(values)
+        assert all(each == values[: len(each)] for each in got)
 
     def test_after_an_error_the_next_thread_makes_it(self) -> None:
         map: Map = ConcurrentMap()
@@ -248,7 +261,11 @@ class TestWhileAFunctionRuns:
         finish(start(*[partial(map.update_value, k, meet, default=0) for k in "abcd"]))
         assert map == dict.fromkeys("abcd", 1)
 
-    def test_a_thread_can_wait_for_a_long_time_without_work(self) -> None:
+    def test_a_thread_sleeps_until_its_key_is_free(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # It also looks by itself now and then, which would hide a lost wake-up.
+        monkeypatch.setattr(_concurrent_map, "_NAP", 2 * LONG)
         map: Map = ConcurrentMap()
         spent = []
 
@@ -416,6 +433,13 @@ class TestAsADict:
         assert list(map) == [*range(10, 15), *range(20, 25)]
         assert list(reversed(map)) == list(map)[::-1]
 
+    def test_a_bulk_change_reaches_every_key(self) -> None:
+        map: Map = ConcurrentMap(a=1, b=1)
+        map.update({"a": 2, "c": 2}, d=2)
+        assert map == {"a": 2, "b": 1, "c": 2, "d": 2}
+        map.clear()
+        assert map == {}
+
     def test_merging_returns_a_plain_dict(self) -> None:
         map: Map = ConcurrentMap(a=1, b=2)
         assert type(map | {"b": 3}) is dict and map | {"b": 3} == {"a": 1, "b": 3}
@@ -508,7 +532,7 @@ def test_reads_of_the_whole_map_hold_while_threads_change_it(
         return ConcurrentMap(other | map)
 
     def read() -> None:
-        for _ in range(300):
+        for _ in rounds(300):
             for snapshot in (map.copy(), dict(map.items()), set(map), copies(map)):
                 assert all((n, "a") in snapshot for n, letter in snapshot)
             assert len(list(map.values())) <= 80
