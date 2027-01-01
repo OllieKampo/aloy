@@ -124,10 +124,10 @@ def derive(
     - ``get`` fetches the inputs that are too old, and ``refresh`` all of
       them. They wait once, for the last to end.
     - ``updates``, ``subscribe`` and ``wait_for`` hear of each change of an
-      input, one that turns stale or fails included. The function then runs
-      where the callback does, on the poller. One empty reading after another
-      with the same error is told once. The first two are open demand for the
-      inputs, and all reads count as reads of them, for their
+      input, one that turns stale or fails included. For a callback, the
+      function runs where that does, on the poller. One empty reading after
+      another with the same error is told once. The first two are open demand
+      for the inputs, and all reads count as reads of them, for their
       ``idle_timeout``.
     - ``health`` is that of the input which does worst. A derived source
       fetches nothing that could fail.
