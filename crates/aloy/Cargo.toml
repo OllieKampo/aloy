@@ -1,10 +1,10 @@
 [package]
 name = "aloy"
-version = "0.2.0"
-description = "Data structures and algorithms from aloy, a family of Python packages with Rust cores: one feature per area, each re-exporting that area's pure-Rust core."
+version = "0.3.0"
+description = "Data structures, algorithms and channels from aloy, a family of Python packages with Rust cores: one feature per area, each re-exporting that area's pure-Rust core."
 readme = "README.md"
-keywords = ["priority-queue", "interval-tree", "trie", "union-find", "statistics"]
-categories = ["data-structures", "algorithms"]
+keywords = ["priority-queue", "interval-tree", "trie", "statistics", "channel"]
+categories = ["data-structures", "algorithms", "concurrency"]
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,10 +16,19 @@ include = ["src/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 [features]
 default = ["structures"]
 # One feature per area, named as the Python package's module is.
+# A new one stays out of `default`, or an update would bring every user more to
+# compile.
 structures = ["dep:aloy-structures-core"]
+concurrency = ["dep:aloy-concurrency-core"]
 
 [dependencies]
 aloy-structures-core = { path = "../../packages/structures/core", version = "0.2.0", optional = true }
+aloy-concurrency-core = { path = "../../packages/concurrency/core", version = "0.1.0", optional = true }
+
+[dev-dependencies]
+# The README's examples use every feature, and `cargo test` turns on the default
+# ones alone.
+aloy = { path = ".", features = ["concurrency"] }
 
 [package.metadata.docs.rs]
 all-features = true

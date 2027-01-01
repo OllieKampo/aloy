@@ -3,9 +3,78 @@
 //! Nothing is ever handed to a waiter. One that is woken looks again, and
 //! takes what it finds itself. So a waiter that has given up holds nothing
 //! that could be lost.
+//!
+//! # A wait that something else can end
+//!
+//! A call that ends in `_with` is given a function that rests. While the
+//! thread sleeps, [`Rest::rest`] calls a check of yours every 50 ms.
+//!
+//! ```
+//! use std::sync::atomic::{AtomicBool, Ordering};
+//!
+//! use aloy_concurrency_core::wait::WaitError;
+//! use aloy_concurrency_core::{Channel, Overflow};
+//!
+//! let interrupted = AtomicBool::new(true); // as a signal's handler sets it
+//! let channel: Channel<u32> = Channel::new(None, Overflow::Wait);
+//! let received = channel.receive_with(|rest| {
+//!     let check = || match interrupted.load(Ordering::Relaxed) {
+//!         true => Err("interrupted"),
+//!         false => Ok(true), // ask again in 50 ms
+//!     };
+//!     rest.rest(None, check).map(drop)
+//! });
+//! assert_eq!(received, Err(WaitError::GaveUp("interrupted")));
+//! ```
+//!
+//! # A waiter that is no thread
+//!
+//! A call that ends in `_or_wait` puts anything that is [`Wake`] in line, and
+//! returns at once. Once woken, call it again with the same [`Place`]. One that
+//! gives up must leave the line, which wakes another in its place if need be.
+//!
+//! ```
+//! use std::sync::Arc;
+//! use std::sync::atomic::{AtomicBool, Ordering};
+//!
+//! use aloy_concurrency_core::channel::ReceiveError;
+//! use aloy_concurrency_core::wait::{Place, Waiter, Wake};
+//! use aloy_concurrency_core::{Channel, Overflow};
+//!
+//! #[derive(Default)]
+//! struct Task {
+//!     runnable: AtomicBool, // an event loop would queue the task instead
+//! }
+//!
+//! impl Wake for Task {
+//!     fn wake(&self) -> bool {
+//!         !self.runnable.swap(true, Ordering::AcqRel)
+//!     }
+//! }
+//!
+//! let channel = Channel::new(None, Overflow::Wait);
+//! let task = Arc::new(Task::default());
+//! let waker = || Arc::clone(&task) as Arc<dyn Wake>;
+//! let mut place = Place::default();
+//! let mut look = || {
+//!     channel.receive_or_wait(Some(Waiter {
+//!         place: &mut place,
+//!         waker: &waker,
+//!     }))
+//! };
+//!
+//! assert_eq!(look(), Err(ReceiveError::Empty)); // so it stands in line
+//! channel.try_send("a value").unwrap();
+//! assert!(task.runnable.load(Ordering::Acquire));
+//! assert_eq!(look(), Ok("a value"));
+//! channel.leave_receivers(&mut place); // does nothing if it has left already
+//! ```
 
 use std::any::Any;
 use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::error::Error;
+use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, Thread};
@@ -271,6 +340,52 @@ impl Wake for Sleeper {
     }
 }
 
+/// Waits for as long as it takes. Pass it to a call that ends in `_with`.
+///
+/// # Errors
+///
+/// None. The type says so to the call that waits.
+pub fn forever(rest: Rest<'_>) -> Result<(), Infallible> {
+    rest.rest(None, || Ok(false)).map(drop)
+}
+
+/// Waits for `limit` at most, counted from now. Pass what it returns to a call
+/// that ends in `_with`, and make a new one for each call.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use aloy_concurrency_core::wait::{TimedOut, WaitError, within};
+/// use aloy_concurrency_core::{Channel, Overflow};
+///
+/// let empty: Channel<u32> = Channel::new(None, Overflow::Wait);
+/// let received = empty.receive_with(within(Duration::from_millis(5)));
+/// assert_eq!(received, Err(WaitError::GaveUp(TimedOut)));
+/// ```
+pub fn within(limit: Duration) -> impl FnMut(Rest<'_>) -> Result<(), TimedOut> {
+    // A limit that no clock reaches is none.
+    let until = Instant::now().checked_add(limit);
+    move |rest| {
+        if rest.rest(until, || Ok(false))? {
+            Ok(())
+        } else {
+            Err(TimedOut)
+        }
+    }
+}
+
+/// The time given to [`within`] has passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimedOut;
+
+impl fmt::Display for TimedOut {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the time limit has passed; wait again, or give a longer one")
+    }
+}
+
+impl Error for TimedOut {}
+
 /// Why a call that waits came back without what it waited for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitError<E> {
@@ -279,6 +394,25 @@ pub enum WaitError<E> {
     Closed,
     /// The caller's `sleep` ended the wait.
     GaveUp(E),
+}
+
+impl<E: fmt::Display> fmt::Display for WaitError<E> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Closed => formatter.write_str("closed, so there is nothing to wait for"),
+            Self::GaveUp(reason) => reason.fmt(formatter),
+        }
+    }
+}
+
+impl<E: Error> Error for WaitError<E> {
+    // It has the words of the reason, and so the reason's source.
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Closed => None,
+            Self::GaveUp(reason) => reason.source(),
+        }
+    }
 }
 
 /// What came of one try at a call that waits.
@@ -332,6 +466,8 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
+    use crate::channel::{Channel, Overflow, ReceiveError, SendError};
+    use crate::rwlock::{EnterError, Held};
 
     /// Joins the line, and says what stands there for the waiter.
     fn join(line: &mut Line, place: &mut Place) -> Arc<dyn Wake> {
@@ -339,6 +475,53 @@ mod tests {
         let waker: &dyn Fn() -> Arc<dyn Wake> = &|| sleeper.clone();
         line.join(Waiter { place, waker });
         sleeper
+    }
+
+    #[test]
+    fn a_limit_that_no_clock_reaches_is_none() {
+        let sleeper = Sleeper::new();
+        sleeper.wake();
+        assert_eq!(
+            within(Duration::MAX)(Rest::Sleep(&sleeper, None)),
+            Ok::<(), TimedOut>(())
+        );
+    }
+
+    #[test]
+    fn an_error_says_what_to_do() {
+        let waited: WaitError<TimedOut> = WaitError::GaveUp(TimedOut);
+        assert!(waited.to_string().contains("give a longer one"));
+        assert!(SendError::Full(1).to_string().contains("wait for room"));
+        assert!(ReceiveError::Empty.to_string().contains("wait for one"));
+        assert!(Held.to_string().contains("enter it once"));
+    }
+
+    #[test]
+    fn an_error_keeps_its_source() {
+        #[derive(Debug)]
+        struct Stopped(TimedOut);
+        impl fmt::Display for Stopped {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("stopped")
+            }
+        }
+        impl Error for Stopped {
+            fn source(&self) -> Option<&(dyn Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        assert!(WaitError::GaveUp(Stopped(TimedOut)).source().is_some());
+        assert!(EnterError::GaveUp(Stopped(TimedOut)).source().is_some());
+        assert!(WaitError::<Stopped>::Closed.source().is_none());
+    }
+
+    #[test]
+    fn a_send_of_what_has_no_debug_can_be_unwrapped() {
+        let jobs: Channel<Box<dyn FnOnce() + Send>> = Channel::new(None, Overflow::Wait);
+        assert!(jobs.try_send(Box::new(|| ())).unwrap().is_none());
+        jobs.close();
+        let refused = jobs.try_send(Box::new(|| ())).map(drop);
+        assert_eq!(format!("{refused:?}"), "Err(Closed(..))");
     }
 
     #[test]

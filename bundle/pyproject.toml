@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aloy"
-version = "0.3.0"
-description = "Every released aloy package in one install: data structures and algorithms with Rust cores."
+version = "0.4.0"
+description = "Every released aloy package in one install: data structures, algorithms and tools for threads and asyncio, with Rust cores."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT OR Apache-2.0"
@@ -27,6 +27,7 @@ classifiers = [
 # the bundle with the packages as they stand, so a range that misses a
 # package's version fails CI.
 dependencies = [
+    "aloy-concurrency>=0.1,<0.2",
     "aloy-structures>=0.1,<0.2",
 ]
 

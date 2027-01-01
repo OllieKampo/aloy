@@ -1,6 +1,7 @@
 //! A queue that passes values between waiters of any kind.
 
 use std::collections::VecDeque;
+use std::error::Error;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,7 +31,7 @@ pub enum Overflow {
 }
 
 /// Why a value was not sent. It hands the value back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SendError<T> {
     /// The channel has no room, and does not drop values.
     Full(T),
@@ -46,6 +47,39 @@ pub enum ReceiveError {
     /// The channel is closed and empty, so no value will come.
     Closed,
 }
+
+// By hand, so that a channel of values without `Debug`, such as closures, can
+// unwrap what a send returns.
+impl<T> fmt::Debug for SendError<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Full(_) => "Full(..)",
+            Self::Closed(_) => "Closed(..)",
+        })
+    }
+}
+
+impl<T> fmt::Display for SendError<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Full(_) => "the channel is full; wait for room, or send the value later",
+            Self::Closed(_) => "the channel is closed, and takes no more values",
+        })
+    }
+}
+
+impl<T> Error for SendError<T> {}
+
+impl fmt::Display for ReceiveError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Empty => "no value is there; wait for one, or look again later",
+            Self::Closed => "the channel is closed and empty, so no value will come",
+        })
+    }
+}
+
+impl Error for ReceiveError {}
 
 #[repr(C)]
 struct State<T> {
@@ -555,21 +589,13 @@ impl<R> From<Result<R, ReceiveError>> for Attempt<R> {
 #[cfg(test)]
 mod tests {
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
+    use crate::wait::{TimedOut, within};
 
     fn bounded(capacity: usize) -> Channel<u32> {
         Channel::new(NonZeroUsize::new(capacity), Overflow::Wait)
-    }
-
-    /// Sleeps until woken, or gives up after `limit`.
-    fn within(limit: Duration) -> impl FnMut(Rest<'_>) -> Result<(), &'static str> {
-        let until = Some(Instant::now() + limit);
-        move |rest| match rest.rest(until, || Ok(false))? {
-            true => Ok(()),
-            false => Err("too late"),
-        }
     }
 
     const LONG: Duration = Duration::from_secs(20);
@@ -658,10 +684,7 @@ mod tests {
         let channel = bounded(1);
         channel.try_send(0).unwrap();
         let soon = within(Duration::from_millis(1));
-        assert_eq!(
-            channel.send_with(1, soon),
-            Err(WaitError::GaveUp("too late"))
-        );
+        assert_eq!(channel.send_with(1, soon), Err(WaitError::GaveUp(TimedOut)));
         assert_eq!(
             channel.receive_many_with(NonZeroUsize::MAX, within(LONG)),
             Ok(vec![0])

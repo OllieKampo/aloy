@@ -5,7 +5,6 @@
 //! has no token, so that is beside a flag under a lock. The race that decides
 //! anything is the Python one.
 
-use std::convert::Infallible;
 use std::hint::black_box;
 use std::sync::{Condvar, Mutex};
 use std::thread;
@@ -15,13 +14,9 @@ use aloy_concurrency_core::channel::{Channel, Overflow};
 use aloy_concurrency_core::select::{Source, try_select};
 use aloy_concurrency_core::tick::Ticks;
 use aloy_concurrency_core::token::Token;
-use aloy_concurrency_core::wait::Rest;
+use aloy_concurrency_core::wait::forever;
 use criterion::{Criterion, criterion_group, criterion_main};
 use crossbeam_channel::{Select, unbounded};
-
-fn forever(rest: Rest<'_>) -> Result<(), Infallible> {
-    rest.rest(None, || Ok(false)).map(drop)
-}
 
 fn one_ready(criterion: &mut Criterion) {
     for count in [1, 3, 10] {
