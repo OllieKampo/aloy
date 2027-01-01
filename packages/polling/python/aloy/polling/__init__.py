@@ -9,6 +9,7 @@ True
 """
 
 from aloy.polling._core import __version__
+from aloy.polling._derive import derive
 from aloy.polling._fetched import Fetched
 from aloy.polling._health import Health, SourceHealth
 from aloy.polling._hook import FetchEvent
@@ -28,4 +29,5 @@ __all__ = [
     "Source",
     "SourceHealth",
     "__version__",
+    "derive",
 ]

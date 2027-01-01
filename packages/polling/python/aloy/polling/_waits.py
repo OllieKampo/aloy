@@ -7,7 +7,7 @@ import contextlib
 import functools
 import threading
 from collections.abc import Callable
-from typing import NoReturn, Self
+from typing import NoReturn, Protocol, Self
 
 from aloy.polling._clock import (
     INSIDE,
@@ -181,6 +181,39 @@ class Wait:
             woken, self._woken = self._woken, False
             self._ring = None
             return woken
+
+
+class Waker(Protocol):
+    """What is told that something has ended: a wait, or a share in one."""
+
+    def wake(self) -> None:
+        """Say that it has ended."""
+
+    def ends_before(self, then: int) -> bool:
+        """Return whether the caller will wait no more by that moment."""
+
+
+class Share:
+    """One of several things that a wait is for, the last of which wakes it.
+
+    Each is made before the first can end.
+    """
+
+    def __init__(self, wait: Wait, left: set[Share]) -> None:
+        self._wait, self._left = wait, left
+        left.add(self)
+
+    def wake(self) -> None:
+        """Say that it has ended, which can be said again."""
+        with self._wait._lock:
+            self._left.discard(self)
+            is_last = not self._left
+        if is_last:
+            self._wait.wake()
+
+    def ends_before(self, then: int) -> bool:
+        """Return whether the wait does."""
+        return self._wait.ends_before(then)
 
 
 def _ring_on(loop: asyncio.AbstractEventLoop, bell: asyncio.Future[None]) -> None:

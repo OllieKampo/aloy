@@ -125,3 +125,4 @@ class aloy.polling.SourceHealth(*, state, since, consecutive_failures=0, last_er
     since: member_descriptor
     state: member_descriptor
 aloy.polling.__version__: str
+def aloy.polling.derive(function, /, *sources, name=None)

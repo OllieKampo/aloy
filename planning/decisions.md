@@ -4,6 +4,12 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2027-01-01 · In polling, the value of a derived source is computed by the first read after the value of an input has changed, on the thread that reads, and for a callback on the poller. A function that raises gives an empty reading with the exception. This replaces the design's two rules that the function runs on the poller, and that the last value stays as it does for a failed fetch.
+  Why: computed on the poller, a value was missing in over half of the reads just after `wait_until_ready`, and behind just after every push. Each part of a message also cost 16 to 28 µs of CPU at every poll, read or not. Which value was the last would depend on who had read it.
+
+2027-01-01 · In polling, a derived source is empty while any input is, and its function is then not called. `get` and `refresh` on it fetch its inputs together and wait once. Its `health()` is that of the input doing worst. `push` to one, a `Poller` given one and an async function each raise `TypeError`.
+  Why: a function that had to handle missing values would hide which input has none. A derived source fetches nothing, so it has no health of its own and nothing for a poller to do, and an error that names its inputs says more than one that does nothing.
+
 2027-01-01 · In polling, a fetched value does not replace the one held if it is older by over a second, however long the reply took, and the fetch still counts as a success. Pushes with an age replace each other in the order they come. One is ignored only if it is as much older than a value fetched, or pushed without an age.
   Why: with three replicas that are up to 10 s behind, 46% of polls took a value back in time. With this 9% do, by a second at most. An age is not exact: a reply takes time, and HTTP sends whole seconds. To compare ages to the last digit turned a newer value away at every poll, after one that had looked too new, and let the "open" of a door win over its "shut" when both messages came together. To go back by less than a second lasts until the next poll, and the reading says how old it is.
 
