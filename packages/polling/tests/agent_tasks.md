@@ -771,3 +771,110 @@ with Cockpit(ask_robot, ask_wind, every=0.1) as cockpit:
     assert len(threads) == 1 and threading.main_thread() not in threads
 print("pass")
 ```
+
+## 10. A greenhouse that keeps its past
+
+A greenhouse has two sensors. `ask_warmth()` and `ask_damp()` each return a
+number, can take a while, and raise when the sensor does not answer. Write
+`Greenhouse(ask_warmth, ask_damp, every, span)`, a context manager. Each sensor
+is asked every `every` seconds.
+
+- `house.report(within)` returns a dict with `warmth`, `damp` and `apart`, the
+  seconds between the moments at which the two got here. Each was got at most
+  `within` seconds ago: a sensor whose number is older is asked now, both at the
+  same time. If one of them cannot be had, `report` raises `LookupError`, or
+  any kind of it.
+- `house.recent()` returns the warmths got in the last `span` seconds, oldest
+  first, each time the sensor gave one.
+- `house.batch()` returns what to store: a `(time, warmth)` tuple for each time
+  the sensor gave a warmth, `time` being a `datetime` in UTC. None is in two
+  batches and none is left out, unless over 1,000 wait, when the oldest go.
+
+```python
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from solution import Greenhouse
+
+source = Path("solution.py").read_text()
+assert "aloy.polling" in source and "Thread" not in source
+
+warmth, damp, wait = 20.0, 60.0, 0.0
+calls = {"warmth": 0, "damp": 0}
+
+
+def answer(name, value):
+    calls[name] += 1
+    time.sleep(wait)
+    if isinstance(value, Exception):
+        raise value
+    return value
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+def house_of(every, span):
+    return Greenhouse(
+        lambda: answer("warmth", warmth), lambda: answer("damp", damp), every, span
+    )
+
+
+# Seldom asked, so a report has to ask.
+with house_of(every=60.0, span=60.0) as house:
+    until(lambda: calls == {"warmth": 1, "damp": 1} and len(house.recent()) == 1)
+    time.sleep(0.3)
+    report = house.report(within=30.0)
+    assert (report["warmth"], report["damp"]) == (20.0, 60.0), report
+    assert 0 <= report["apart"] < 0.2, report
+    assert calls == {"warmth": 1, "damp": 1}, "there was no need to ask"
+    warmth, damp, wait = 21.0, 61.0, 0.4
+    begun = time.monotonic()
+    report = house.report(within=0.2)
+    assert time.monotonic() - begun < 0.75, "both are asked at the same time"
+    assert (report["warmth"], report["damp"]) == (21.0, 61.0), report
+    assert calls == {"warmth": 2, "damp": 2}
+    assert house.recent() == [20.0, 21.0], "it is there at once"
+    wait = 0.0
+
+# One sensor has yet to answer.
+damp = ConnectionError("no answer")
+with house_of(every=0.05, span=0.6) as house:
+    until(lambda: len(house.recent()) >= 3)
+    try:
+        house.report(within=10.0)
+        raise AssertionError("there is no damp to report")
+    except LookupError:
+        pass
+    damp = 62.0
+    until(lambda: house.report(within=1.0)["damp"] == 62.0)
+
+    # What failed is no warmth, and what is old is not recent.
+    warmth = ConnectionError("no answer")
+    time.sleep(0.3)
+    assert 1 <= len(house.recent()) <= 8 and set(house.recent()) == {21.0}
+    time.sleep(0.6)
+    assert house.recent() == []
+
+    stored = house.batch()
+    assert len(stored) >= 3 and {value for _, value in stored} == {21.0}
+    assert house.batch() == []
+    for value in (22.0, 22.0, 23.0):
+        before = calls["warmth"]
+        warmth = value
+        until(lambda: calls["warmth"] >= before + 4)
+    warmth = ConnectionError("no answer")
+    time.sleep(0.2)
+    more = house.batch()
+    assert {value for _, value in more} == {22.0, 23.0} and len(more) >= 8, more
+    times = [at for at, _ in stored + more]
+    assert times == sorted(set(times)), "each is there once, in order"
+    assert all(at.utcoffset() == timedelta(0) for at in times)
+    assert timedelta(0) <= datetime.now(UTC) - times[-1] < timedelta(seconds=1)
+print("pass")
+```

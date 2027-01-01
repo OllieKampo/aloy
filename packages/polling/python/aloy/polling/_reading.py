@@ -263,9 +263,17 @@ def is_change(last: Reading[Any], new: Reading[Any]) -> bool:
     try:
         if comparable(last._error) != comparable(new._error):
             return True
-        if new._status == "empty" or new._value is last._value:
-            return False
-        return bool(new._value != last._value)
+    except Exception:
+        return True
+    return new._status != "empty" and differs(last._value, new._value)
+
+
+def differs(last: object, new: object) -> bool:
+    """Return whether a value is another than the last."""
+    if new is last:
+        return False
+    try:
+        return bool(new != last)
     except Exception:
         # As with an array, whose comparison is itself an array.
         return True

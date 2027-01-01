@@ -305,13 +305,14 @@ with Collector(robot.battery, max_len=1000, max_age=600.0) as history:
     batch = history.drain()           # return the window and clear it
 ```
 
-- **It keeps one reading for each value.** A fetch that fails, or a value that turns stale, adds none. In a trial that kept every reading, an outage of 1,000 polls filled a window of 1,000 with copies of the last value. `subscribe` and `on_fetch` are there for what failed.
+- **It keeps one reading for each value,** as it was when the value came. A fetch that fails, or a value that turns stale, adds none. In a trial that kept every reading, an outage of 1,000 polls filled a window of 1,000 with copies of the last value. `subscribe` and `on_fetch` are there for what failed.
 - **A value is in the window as soon as it is in the source,** with or without a poller. In a trial that collected with a `subscribe` callback, the newest value was missing just after every push on a standard interpreter, and a collector with no poller stayed empty.
 - **`max_age` is the age of the value,** as it is for `get`, and holds each time the window is looked at. So the window of a source that has gone quiet empties, and a value that came with an age leaves it sooner.
 - **It needs a limit.** With neither `max_len` nor `max_age` it would take ever more memory, so that raises `TypeError`.
-- **A collector is standing demand.** Its source stays awake until the collector is closed.
+- **A collector is standing demand.** Its source stays awake until the collector is closed. The window stays after that, so it can be drained a last time.
 - **`changed=True` records changes only.** It leaves out a value equal to the one before it.
-- **`drain` is the route to storage.** Writing to a database is a short loop: drain a batch, insert it. Each reading carries `at`, the time for its row. The package ships no database adapters, since each would be a dependency to track and the set would never be complete.
+- **The program's code holds up no source.** The value of a derived source is computed, and with `changed=True` each value is compared, on the poller in turn with its callbacks, or by whoever looks at the window first. A source with no poller keeps up to 1,000 values waiting for that, or `max_len` if that is more.
+- **`drain` is the route to storage.** Writing to a database is a short loop: drain a batch, insert it. No value is in two batches, and none is lost between them. Each reading carries `at`, the time for its row. The package ships no database adapters, since each would be a dependency to track and the set would never be complete.
 
 ## Testing without waiting
 
@@ -491,7 +492,7 @@ report = Source(fetch_report, interval=5.0, idle_timeout=10.0)
 | 60 s | A client reads it | It wakes and fetches at once |
 
 - **Any read counts as access.** `latest`, `get` and `snapshot` each reset the countdown, and reading a derived source counts for its inputs. `health()` does not count, so monitoring cannot keep a source awake.
-- **A subscription is standing demand.** A source with an open subscription stays awake until the subscription is closed. The countdown starts then.
+- **A subscription is standing demand,** and so is a collector. A source with an open one stays awake until it is closed. The countdown starts then.
 - **So is a call that waits.** A source is awake for as long as `get`, `refresh`, `wait_for` or `wait_until_ready` waits for it, or a wait longer than the idle timeout would never end.
 - **A push is not a read,** and neither is a fetch that looks at its own source's last value. Either would keep a source awake that nobody uses. `wait_until_ready` reads only the sources that have no value yet, so a readiness probe that calls it does not keep the rest awake.
 - **A read wakes a sleeping source.** `latest()` returns the stored reading with its true age and starts a fetch without blocking. `get(max_age=..., timeout=...)` waits for that fetch, up to its timeout.

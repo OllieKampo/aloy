@@ -43,8 +43,8 @@ Proposed, the first two against the design:
 ## Commit points
 
 - [x] `feat(polling): read several sources together`
-- [ ] `feat(polling): collect a window of past values`
+- [x] `feat(polling): collect a window of past values`
 
 ## Next step
 
-Build `Collector` in `_collector.py`.
+Finish the branch.

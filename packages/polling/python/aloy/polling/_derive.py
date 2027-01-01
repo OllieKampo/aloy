@@ -355,6 +355,10 @@ class Derived(Source[_R]):  # type: ignore[misc]  # Final for programs, not here
         ]
         return min(dues, default=None)
 
+    def _obtained(self, held: Held) -> int:
+        helds: tuple[Held, ...] = held.value
+        return min([each.arrived + ahead(held.clock, of=each.clock) for each in helds])
+
     def _comes_stale(self, held: Held) -> bool:
         return self._offer(held).status != "fresh"
 

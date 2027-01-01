@@ -2,8 +2,8 @@
 
 A fresh local copy of remote state, with its age and status.
 
-> **Status: in development.** `Source`, `derive`, `snapshot`, `Poller` and
-> `ManualClock` work. `SourceGroup` and `Collector` are planned for 0.1.
+> **Status: in development.** All that is named below works. `SourceGroup`, for
+> the sources of one device, is planned for 0.1.
 
 ## Use it when
 
@@ -15,8 +15,8 @@ A fresh local copy of remote state, with its age and status.
   that is computed from several (`derive`). `snapshot` reads several together.
 - Some callers need a new value: `get(max_age=...)` and `refresh()` fetch now,
   once for all who ask, and `wait_for(...)` waits for one.
-- Values also arrive unasked, over MQTT or a stream, or code must act on each
-  change: `push`, and `subscribe` or iterate `updates()`.
+- Values also arrive unasked, over MQTT or a stream: `push`. Or code must act on
+  each change, or needs past values: `subscribe`, `updates()` or a `Collector`.
 - Devices come and go, with `poller.add` and `remove`, or are polled only while
   someone looks, with `idle_timeout`. In tests, a `ManualClock` moves by hand.
 - A service, on threads or asyncio, answers from data it polls. Its clients

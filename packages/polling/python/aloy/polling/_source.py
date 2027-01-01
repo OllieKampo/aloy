@@ -493,14 +493,16 @@ class Source(Generic[_T]):  # noqa: UP046
                 "to the next, as in Source(read_battery, interval=10.0)"
             )
         else:
-            self._interval = self._timeout = _seconds("interval", interval)
+            self._interval = self._timeout = positive_seconds("interval", interval)
             self._every = max(1, round(self._interval * SECOND))
             if timeout is not None:
-                self._timeout = _seconds("timeout", timeout)
+                self._timeout = positive_seconds("timeout", timeout)
             if idle_timeout is not None:
-                self._idle_after = _nanoseconds(_seconds("idle_timeout", idle_timeout))
+                self._idle_after = _nanoseconds(
+                    positive_seconds("idle_timeout", idle_timeout)
+                )
             if cooldown is not None:
-                self._cooldown = round(_seconds("cooldown", cooldown) * SECOND)
+                self._cooldown = round(positive_seconds("cooldown", cooldown) * SECOND)
                 if cooldown > interval:
                     raise ValueError(
                         f"cooldown must be at most the interval, {interval!r} s, but "
@@ -509,10 +511,10 @@ class Source(Generic[_T]):  # noqa: UP046
                     )
         self._fresh_for = 2 * self._interval
         if fresh_for is not None:
-            self._fresh_for = _seconds("fresh_for", fresh_for, limit=math.inf)
+            self._fresh_for = positive_seconds("fresh_for", fresh_for, limit=math.inf)
         self._expires_after = math.inf
         if expires_after is not None:
-            self._expires_after = _seconds("expires_after", expires_after)
+            self._expires_after = positive_seconds("expires_after", expires_after)
         self._gone_after = _nanoseconds(self._expires_after)
         # At what age a reading with each status gets another, in nanoseconds.
         self._changes_after = {
@@ -917,6 +919,10 @@ class Source(Generic[_T]):  # noqa: UP046
         """Return a reading, or what computes it where no lock is held."""
         return self._read(held)
 
+    def _obtained(self, held: Held) -> int:
+        """Return when the value was obtained, by the clock of what is held."""
+        return held.arrived
+
     def _comes_stale(self, held: Held) -> bool:
         """Return whether the value is not fresh, now that it comes."""
         return held.came_stale
@@ -1294,7 +1300,7 @@ def clock_of(roots: Sequence[Source[Any]]) -> Clock:
     return roots[0]._held.clock
 
 
-def _seconds(name: str, value: float, limit: float = 1e9) -> float:
+def positive_seconds(name: str, value: float, limit: float = 1e9) -> float:
     check_seconds(name, value)
     if not 0 < value <= limit:
         most = "" if limit == math.inf else f" and at most {limit:.0e}"
