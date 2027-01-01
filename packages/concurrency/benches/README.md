@@ -318,8 +318,8 @@ three machines and Windows of two, and Linux on ARM is one:
   and is as safe to read.
 - **cereggii counts faster and finds more slowly.** With one thread it took
   0.4 to 0.5 times as long to count. Without the GIL, at a key each, it took under
-  a tenth, since its dictionary is written in C and has no lock for the whole. It has no `in`, `pop`, `setdefault`, `items` or
-  `copy`.
+  a tenth, since its dictionary is written in C and has no lock for the whole. It
+  has no `in`, `pop`, `setdefault`, `items` or `copy`.
 - **Macs show the same.** On two ARM Macs and one Intel Mac, one lock took 2.2 to
   7.0 times as long for the work, where the median of each Python is 3.7 to 4.1.
   It took 0.2 to 0.3 times as long to count with one thread.

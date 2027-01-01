@@ -2,15 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import (
-    Callable,
-    ItemsView,
-    Iterable,
-    Iterator,
-    Mapping,
-    MutableMapping,
-    ValuesView,
-)
+from collections import abc
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
 from reprlib import recursive_repr
 from threading import Condition, RLock, get_ident
 from time import sleep
@@ -45,7 +38,17 @@ _MISSING: Any = _Missing()
 _ABSENT: Any = object()
 
 
-class _Items(ItemsView[_K, _V]):
+class KeysView(abc.KeysView[_K]):
+    """The map's keys, read from one snapshot as they iterate."""
+
+    __slots__ = ()
+    _mapping: ConcurrentMap[_K, Any]
+
+    def __reversed__(self) -> Iterator[_K]:
+        return reversed(self._mapping)
+
+
+class ItemsView(abc.ItemsView[_K, _V]):
     """The map's (key, value) pairs, read from one snapshot as they iterate."""
 
     __slots__ = ()
@@ -54,8 +57,11 @@ class _Items(ItemsView[_K, _V]):
     def __iter__(self) -> Iterator[tuple[_K, _V]]:
         return iter(self._mapping.copy().items())
 
+    def __reversed__(self) -> Iterator[tuple[_K, _V]]:
+        return reversed(self._mapping.copy().items())
 
-class _Values(ValuesView[_V]):
+
+class ValuesView(abc.ValuesView[_V]):
     """The map's values, read from one snapshot as they iterate."""
 
     __slots__ = ()
@@ -63,6 +69,9 @@ class _Values(ValuesView[_V]):
 
     def __iter__(self) -> Iterator[_V]:
         return iter(self._mapping.copy().values())
+
+    def __reversed__(self) -> Iterator[_V]:
+        return reversed(self._mapping.copy().values())
 
     def __contains__(self, value: object) -> bool:
         return value in self._mapping.copy().values()
@@ -115,9 +124,15 @@ class ConcurrentMap(MutableMapping[_K, _V]):
     If the function raises, the map is unchanged, and a thread that waited for
     ``make`` calls its own. A function may read the map. If it changes the map,
     at any key, that raises ``RuntimeError``, since two such functions could wait
-    for each other. It must not wait for a thread that changes its key, either.
+    for each other. So does a signal's handler or a ``__del__`` that runs on its
+    thread meanwhile. A function must not wait for a thread that changes its key,
+    either, as can happen if functions of two maps change each other's map.
+
     An ``async def`` function raises ``TypeError``, since a coroutine can be
-    awaited only once: store a task, or await the value first.
+    awaited only once. Store a task, with ``lambda: asyncio.create_task(...)``,
+    which many tasks can await. One that fails stays in the map until it is
+    removed. Await ``asyncio.shield(task)``, so that a caller that is cancelled
+    does not cancel it for the others.
 
     The other calls do what a dict's do, and cost the same, except that:
 
@@ -219,40 +234,58 @@ class ConcurrentMap(MutableMapping[_K, _V]):
 
         Cost: O(1), and that of fn.
         """
-        # Threads that use other keys wait for the lock as well. So they get it
-        # back sooner if attributes are looked up first, and nothing is called to
-        # find that a key is free.
+        # Threads that use other keys wait for the lock as well. So it is held for
+        # as short as can be, and attributes are looked up first.
         lock, busy, data = self._lock, self._busy, self._data
-        new, mine, thread = _MISSING, False, get_ident()
+        looks, mine, thread = _LOOKS, False, get_ident()
         try:
-            with lock:
-                if busy and (key in busy or thread in busy.values()):
-                    self._wait_for(key)
-                value = data.get(key, default)
+            while True:
+                with lock:
+                    # list() copies in one step, as keys are let go with no lock.
+                    if busy and (not looks or thread in list(busy.values())):
+                        self._wait_for(key)
+                    if key not in busy:
+                        busy[key] = thread
+                        mine = True
+                        break
+                while looks and key in busy:
+                    looks -= 1
+                    sleep(0)
+            # Not before the key is busy. A signal's handler or a __del__ can run on
+            # this thread at any moment, and the lock does not keep it out.
+            value = data.get(key, _MISSING)
+            known = value is not _MISSING
+            if not known:
+                value = default
                 if value is _MISSING:
                     raise _no_value(key)
-                busy[key] = thread
-                mine = True
-            made = fn(value)
-            if isinstance(made, CoroutineType):
-                made.close()  # or Python warns that nobody awaited it
+            new = fn(value)
+            if isinstance(new, CoroutineType):
+                new.close()  # or Python warns that nobody awaited it
                 raise TypeError(
                     "the function returned a coroutine, which can be awaited only "
                     "once; pass one that returns the value itself, or a task, for "
                     "instance from asyncio.create_task()"
                 )
-            new = made
-            return made
-        finally:
-            # Not in a method of its own, since Ctrl-C can come as one is called.
-            if mine:
+            if known:
+                # This takes no lock, since the map's keys stay as they are.
+                data[key] = new
+            else:
                 with lock:
-                    # The value comes last, since to store it can run out of memory.
+                    data[key] = new
+            return new
+        finally:
+            # Nor does this, since Ctrl-C can end a wait for the lock, and the key
+            # has to be let go all the same.
+            if mine:
+                try:
                     del busy[key]
-                    if self._waiting:
+                except BaseException:  # Ctrl-C, in a __hash__ of the key's own
+                    busy.pop(key, None)
+                    raise
+                if self._waiting:
+                    with lock:
                         self._ended.notify_all()
-                    if new is not _MISSING:
-                        data[key] = new
 
     def get_or_insert(self, key: _K, make: Callable[[], _V]) -> _V:
         """Return the value of a key, which a missing one gets from make().
@@ -280,28 +313,18 @@ class ConcurrentMap(MutableMapping[_K, _V]):
     def _wait_for(self, key: _K) -> None:
         """Wait until no function is at work on a key. The caller has the lock."""
         busy = self._busy
-        if get_ident() in busy.values():
+        if get_ident() in list(busy.values()):
             raise RuntimeError(
                 "a function that a ConcurrentMap is running tried to change the map, "
                 "and could wait for itself; have it only read the map, and make the "
                 "other change before or after the call"
             )
-        looks = _LOOKS
-        while key in busy:
-            if looks:
-                try:
-                    self._lock.release()
-                    while looks and key in busy:
-                        looks -= 1
-                        sleep(0)
-                finally:
-                    self._lock.acquire()
-                continue
-            self._waiting += 1
-            try:
+        self._waiting += 1
+        try:
+            while key in busy:
                 self._ended.wait(_NAP)
-            finally:
-                self._waiting -= 1
+        finally:
+            self._waiting -= 1
 
     def __getitem__(self, key: _K) -> _V:
         return self._data[key]
@@ -330,6 +353,16 @@ class ConcurrentMap(MutableMapping[_K, _V]):
     def __reversed__(self) -> Iterator[_K]:
         return reversed(self.copy())
 
+    def keys(self) -> KeysView[_K]:
+        """Return the keys, as a set-like view.
+
+        >>> sorted(ConcurrentMap(a=1, b=2).keys() & {"b", "c"})
+        ['b']
+
+        Cost: O(n) to iterate, from a snapshot.
+        """
+        return KeysView(self)
+
     def items(self) -> ItemsView[_K, _V]:
         """Return the (key, value) pairs, as a set-like view.
 
@@ -338,7 +371,7 @@ class ConcurrentMap(MutableMapping[_K, _V]):
 
         Cost: O(n) to iterate, from a snapshot.
         """
-        return _Items(self)
+        return ItemsView(self)
 
     def values(self) -> ValuesView[_V]:
         """Return the values, as a view.
@@ -348,7 +381,7 @@ class ConcurrentMap(MutableMapping[_K, _V]):
 
         Cost: O(n) to iterate, from a snapshot.
         """
-        return _Values(self)
+        return ValuesView(self)
 
     @overload
     def get(self, key: _K, /, default: None = None) -> _V | None: ...

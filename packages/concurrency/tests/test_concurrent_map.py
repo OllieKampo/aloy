@@ -12,7 +12,7 @@ import time
 import warnings
 from collections.abc import Callable, Iterator, MutableMapping
 from functools import partial
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from hypothesis import given
@@ -39,11 +39,31 @@ CHANGES: dict[str, Change] = {
     "update_value": lambda map: map.update_value("a", lambda _: 5, default=0),
     "get_or_insert": lambda map: map.get_or_insert("a", lambda: 5),
 }
-# These only read a key that has a value.
-each_change = pytest.mark.parametrize("name", CHANGES)
+# The last two only read a key that has a value.
 each_change_to_a_value = pytest.mark.parametrize(
     "name", [name for name in CHANGES if name not in {"setdefault", "get_or_insert"}]
 )
+
+
+class Key(str):
+    """The key "a", which calls a function one of the times that it is hashed.
+
+    So it can do at any step of a call what a signal's handler can.
+    """
+
+    def __new__(cls, hook: Callable[[], object], after: int) -> Self:
+        key = super().__new__(cls, "a")
+        key.hook, key.left = hook, after
+        return key
+
+    hook: Callable[[], object]
+    left: int
+
+    def __hash__(self) -> int:
+        self.left -= 1
+        if self.left == -1:
+            self.hook()
+        return hash("a")
 
 
 @contextlib.contextmanager
@@ -211,13 +231,12 @@ class TestWhileAFunctionRuns:
         finish(threads)
         assert got == [100] and map == {"a": 100}
 
-    @each_change
+    # clear gets to every key, so to the busy one too.
+    @pytest.mark.parametrize("name", [name for name in CHANGES if name != "clear"])
     def test_changes_to_other_keys_go_on(self, name: str) -> None:
         map: Map = ConcurrentMap(slow=1, a=1)
         model: Map = ConcurrentMap(slow=1, a=1)
         with at_work(map, "slow"):
-            if name == "clear":  # It gets to every key, so to the busy one too.
-                return
             finish(start(partial(CHANGES[name], map)))
             CHANGES[name](model)
             assert map == model
@@ -261,8 +280,9 @@ class TestWhileAFunctionRuns:
         finish(start(*[partial(map.update_value, k, meet, default=0) for k in "abcd"]))
         assert map == dict.fromkeys("abcd", 1)
 
+    @pytest.mark.parametrize("name", ["set", "update_value"])
     def test_a_thread_sleeps_until_its_key_is_free(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, name: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # It also looks by itself now and then, which would hide a lost wake-up.
         monkeypatch.setattr(_concurrent_map, "_NAP", 2 * LONG)
@@ -271,7 +291,7 @@ class TestWhileAFunctionRuns:
 
         def wait() -> None:
             before = time.thread_time()
-            map["a"] = 5
+            CHANGES[name](map)
             spent.append(time.thread_time() - before)
 
         with at_work(map, "a"):
@@ -356,6 +376,69 @@ def test_a_finaliser_may_change_the_map_that_drops_its_object() -> None:
     assert map.copy() == {"ended": ["a", "b", "c"]}
 
 
+@pytest.mark.parametrize("after", range(5))
+def test_no_change_on_the_same_thread_is_lost(after: int) -> None:
+    # A signal's handler or a finaliser can run on this thread at any moment.
+    map: Map = ConcurrentMap(a=0)
+    done = []
+
+    def handle() -> None:
+        with contextlib.suppress(RuntimeError):  # while the key is busy
+            map.update_value("a", lambda count: count + 1)
+            done.append(1)
+
+    key = Key(handle, after)
+    map.update_value(key, lambda count: count + 1)
+    assert key.left < 0, "the key was hashed less often than this tries"
+    assert map["a"] == 1 + len(done)
+
+
+@pytest.mark.parametrize("after", range(5))
+def test_an_interrupt_at_any_step_frees_the_key(after: int) -> None:
+    map: Map = ConcurrentMap(a=0)
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        map.update_value(Key(interrupt, after), lambda count: count + 1)
+    finish(start(partial(map.__setitem__, "a", 5)))
+    assert map == {"a": 5}
+
+
+@pytest.mark.parametrize("key", ["a", "new"])
+def test_ctrl_c_frees_the_key_while_another_thread_has_the_lock(key: str) -> None:
+    comparing, go_on = threading.Event(), threading.Event()
+
+    class Slow:
+        """A key that is slow to compare, which the map does under its lock."""
+
+        def __hash__(self) -> int:
+            return 1
+
+        def __eq__(self, other: object) -> bool:
+            comparing.set()
+            return go_on.wait(LONG) and self is other
+
+    map: Map = ConcurrentMap({Slow(): 0, "a": 0})
+    threads = []
+
+    def change(value: int) -> int:
+        threads.extend(start(lambda: map.__setitem__(key, 5)))
+        assert still_waits(threads[0])
+        threads.extend(start(lambda: map.__setitem__(Slow(), 0)))
+        assert comparing.wait(LONG)
+        threading.Timer(0.1, send_ctrl_c).start()
+        # On Windows, Ctrl-C ends no wait for a lock.
+        threading.Timer(0.3, go_on.set).start()
+        return value + 1
+
+    with pytest.raises(KeyboardInterrupt):
+        map.update_value(key, change, default=0)
+    finish(threads)
+    assert map[key] == 5 and len(map) in {3, 4}
+
+
 def test_ctrl_c_ends_a_wait_or_a_function_and_frees_the_key() -> None:
     map: Map = ConcurrentMap(a=1)
 
@@ -387,13 +470,13 @@ def test_tasks_share_what_a_task_makes() -> None:
         pages: ConcurrentMap[str, asyncio.Task[str]] = ConcurrentMap()
 
         async def show() -> str:
-            make = partial(asyncio.create_task, fetch("home"))
-            return await pages.get_or_insert("home", make)
+            return await pages.get_or_insert(
+                "home", lambda: asyncio.create_task(fetch("home"))
+            )
 
         assert await asyncio.gather(*[show() for _ in range(5)]) == ["HOME"] * 5
 
-    with pytest.warns(RuntimeWarning, match="never awaited"):
-        asyncio.run(main())
+    asyncio.run(main())
     assert fetched == ["home"]
 
 
@@ -422,6 +505,10 @@ class TestAsADict:
         assert list(values) == [1, [2]] and [2] in values and 3 not in values
         assert list(items) == [("a", 1), ("b", [2])] and ("b", [2]) in items
         assert len(keys) == len(values) == len(items) == 2
+        assert list(reversed(keys)) == ["b", "a"]
+        assert list(reversed(values)) == [[2], 1]
+        assert list(reversed(items)) == [("b", [2]), ("a", 1)]
+        assert repr(items) == "ItemsView(ConcurrentMap({'a': 1, 'b': [2]}))"
 
     def test_a_loop_reads_a_snapshot(self) -> None:
         map: Map = ConcurrentMap.fromkeys(range(5), 0)
@@ -430,7 +517,9 @@ class TestAsADict:
             map[key + 10] = 1
         for key, _ in map.items():
             map[key + 10] = 2
-        assert list(map) == [*range(10, 15), *range(20, 25)]
+        for number, _ in enumerate(map.values(), 30):
+            map[number] = 3
+        assert list(map) == [*range(10, 15), *range(20, 25), *range(30, 40)]
         assert list(reversed(map)) == list(map)[::-1]
 
     def test_a_bulk_change_reaches_every_key(self) -> None:
