@@ -83,7 +83,9 @@ class AtomicInt(_core.AtomicInt):
     An ``AtomicInt`` holds a number and is not one. It equals only itself, and
     ``count == 5``, ``count > 5`` and ``count += 1`` raise ``TypeError``. It is
     always true, also at 0. It stays in its process: it cannot be copied or
-    pickled.
+    pickled. On free-threaded 3.14 and 3.15, one that threads have changed at
+    the very same moment is freed by the garbage collector, and no longer as
+    soon as nothing refers to it.
     """
 
 

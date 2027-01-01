@@ -64,12 +64,56 @@ impl AtomicInt {
     /// Adds a number. Returns the sum, or the value it left alone, if the sum
     /// does not fit.
     #[inline]
-    fn sum(&self, delta: i64) -> Result<i64, i64> {
-        let sum = |value: i64| value.checked_add(delta);
-        self.value
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, sum)
-            .map(|before| before.wrapping_add(delta))
+    fn sum(count: Borrowed<'_, '_, Self>, delta: i64) -> Result<i64, i64> {
+        let value = &count.get().value;
+        let mut before = value.load(Ordering::SeqCst);
+        loop {
+            let sum = before.checked_add(delta).ok_or(before)?;
+            match value.compare_exchange(before, sum, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Ok(sum),
+                Err(now) => before = now,
+            }
+            share(count);
+        }
     }
+}
+
+/// Tells Python that threads fight over a counter.
+#[cfg(not(all(Py_GIL_DISABLED, not(Py_LIMITED_API))))]
+fn share(_: Borrowed<'_, '_, AtomicInt>) {}
+
+/// Tells Python that threads fight over a counter.
+///
+/// Without the GIL, each `self.count.add(1)` also adds to Python's count of
+/// references to the counter and takes it away again. Threads fight over that
+/// count more than over the number. Python can leave it alone, as it does for
+/// a function that many threads call. It then frees the counter at a garbage
+/// collection, and no longer as soon as nothing refers to it. So this is for
+/// a counter that another thread has changed in the midst of a sum, and no
+/// other.
+///
+/// It works only on an object that the garbage collector knows, as every
+/// object of a PyO3 class is.
+///
+/// Only a build for one version of Python has this call, as for `hold` of a
+/// channel. A later version needs its name in here for Windows.
+#[cfg(all(Py_GIL_DISABLED, not(Py_LIMITED_API)))]
+#[cold]
+#[allow(unsafe_code)]
+fn share(count: Borrowed<'_, '_, AtomicInt>) {
+    // PyO3 does not have it yet.
+    #[cfg_attr(
+        all(windows, not(Py_3_15)),
+        link(name = "python314t", kind = "raw-dylib")
+    )]
+    #[cfg_attr(all(windows, Py_3_15), link(name = "python315t", kind = "raw-dylib"))]
+    unsafe extern "C" {
+        fn PyUnstable_Object_EnableDeferredRefcount(object: *mut ffi::PyObject) -> std::ffi::c_int;
+    }
+    // SAFETY: `count` keeps the object alive, and shows that the thread holds
+    // the interpreter. Python allows the call on any thread and at any time,
+    // and does nothing the second time. It cannot fail.
+    unsafe { PyUnstable_Object_EnableDeferredRefcount(count.as_ptr()) };
 }
 
 #[pymethods]
@@ -108,9 +152,9 @@ impl AtomicInt {
     /// Cost: O(1).
     // `quicken_add` puts a quicker one in front of this.
     #[pyo3(signature = (delta, /))]
-    fn add(&self, delta: &Bound<'_, PyAny>) -> PyResult<i64> {
+    fn add(slf: &Bound<'_, Self>, delta: &Bound<'_, PyAny>) -> PyResult<i64> {
         let delta = int_from("delta", delta)?;
-        self.sum(delta).map_err(|value| {
+        Self::sum(slf.as_borrowed(), delta).map_err(|value| {
             PyOverflowError::new_err(format!(
                 "{value} + {delta} does not fit in 64 bits, so the AtomicInt still holds \
                  {value}; keep a larger number in an AtomicRef, and change it with update()"
@@ -279,7 +323,7 @@ unsafe extern "C" fn quick_add(
             let number = ffi::PyLong_AsLongLongAndOverflow(delta, &mut too_large);
             let count = Borrowed::from_ptr(py, count).cast_unchecked::<AtomicInt>();
             if too_large == 0
-                && let Ok(sum) = count.get().sum(number)
+                && let Ok(sum) = AtomicInt::sum(count, number)
             {
                 return ffi::PyLong_FromLongLong(sum);
             }

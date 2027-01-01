@@ -37,11 +37,11 @@ added.
 
 ## Commit points
 
-- [ ] `perf(concurrency): make counters that threads share faster`
+- [x] `perf(concurrency): make counters that threads share faster`
 - [ ] `test(concurrency): stress every type with eight threads`
 - [ ] `test(concurrency): race with up to sixteen threads`
 - [ ] `docs(concurrency): say how each type does as threads are added`
 
 ## Next step
 
-The `unsafe` call, and its tests.
+A stress test for `tick`.
