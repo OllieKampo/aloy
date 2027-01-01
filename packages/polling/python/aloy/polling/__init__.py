@@ -8,6 +8,7 @@ example. The compiled module ``_core`` is private.
 True
 """
 
+from aloy.polling._collector import Collector
 from aloy.polling._core import __version__
 from aloy.polling._derive import derive
 from aloy.polling._fetched import Fetched
@@ -16,9 +17,11 @@ from aloy.polling._hook import FetchEvent
 from aloy.polling._manual_clock import ManualClock
 from aloy.polling._poller import Poller
 from aloy.polling._reading import EmptyReadingError, Reading
+from aloy.polling._snapshot import Snapshot, snapshot, snapshot_async
 from aloy.polling._source import Source
 
 __all__ = [
+    "Collector",
     "EmptyReadingError",
     "FetchEvent",
     "Fetched",
@@ -26,8 +29,11 @@ __all__ = [
     "ManualClock",
     "Poller",
     "Reading",
+    "Snapshot",
     "Source",
     "SourceHealth",
     "__version__",
     "derive",
+    "snapshot",
+    "snapshot_async",
 ]

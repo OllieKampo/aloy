@@ -1,3 +1,14 @@
+class aloy.polling.Collector(source, *, max_len=None, max_age=None, changed=False)
+    extends typing.Generic
+    def __enter__(self)
+    def __exit__(self, kind, error, trace)
+    __final__: bool
+    def __init__(self, source, *, max_len=None, max_age=None, changed=False)
+    def __reduce__(self)
+    def __repr__(self)
+    def close(self)
+    def drain(self)
+    def readings(self)
 class aloy.polling.EmptyReadingError(...)
     extends builtins.LookupError
 class aloy.polling.FetchEvent(*, source, started, duration, error=None)
@@ -88,6 +99,17 @@ class aloy.polling.Reading(value=..., *, at=None, age=0.0, status='fresh', error
     status: property
     value: property
     def value_or(self, default)
+class aloy.polling.Snapshot(readings)
+    extends collections.abc.Mapping
+    __final__: bool
+    def __getitem__(self, source)
+    def __init__(self, readings)
+    def __iter__(self)
+    def __len__(self)
+    def __reduce__(self)
+    def __repr__(self)
+    oldest_age: property
+    skew: property
 class aloy.polling.Source(fetch=None, *, interval=None, timeout=None, idle_timeout=None, cooldown=None, fresh_for=None, expires_after=None, name=None)
     extends typing.Generic
     __final__: bool
@@ -126,3 +148,5 @@ class aloy.polling.SourceHealth(*, state, since, consecutive_failures=0, last_er
     state: member_descriptor
 aloy.polling.__version__: str
 def aloy.polling.derive(function, /, *sources, name=None)
+def aloy.polling.snapshot(*sources, max_age=None, timeout=None)
+def aloy.polling.snapshot_async(*sources, max_age, timeout=None)

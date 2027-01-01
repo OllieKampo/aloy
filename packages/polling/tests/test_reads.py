@@ -985,6 +985,8 @@ async def test_a_wait_ends_on_time_in_real_time(world: World) -> None:
     else:
         poller.__enter__()
     try:
+        # The clock of an event loop's timers. On Windows with Python 3.12 it moves
+        # 16 ms at once, and a wait there may end that much early by any other.
         began = time.monotonic()
         for name in ("get", "refresh"):
             assert (await world.call(source, name, timeout=0.05)).status == "empty"

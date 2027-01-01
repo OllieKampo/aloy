@@ -316,7 +316,7 @@ def test_no_two_fetches_start_too_close_in_real_time(
         while calls < 10:
             source.refresh(timeout=0.001)
 
-    start = time.monotonic()
+    start = time.perf_counter()
     with Poller(source):
         callers = [threading.Thread(target=flood) for _ in range(3)]
         for caller in callers:
@@ -324,7 +324,7 @@ def test_no_two_fetches_start_too_close_in_real_time(
         for caller in callers:
             caller.join(LIMIT)
         assert source.refresh(timeout=LIMIT).value > 10
-        made, took = calls, time.monotonic() - start
+        made, took = calls, time.perf_counter() - start
     # However late each was, the next came a whole cooldown after.
     assert made - 1 <= took / 0.0199
 

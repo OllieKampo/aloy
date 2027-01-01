@@ -239,7 +239,7 @@ class Subscription(Generic[_T]):  # noqa: UP046
             _call_back(self._callback, reading, "Iterate over source.updates() instead")
         except BaseException as error:
             log.exception("a callback of source %r raised", self._source.name)
-            if _is_for_the_program(error):
+            if is_for_the_program(error):
                 raise
 
 
@@ -273,7 +273,7 @@ class Hook:
             _call_back(self.function, event, "Give the event to a task instead")
         except BaseException as error:
             log.exception("on_fetch raised for source %r", event.source.name)
-            if _is_for_the_program(error):
+            if is_for_the_program(error):
                 raise
 
 
@@ -288,14 +288,14 @@ def _call_back[N](callback: Callable[[N], object], news: N, instead: str) -> Non
         )
 
 
-def _is_for_the_program(error: BaseException) -> bool:
+def is_for_the_program(error: BaseException) -> bool:
     """Return whether it is Ctrl-C or sys.exit(), on the program's own thread."""
     on_main = threading.current_thread() is threading.main_thread()
     return on_main and isinstance(error, KeyboardInterrupt | SystemExit)
 
 
 class Turn(Protocol):
-    """What a caller calls: a subscription, or its hook."""
+    """What a caller calls: a subscription, a collector or its hook."""
 
     def _call(self, caller: Caller, moves: int) -> None:
         """Call back with the oldest that waits, unless the turn is void."""
@@ -356,7 +356,11 @@ class Caller:
             for turn in early or ():
                 self._add(turn)
 
-    def post(self, number: int, moves: int, subscription: Subscription[Any]) -> None:
+    def ask(self, turn: Turn) -> None:
+        """Have something called after all that has come so far."""
+        self.post(next(_arrivals), 0, turn)
+
+    def post(self, number: int, moves: int, subscription: Turn) -> None:
         """Have a subscription called, for a reading that waits in it."""
         with self.changed:
             if self.stopped:

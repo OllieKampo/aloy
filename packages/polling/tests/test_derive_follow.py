@@ -127,6 +127,89 @@ async def test_a_function_that_raises_is_told_once_for_each_value(
 
 
 @four_ways
+async def test_one_failure_is_told_once_though_it_was_computed_twice(
+    world: World,
+) -> None:
+    state: Source[int] = Source(fresh_for=5.0)
+    inner = derive(lambda value: 10 // value, state)
+    part = derive(lambda value: value + 1, inner)
+    heard = Heard()
+    failed = (ZeroDivisionError, None, "empty")
+    async with world.polling(state):
+        part.subscribe(heard)
+        listener = Listener(world, part)
+        await world.heard(part, 1)
+        # Another thread is at work on the same, so each read computes its own.
+        with inner._keeping:
+            state.push(0)
+            await world.advance(0)
+            assert heard.take() == [failed]
+            await listener.has(failed)
+            await world.advance(10.0)
+            assert state.latest().status == "stale"
+            assert part.latest().error is not part.latest().error
+            assert heard.take() == []
+            await listener.has()
+        # The next failure is another, though it looks the same.
+        state.push(0)
+        await world.advance(0)
+        assert heard.take() == [failed]
+        await listener.has(failed)
+
+
+def test_a_callback_that_is_behind_hears_once_of_one_failure(
+    clock: ManualClock,
+) -> None:
+    replies: list[Any] = [1, 0, ConnectionError("no route"), 0]
+
+    def fetch() -> int:
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return int(reply)
+
+    state = Source(fetch, interval=HOUR)
+    part = derive(lambda value: 10 // value, state)
+    heard = Heard()
+    begun, free = threading.Event(), threading.Event()
+
+    def note(reading: Reading[int]) -> None:
+        begun.set()
+        assert free.wait(LIMIT)
+        heard(reading)
+
+    with Poller(state, clock=clock):
+        part.subscribe(note)
+        state.refresh()
+        assert begun.wait(LIMIT)
+        for _ in range(3):
+            state.refresh()
+        # What is kept by now comes of a later value than the callback will hear of.
+        assert part.latest().status == "empty"
+        free.set()
+        clock.advance(0)
+    failed = (ZeroDivisionError, None, "empty")
+    assert heard == [(10, 0.0, "fresh"), failed, failed]
+
+
+def test_the_failure_of_another_input_is_told(clock: ManualClock) -> None:
+    a: Source[int] = Source(expires_after=5.0)
+    b: Source[int] = Source()
+    parts = derive(lambda value: 1 // value, a), derive(lambda value: [][value], b)
+    both = derive(pair, *parts)
+    heard = Heard()
+    with Poller(a, b, clock=clock):
+        a.push(0)
+        b.push(0)
+        both.subscribe(heard)
+        clock.advance(4.0)
+        assert heard.take() == [(ZeroDivisionError, None, "empty")]
+        # Each input has had one value, and the first has none left that fails.
+        clock.advance(1.0)
+        assert heard.take() == [(IndexError, None, "empty")]
+
+
+@four_ways
 async def test_the_function_runs_on_the_poller_for_all_callbacks_at_once(
     world: World,
 ) -> None:

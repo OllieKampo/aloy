@@ -16,18 +16,20 @@ The agreed design of `aloy-polling`, with the reasoning behind it. It is the ref
 | `SourceHealth`, `Health` | The state of one source, and of every source a poller runs, as fixed records |
 | `FetchEvent` | What a poller's `on_fetch` hook receives for each finished fetch |
 | `derive` | A source computed from other sources, for its next read once the value of any has changed |
-| `snapshot`, `Snapshot` | Several sources read together, with the age of the oldest and the spread between them. Each reading is looked up by its source. Given a `max_age`, `snapshot` fetches as `get` does |
+| `snapshot`, `snapshot_async`, `Snapshot` | Several sources read together, with the age of the oldest and the spread between them. Each reading is looked up by its source. Given a `max_age`, `snapshot` fetches as `get` does |
 | `SourceGroup` | A base class whose methods declare the sources of one device or service. A poller runs any number of groups |
 | `polled`, `derived` | Decorators that turn a method of a group into a source or a derived source |
 | `pushed` | Declares a push-only source on a group, as a class attribute |
-| `Collector` | A window of a source's past readings, limited by count and by age |
+| `Collector` | A window of a source's past values, each as a reading, limited by count, by age or by both |
 | `ManualClock` | A clock for tests, on which time moves only when the test advances it |
 
 The poller does the polling. A source describes what to fetch and holds its most recent reading, and does no work by itself. A running poller calls each source's fetch function on that source's schedule and stores the result in the source, which is where consumers read it. A source with no running poller is never refreshed.
 
-A source is read in several ways. `latest()` returns the stored reading and never blocks. `get(max_age=...)` returns a reading that is fresh enough, fetching one if needed, and its `timeout` bounds the wait. With no `max_age`, any fresh reading will do. `subscribe(callback)` is for side effects such as logging, and returns a handle whose `close()` ends the subscription. `snapshot(a, b)` reads the stored readings of several sources together and never waits, and `snapshot(a, b, max_age=...)` does the same as `get` across them at once. Each call that can wait has an async twin, such as `get_async` and `snapshot_async`.
+A source is read in several ways. `latest()` returns the stored reading and never blocks. `get(max_age=...)` returns a reading that is fresh enough, fetching one if needed, and its `timeout` bounds the wait. With no `max_age`, any fresh reading will do. `subscribe(callback)` is for side effects such as logging, and returns a handle whose `close()` ends the subscription. `snapshot(a, b)` reads the stored readings of several sources together and never waits, and `snapshot(a, b, max_age=...)` does the same as `get` across them at once: it fetches those that are too old and waits once, for the last to end. The others grow older meanwhile, which `oldest_age` says. Each call that can wait has an async twin, such as `get_async` and `snapshot_async`.
 
 A snapshot's `oldest_age` and `skew` describe all of its readings, so both raise `EmptyReadingError` while any reading is empty, with a message that names the empty sources. Leaving those out would make the snapshot look complete when it is not. The readings that hold a value are still there to use.
+
+All ages in a snapshot are of one moment, and `skew` is the oldest of them less the newest. What the sources hold is looked at once, so the parts of one message never mix with those of the next: in a trial that called `latest()` on two parts in turn, up to 14% of the pairs did. A snapshot waits only when given a `max_age`, so a `timeout` with none raises `TypeError`, and `snapshot_async` requires a `max_age`.
 
 `updates()` is the async form of `subscribe`: an async iterator that yields each new reading. Both start with the stored reading when the source has one, so a watcher never has to pair `latest()` with the stream and cannot miss a change between the two. A source that has only failed so far starts with its error. A slow consumer of `updates()` skips to the newest reading and never builds a backlog, while a callback hears every reading, as a history needs. It is also an async context manager, and a service uses it as one, so the subscription closes at a known point. An open subscription counts as demand for the idle timeout.
 
@@ -294,18 +296,23 @@ with Poller(state):                                           # which runs the s
 
 ## Collecting a history
 
-`Collector` keeps a window of a source's readings, limited by count, by age or by both. It is built on `subscribe`, so it adds nothing to the scheduler and costs nothing when unused.
+`Collector` keeps a window of a source's past values, limited by count, by age or by both. It adds nothing to the scheduler and costs nothing when unused.
 
 ```python
 with Collector(robot.battery, max_len=1000, max_age=600.0) as history:
     ...
-    window = history.readings()       # the window, oldest first
+    window = history.readings()       # the window, in the order the values came
     batch = history.drain()           # return the window and clear it
 ```
 
-- **A collector is standing demand.** Its source stays awake until the collector is closed.
-- **`changed=True` records changes only.** It is the same option that `updates` takes.
-- **`drain` is the route to storage.** Writing to a database is a short loop: drain a batch, insert it. Each reading carries `at`, the time for its row. The package ships no database adapters, since each would be a dependency to track and the set would never be complete.
+- **It keeps one reading for each value,** as it was when the value came. A fetch that fails, or a value that turns stale, adds none. In a trial that kept every reading, an outage of 1,000 polls filled a window of 1,000 with copies of the last value. `subscribe` and `on_fetch` are there for what failed.
+- **A value is in the window as soon as it is in the source,** with or without a poller. In a trial that collected with a `subscribe` callback, the newest value was missing just after every push on a standard interpreter, and a collector with no poller stayed empty.
+- **`max_age` is the age of the value,** as it is for `get`, and holds each time the window is looked at. So the window of a source that has gone quiet empties, and a value that came with an age leaves it sooner.
+- **It needs a limit.** With neither `max_len` nor `max_age` it would take ever more memory, so that raises `TypeError`.
+- **A collector is standing demand.** Its source stays awake until the collector is closed. The window stays after that, so it can be drained a last time.
+- **`changed=True` records changes only.** It leaves out a value equal to the one before it.
+- **The program's code holds up no source.** The value of a derived source is computed, and with `changed=True` each value is compared, on the poller in turn with its callbacks, or by whoever looks at the window first. With no poller, 1,000 values can wait for that, or all that the limits allow if those are more.
+- **`drain` is the route to storage.** Writing to a database is a short loop: drain a batch, insert it. No value is in two batches, and none is missing but those that a limit dropped before the batch was taken. Each reading carries `at`, the time for its row. The package ships no database adapters, since each would be a dependency to track and the set would never be complete.
 
 ## Testing without waiting
 
@@ -485,7 +492,7 @@ report = Source(fetch_report, interval=5.0, idle_timeout=10.0)
 | 60 s | A client reads it | It wakes and fetches at once |
 
 - **Any read counts as access.** `latest`, `get` and `snapshot` each reset the countdown, and reading a derived source counts for its inputs. `health()` does not count, so monitoring cannot keep a source awake.
-- **A subscription is standing demand.** A source with an open subscription stays awake until the subscription is closed. The countdown starts then.
+- **A subscription is standing demand,** and so is a collector. A source with an open one stays awake until it is closed. The countdown starts then.
 - **So is a call that waits.** A source is awake for as long as `get`, `refresh`, `wait_for` or `wait_until_ready` waits for it, or a wait longer than the idle timeout would never end.
 - **A push is not a read,** and neither is a fetch that looks at its own source's last value. Either would keep a source awake that nobody uses. `wait_until_ready` reads only the sources that have no value yet, so a readiness probe that calls it does not keep the rest awake.
 - **A read wakes a sleeping source.** `latest()` returns the stored reading with its true age and starts a fetch without blocking. `get(max_age=..., timeout=...)` waits for that fetch, up to its timeout.
