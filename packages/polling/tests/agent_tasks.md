@@ -596,8 +596,8 @@ called every `every` seconds.
   is `limit` or more. It returns `None` as long as there is no value.
 
 A mirror can ask another mirror, and must then show the right age too. The
-other service runs on several machines, and some are behind: an answer that
-was measured before what is shown changes nothing.
+other service runs on several machines, and some are far behind: an answer
+measured long before what is shown changes nothing.
 
 ```python
 import json

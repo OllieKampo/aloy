@@ -41,19 +41,23 @@ class Fetched(Generic[_T_co]):  # noqa: UP046
     - ``age``: how old it was as the fetch began, in seconds. The time that
       the fetch took is added, so a slow reply looks no newer than it is. It
       is 0 or more, and at most 1e10, or ``ValueError``. Send an age and not a
-      time, since the clocks of two machines seldom agree.
+      time, since the clocks of two machines seldom agree. Whole seconds will
+      do, as in HTTP's ``Age``, but each service that rounds it adds an error.
 
     Give the source a ``fresh_for`` that leaves room for the age. The default,
     two intervals, seldom does.
 
-    One that is older than the value held, however long the reply took,
-    replaces nothing, and the fetch has succeeded all the same. So a service
-    can answer from several copies, some of them behind the others.
+    One from over a second before a value that the source has held replaces
+    nothing, and the fetch has succeeded all the same. So a service can answer
+    from several copies, some of them behind the others. A value that was
+    pushed with an age does not count for this, since nobody knows how long it
+    took to arrive. One that has expired as it comes replaces nothing either.
 
     A fetch that returns this does so each time, with ``age=0.0`` for a value
     that is new, or a type checker cannot tell what the source holds: it is
-    a ``Source[str]`` above. Making one costs O(1). It is fixed, and it
-    pickles, copies, compares and hashes as a tuple of both does.
+    a ``Source[str]`` above. Making one costs O(1). It is fixed, and can be
+    shared between threads if its value can. It pickles, copies, compares and
+    hashes as a tuple of both does.
     """
 
     value: _T_co
@@ -66,6 +70,11 @@ class Fetched(Generic[_T_co]):  # noqa: UP046
             raise TypeError(
                 f"Fetched was given an awaitable, {self.value!r}, which is not a "
                 "value yet. Await it first, as in Fetched(await read(), age=2.0)"
+            )
+        if isinstance(self.value, Fetched):
+            raise TypeError(
+                f"Fetched was given a Fetched, {self.value!r}. Pass the value in it, "
+                "with the one age that it has"
             )
         object.__setattr__(self, "age", check_age(self.age))
 

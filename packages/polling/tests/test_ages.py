@@ -179,14 +179,33 @@ async def test_a_slow_reply_turns_no_newer_value_away(world: World) -> None:
         return reply
 
     await world.advance(10.0)
-    source = Source(fetch_async if world.is_async else fetch, interval=1.0)
+    source = Source(fetch_async if world.is_async else fetch, interval=5.0)
     async with world.polling(source):
         await world.advance(0.0)
         assert source.latest().value == "open"
-        # From now on the service gets each request 50 ms after it is sent.
-        legs[0] = 0.05
-        await world.advance(1.2)
+        # From now on each request and each reply takes its time.
+        legs[0] = 1.5
+        await world.advance(8.0)
         assert source.latest().value == "shut"
+
+
+@four_ways
+async def test_a_slow_reply_lets_nothing_older_in(world: World) -> None:
+    upstream = world.upstream()
+    ages = iter([0.0, 13.0, 22.0])
+    upstream.end = lambda count: old(count, next(ages))  # type: ignore[assignment,method-assign,return-value]
+    source: Source[int] = Source(upstream, interval=10.0)
+    async with world.polling(source):
+        await world.advance(1.0)
+        # Obtained between 3 s before the first one and the same time.
+        upstream.takes = 3.0
+        await world.advance(13.0)
+        assert (source.latest().value, source.latest().age) == (2, 17.0)
+        # Obtained 2 s before the first one.
+        upstream.takes = 0.0
+        await world.advance(6.0)
+        assert upstream.calls == [0.0, 10.0, 20.0]
+        assert source.latest().value == 2
 
 
 def test_a_stream_tells_of_an_error_that_an_older_value_ends(
@@ -205,6 +224,29 @@ def test_a_stream_tells_of_an_error_that_an_older_value_ends(
                 await clock.advance_async(1.0)
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize("rounded", [math.floor, round, math.ceil])
+def test_ages_in_whole_seconds_hide_no_newer_value(
+    clock: ManualClock, rounded: Callable[[float], int]
+) -> None:
+    opens, shuts = 0.9, 1.1
+
+    def fetch() -> Fetched[str]:
+        now = time_of(clock)
+        since = opens if now < shuts else shuts
+        return Fetched("open" if now < shuts else "shut", age=rounded(now - since))
+
+    clock.advance(1.0)
+    door = Source(fetch, interval=1.0, fresh_for=math.inf)
+    with Poller(door, clock=clock):
+        clock.advance(0.0)
+        assert door.latest().value == "open"
+        clock.advance(0.7)
+        # The polls follow from here, each at the same part of a second.
+        assert door.refresh().value == "shut"
+        clock.advance(10.0)
+        assert door.latest().value == "shut"
 
 
 @four_ways
@@ -250,6 +292,36 @@ async def test_a_value_that_comes_expired_is_not_kept(world: World) -> None:
 
 
 @four_ways
+async def test_a_value_that_comes_expired_replaces_no_other(world: World) -> None:
+    replies = Replies(ConnectionError("no route"), old(2, 50.0))
+    source: Source[int] = Source(world.fetch(replies), interval=1.0, expires_after=10.0)
+    async with world.polling(source) as poller:
+        await world.advance(0.0)
+        source.push(-1, age=0.5)
+        await world.advance(2.0)
+        # From a copy of the service that is far behind.
+        reading = source.latest()
+        assert (reading.value, reading.age, reading.error) == (-1, 2.5, None)
+        assert poller.health().ready and source.health().state == "ok"
+
+
+@four_ways
+async def test_a_slow_reply_that_expires_on_its_way_replaces_no_other(
+    world: World,
+) -> None:
+    upstream = world.upstream()
+    ages = iter([0.5, 6.5])
+    upstream.end = lambda count: old(count, next(ages))  # type: ignore[assignment,method-assign,return-value]
+    source: Source[int] = Source(upstream, interval=5.0, expires_after=10.0)
+    async with world.polling(source):
+        await world.advance(1.0)
+        upstream.takes = 4.0
+        await world.advance(8.0)
+        assert upstream.calls == [0.0, 5.0]
+        assert (source.latest().value, source.latest().age) == (1, 9.5)
+
+
+@four_ways
 async def test_a_first_value_that_has_expired_says_so(world: World) -> None:
     source = Source(world.fetch(Replies(old(1, 9.0))), interval=5.0, expires_after=3.0)
     async with world.polling(source):
@@ -275,6 +347,26 @@ async def test_wait_for_does_not_accept_a_value_that_comes_stale(world: World) -
 
 
 @four_ways
+async def test_a_wait_says_that_stale_values_do_not_count(world: World) -> None:
+    source = Source(world.fetch(Replies(old(1, 3.0))), name="fleet", interval=1.0)
+    async with world.polling(source):
+        wait = world.begin(source, "wait_for", bool, timeout=2.5)
+        await world.heard(source, 1)
+        await world.advance(2.5)
+        with pytest.raises(TimeoutError, match=r"the last was 3\.5 s old\. Give the"):
+            await world.result(wait)
+    # One that was fresh as it came did count, and would not do.
+    pushed: Source[int] = Source(fresh_for=1.0)
+    async with world.polling(pushed):
+        wait = world.begin(pushed, "wait_for", bool, timeout=2.5)
+        await world.heard(pushed, 1)
+        pushed.push(0)
+        await world.advance(2.5)
+        with pytest.raises(TimeoutError, match=r"the last value came 2\.5 s ago"):
+            await world.result(wait)
+
+
+@four_ways
 async def test_a_value_with_an_age_turns_stale_in_time(world: World) -> None:
     heard: list[Reading[int]] = []
     source = Source(world.fetch(Replies(old(1, 3.0))), interval=100.0, fresh_for=5.0)
@@ -295,7 +387,7 @@ async def test_a_value_with_an_age_turns_stale_in_time(world: World) -> None:
 @four_ways
 async def test_a_push_is_ordered_among_the_values_fetched(world: World) -> None:
     upstream = world.upstream(takes=2.0)
-    ages = iter([8.0, 8.0, 1.0])
+    ages = iter([8.0, 9.5, 1.0])
     upstream.end = lambda count: old(count, next(ages))  # type: ignore[assignment,method-assign,return-value]
     source: Source[int] = Source(upstream, interval=10.0, fresh_for=99.0)
 
@@ -353,18 +445,18 @@ def test_a_push_with_an_age_gives_way_to_what_is_newer(clock: ManualClock) -> No
     source = Source(Replies(1, old(2, 1.0)), interval=10.0)
     with Poller(source, clock=clock):
         clock.advance(4.0)
-        source.push(-1, age=4.5)
+        source.push(-1, age=5.5)
         assert source.latest().value == 1
         source.push(-1, age=3.5)
         assert source.latest().value == -1
         # What this machine pushed is as new as it says.
         source.push(-2)
         clock.advance(1.0)
-        source.push(-3, age=1.5)
+        source.push(-3, age=2.5)
         assert source.latest().value == -2
         clock.advance(5.0)
         assert source.latest().value == 2
-        source.push(-4, age=1.5)
+        source.push(-4, age=2.5)
         assert source.latest().value == 2
         # A seed that comes too late replaces nothing.
         source.push(-5, age=0.5)
@@ -378,10 +470,25 @@ def test_a_push_with_an_age_is_ordered_after_one_with_a_time(
     source: Source[int] = Source()
     with Poller(source, clock=clock):
         source.push(1, at=clock._hand.wall() - timedelta(seconds=9))
-        source.push(2, age=10.0)
+        source.push(2, age=10.5)
         assert source.latest().value == 1
         source.push(3, age=8.0)
         assert (source.latest().value, source.latest().age) == (3, 8.0)
+
+
+def test_a_push_with_an_age_lets_nothing_older_in(clock: ManualClock) -> None:
+    source = Source(Replies(old(1, 1.0), old(2, 90.0), old(3, 21.5)), interval=10.0)
+    with Poller(source, clock=clock):
+        clock.advance(5.0)
+        source.push(-1, age=0.5)
+        # The second fetch gives a value from before the first one's.
+        clock.advance(5.0)
+        assert source.latest().value == -1
+        # The third is from before what was pushed, as far as its age can say,
+        # and may yet be the newer, as the push could have been on its way for
+        # long. It is no older than the first by more than a second.
+        clock.advance(10.0)
+        assert (source.latest().value, source.latest().age) == (3, 21.5)
 
 
 @four_ways
@@ -398,6 +505,12 @@ async def test_a_push_with_an_age_and_a_fetch_that_runs(world: World) -> None:
         source.push(-2, age=0.5)
         await world.advance(1.0)
         assert (source.latest().value, source.latest().age) == (-2, 1.5)
+        # Once it has ended, its value can be from any moment of that time.
+        source.push(-3)
+        await world.advance(10.0)
+        assert source.latest().value == 3
+        source.push(-4, age=1.75)
+        assert source.latest().value == -4
 
 
 def test_an_error_stands_after_a_push_from_before_it(clock: ManualClock) -> None:
@@ -437,7 +550,7 @@ def test_a_value_keeps_its_age_on_another_clock(clock: ManualClock) -> None:
     with Poller(source, clock=later):
         assert source.latest().age == 7.0
         # And its place among others.
-        source.push(-1, age=7.5)
+        source.push(-1, age=8.5)
         assert source.latest().value == 1
         source.push(-2, age=6.5)
         assert source.latest().value == -2
@@ -476,6 +589,7 @@ def test_an_age_that_cannot_be_fails_the_fetch(clock: ManualClock, age: float) -
         (lambda: Fetched(1, age=None), "age must be a number of seconds"),
         (lambda: Fetched(1, age=timedelta(seconds=2)), "Pass its total_seconds"),
         (lambda: Fetched(no_value(), age=1.0), "Await it first"),
+        (lambda: Fetched(old(1, 2.0), age=1.0), "Fetched was given a Fetched"),
         (
             lambda: Source().push(1, at=datetime.now(UTC), age=1.0),
             "at or age, and was given both",
@@ -554,8 +668,8 @@ def test_a_reading_is_what_the_newest_value_says(
 ) -> None:
     world = World(program, "async def" if program == "asyncio" else "def")
     clock = world.clock
-    # The value that is held, when it was obtained at the latest and, if that is
-    # known, at the earliest. And the fetch that failed since, by its start.
+    # The value that is held, and when it was obtained. No value from a second
+    # before the earliest is the newest. And the fetch that failed, by its start.
     value, latest, earliest = 0, -math.inf, -math.inf
     failed: float | None = None
     # When each push was obtained, and the time at which one with no age came.
@@ -585,8 +699,12 @@ def test_a_reading_is_what_the_newest_value_says(
             failed = None
             if gave is None:
                 value, latest, earliest = number, now, began
-            elif now - gave >= earliest:
-                value, latest, earliest = number, began - gave, began - gave
+            elif now - gave >= earliest - 1:
+                obtained = began - gave
+                # One that has expired takes the place of no other.
+                if now - obtained < expires_after or now - latest >= expires_after:
+                    value, latest = number, obtained
+                    earliest = max(earliest, obtained)
         return number if gave is None else Fetched(number, age=gave)
 
     def fetch() -> Any:
@@ -624,9 +742,10 @@ def test_a_reading_is_what_the_newest_value_says(
                         source.push(-number)
                     else:
                         source.push(-number, age=amount)
-                    if at >= earliest and now - at < expires_after:
+                    if at >= earliest - 1 and now - at < expires_after:
                         value, latest = -number, at
-                        earliest = now if amount < 0 else -math.inf
+                        if amount < 0:
+                            earliest = now
                         pushes.append((at, amount <= 0))
                         if failed is not None and (amount <= 0 or at > failed):
                             failed = None
@@ -645,16 +764,20 @@ def test_a_reading_is_what_the_newest_value_says(
 @given(
     steps=st.lists(
         st.tuples(
-            st.sampled_from(["advance", "advance", "change", "send", "deliver"]),
+            st.sampled_from(
+                ["advance", "advance", "change", "refresh", "send", "deliver"]
+            ),
             st.integers(0, 5),
         ),
         max_size=20,
     ),
     interval=st.integers(1, 6),
-    # How long each request takes to get there, and its reply to get back.
+    # How long each request takes to get there, and its reply to get back. Here
+    # and for the steps that is in quarters of a second.
     legs=st.lists(
         st.tuples(st.integers(0, 4), st.integers(0, 4)), min_size=1, max_size=4
     ),
+    rounded=st.sampled_from([float, math.floor, round, math.ceil]),
     ends=st.sampled_from(["fetch", "push"]),
     program=st.sampled_from(["threads", "asyncio"]),
 )
@@ -663,13 +786,15 @@ def test_the_last_change_always_arrives(
     steps: list[Step],
     interval: int,
     legs: list[tuple[int, int]],
+    rounded: Callable[[float], float],
     ends: str,
     program: str,
 ) -> None:
     """One service whose value changes, and is both polled and streamed.
 
     It knows when its value last changed, and a source of it does not. However
-    the network holds a message up, the source ends with the last value.
+    the network holds a message up, and however the service rounds the age, the
+    source ends with the last value.
     """
     world = World(program, "async def" if program == "asyncio" else "def")
     clock = world.clock
@@ -678,12 +803,13 @@ def test_the_last_change_always_arrives(
     count = 0
 
     def answer() -> Fetched[int]:
-        return Fetched(version, age=time_of(clock) - changed)
+        return Fetched(version, age=rounded(time_of(clock) - changed))
 
-    def leg() -> tuple[int, int]:
+    def leg() -> tuple[float, float]:
         nonlocal count
         count += 1
-        return legs[count % len(legs)]
+        there, back = legs[count % len(legs)]
+        return there / 4, back / 4
 
     def fetch() -> Fetched[int]:
         there, back = leg()
@@ -714,9 +840,13 @@ def test_the_last_change_always_arrives(
             await world.advance(0)
             for step, amount in steps:
                 if step == "advance":
-                    await world.advance(amount)
+                    await world.advance(amount / 4)
                 elif step == "change":
                     version, changed = version + 1, time_of(clock)
+                elif step == "refresh":
+                    # The polls follow from here, at another part of a second.
+                    await world.call(source, "refresh", timeout=0)
+                    await world.advance(0)
                 elif step == "send":
                     sent.append(answer())
                 else:
@@ -730,7 +860,7 @@ def test_the_last_change_always_arrives(
                 await world.advance(20.0)
             reading = source.latest()
             assert reading.value == version
-            if ends == "fetch":
+            if ends == "fetch" and rounded is float:
                 assert reading.age >= time_of(clock) - changed
 
     world.run(main())

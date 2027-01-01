@@ -34,7 +34,7 @@ from aloy.polling._core import Schedule
 from aloy.polling._fetched import Fetched
 from aloy.polling._hook import FetchEvent
 from aloy.polling._loop import polls
-from aloy.polling._source import PUSHED, Ear, Held, Source
+from aloy.polling._source import MARGIN, PUSHED, Ear, Held, Source
 from aloy.polling._waits import Wait
 
 log = logging.getLogger("aloy.polling")
@@ -104,17 +104,21 @@ class Fetch:
 
     def _came_old(self, fetched: Fetched[Any], held: Held, now: int) -> Held:
         """Give what to hold, given a value that was some seconds old."""
+        source = self.source
         age = round(fetched.age * SECOND)
-        if now - age < held.floor:
-            # It was older however long the reply took, so another copy of the
-            # upstream knew more. This one answered too. If that is not sure, as
-            # when the last reply was quicker, this one could be the newer.
-            if held.error is None:
-                return held
-            return held._replace(error=None, order=self.began, news=held.news + 1)
+        # It was obtained by this at the latest. If that is not before what has
+        # been held, as when the last reply was quicker, it could be the newer.
+        latest = now - age
         # Counted from before it was asked for, it is never said to be too new.
         arrived = self.began[0] - age
         age = now - arrived
+        gone = source._gone_after
+        expired = gone is not None and age >= gone and not source._is_empty(held)
+        if expired or latest < held.floor - MARGIN:
+            # Another copy of the upstream knew more. This one answered too.
+            if held.error is None:
+                return held
+            return held._replace(error=None, order=self.began, news=held.news + 1)
         return Held(
             self.clock,
             fetched.value,
@@ -123,8 +127,8 @@ class Fetch:
             order=self.began,
             number=held.number + 1,
             news=held.news + 1,
-            floor=arrived,
-            came_stale=age / SECOND >= self.source._fresh_for,
+            floor=max(held.floor, arrived),
+            came_stale=age / SECOND >= source._fresh_for,
         )
 
     def fail(self, error: BaseException) -> None:

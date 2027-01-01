@@ -69,12 +69,17 @@ class Held(NamedTuple):
     # How many values have come, and how many values and errors.
     number: int = 0
     news: int = 0
-    # The value was obtained no earlier than this. Not known, if it was pushed
-    # with its age, since nobody can say how long that took to get here.
+    # A value obtained no earlier than this has been held, so one from before is
+    # not the newest. A push with an age says nothing of it, since nobody knows
+    # how long that took to get here.
     floor: float = -math.inf
     # Whether the value was stale as it came.
     came_stale: bool = False
 
+
+# By how much a value's age has to be the older to say so, in nanoseconds. Many
+# services send an age in whole seconds, as HTTP does.
+MARGIN = SECOND
 
 # What an ear is told of a push.
 PUSHED = object()
@@ -318,11 +323,13 @@ class Source(Generic[_T]):  # noqa: UP046
 
     Newer never loses to older. A push whose ``at`` is before that of the
     stored reading is ignored, and so is what comes of a fetch that began
-    before a push, even if what was pushed has expired by then. A ``Fetched``
-    from before the stored value replaces nothing, though its fetch has
-    succeeded. Nor does a push with an ``age``, unless the stored value came
-    with one too: nobody knows how long a message took, so those keep the
-    order they come in.
+    before a push, even if what was pushed has expired by then.
+
+    A value that comes with its age, in a ``Fetched`` or a push, replaces
+    nothing if it is from over a second before one that was fetched, or that
+    was pushed without an age. Its fetch has succeeded all the same. Pushes
+    with an age keep the order they come in, since nobody knows how long a
+    message took.
 
     A push ends no fetch and delays no poll. Callbacks wait for a poller to
     start, and leaving its block first makes the calls for what has come by
@@ -669,9 +676,9 @@ class Source(Generic[_T]):  # noqa: UP046
                 at = wall - timedelta(microseconds=since // 1000)
                 if since > 0:
                     order = (arrived, -1)
-                if arrived < held.floor:
+                if arrived < held.floor - MARGIN:
                     return
-                floor = -math.inf
+                floor = held.floor
             elif at is None or at >= wall:
                 at = wall
             else:
@@ -827,6 +834,12 @@ class Source(Generic[_T]):  # noqa: UP046
             if reading.status == "empty"
             else f"the last value came {reading.age:.1f} s ago"
         )
+        if reading.status == "stale" and held.came_stale:
+            why = (
+                f"values that come stale do not count, and the last was "
+                f"{reading.age:.1f} s old. Give the source a fresh_for with room for "
+                f"the age that its values come with. It is {self._fresh_for} s"
+            )
         error = TimeoutError(
             f"no value of source {self._name!r} satisfied the predicate within "
             f"{timeout} s: {why}"

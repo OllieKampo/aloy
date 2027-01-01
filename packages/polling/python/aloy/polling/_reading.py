@@ -66,7 +66,7 @@ class Reading(Generic[_T_co]):  # noqa: UP046
 
     Every member costs O(1).
 
-    - ``value``: from the latest fetch that succeeded, or the latest push.
+    - ``value``: the newest that a fetch or a push has brought.
       Every reader of a source gets the same object, so copy it before
       changing it.
     - ``at``: when that value arrived, or was obtained if a push or a
