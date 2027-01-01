@@ -985,10 +985,10 @@ async def test_a_wait_ends_on_time_in_real_time(world: World) -> None:
     else:
         poller.__enter__()
     try:
-        began = time.monotonic()
+        began = time.perf_counter()
         for name in ("get", "refresh"):
             assert (await world.call(source, name, timeout=0.05)).status == "empty"
-        assert 0.09 < time.monotonic() - began < LIMIT
+        assert 0.09 < time.perf_counter() - began < LIMIT
         # The longest wait there is, which some platforms cannot do in one go.
         get, refresh = (
             world.begin(source, name, timeout=1e9) for name in ("get", "refresh")
