@@ -2,7 +2,7 @@
 
 Channels with `select`, atomics and locks, for threads and asyncio.
 
-> **Status: in development.** All of it works, and nothing is released yet.
+> **Status: 0.1, the first release.**
 
 ## Use it when
 

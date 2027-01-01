@@ -1,6 +1,6 @@
 # Milestone: aloy-concurrency 0.1
 
-**Status:** Open
+**Status:** Released 2027-01-01
 
 Channels with `select`, atomics and locks, for threads and asyncio.
 [`docs/concurrency.md`](../../docs/concurrency.md) has the calls, the
@@ -18,7 +18,7 @@ atomics and `RWLock` have a Rust core. `ConcurrentMap` is plain Python.
 | G5 | `ConcurrentMap`, in plain Python | `update_value` and `get_or_insert` are atomic under contention, a missing key is made once, and a slow function holds up changes to its own key alone | Done |
 | G6 | Proof on free-threaded Python | Every primitive passes a multi-threaded stress test with the GIL off. As threads are added, a channel stays ahead of `queue.Queue` and an atomic stays ahead of a lock, and the comparison with cereggii is reported | Done |
 | G7 | An agent can use the package unaided | The `first-use-tester` agent passes every task in `tests/agent_tasks.md` on its first attempt | Done |
-| G8 | Released | `aloy-concurrency` 0.1.0 is on PyPI and in the `aloy` bundle | To do |
+| G8 | Released | `aloy-concurrency` 0.1.0 is on PyPI and in the `aloy` bundle | Done |
 
 ## Not in this milestone
 
@@ -31,4 +31,15 @@ atomics and `RWLock` have a Rust core. `ConcurrentMap` is plain Python.
 
 ## Outcome
 
-_Not released yet._
+`aloy-concurrency` 0.1.0 and the `aloy` bundle 0.4.0, which adds it, went to
+PyPI on 2027-01-01, built and published by the release workflow. It has four wheel
+kinds where other packages have three: free-threaded Python 3.15 gets its own,
+since the shared one was slower there. The pure-Rust core went to crates.io as
+`aloy-concurrency-core` 0.1.0, and the `aloy` crate 0.3.0 re-exports it.
+
+Every goal is met. One aim of the work on G6 was missed by a little, and
+accepted: on an Intel Mac a shared counter takes 0.86 of its former time, where
+0.8 was the aim. On free-threaded Python, a `ConcurrentMap` is far slower than
+a lock if many threads do nothing but change one key, as its documentation
+says. The first-use tester passed 6 of 6 tasks on its first attempt, and what
+it had to guess was answered before the release.

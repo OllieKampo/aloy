@@ -34,7 +34,7 @@ Release `aloy-concurrency` 0.1.0, the bundle `aloy` 0.4.0, and the crates
 
 - [x] `feat(concurrency): let rust programs use the core`
 - [x] `docs(concurrency): make the readme's links work on pypi`
-- [ ] `chore(concurrency): release 0.1.0`
+- [x] `chore(concurrency): release 0.1.0`
 
 ## The developer's part
 
@@ -44,4 +44,4 @@ Release `aloy-concurrency` 0.1.0, the bundle `aloy` 0.4.0, and the crates
 
 ## Next step
 
-Close the changelogs and the milestone, and add the package to the bundle.
+Test the wheels and the source distribution, then finish the branch.

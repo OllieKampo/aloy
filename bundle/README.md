@@ -11,6 +11,7 @@ pip install aloy
 | Package | Import | For |
 | --- | --- | --- |
 | [`aloy-structures`](https://pypi.org/project/aloy-structures/) | `aloy.structures` | Data structures the standard library lacks |
+| [`aloy-concurrency`](https://pypi.org/project/aloy-concurrency/) | `aloy.concurrency` | Channels with `select`, atomics and locks, for threads and asyncio |
 
 Each package also installs alone, as `pip install aloy-structures`, and
 none depends on another. Python 3.12 or later, including free-threaded

@@ -5,6 +5,8 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 
 ## Unreleased
 
+## 0.1.0 - 2027-01-01
+
 ### Added
 
 - `Channel`, a queue that passes values between threads and asyncio tasks. It holds any number of values or up to a capacity, and then has the sender wait or drops its oldest value. `receive_many` takes whatever is there as one batch, and `close` ends every loop over the channel. A closed one raises `ChannelClosed`. In an asyncio task, `send_async`, `receive_async`, `receive_many_async` and `async for` do the same on the same channel, so a thread can feed a task or be fed by one. A call that would block an event loop raises `RuntimeError` instead.
