@@ -536,15 +536,20 @@ def test_an_open_that_has_yet_to_be_called_is_not_once_it_is_removed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     robot, begin = Robot(None), Connection._begin_to_open
+    is_back = threading.Event()
 
     def begin_late(connection: Connection) -> Any:
         monkeypatch.undo()
         poller.remove(robot)
         poller.add(robot)
+        is_back.set()
         return begin(connection)
 
     monkeypatch.setattr(Connection, "_begin_to_open", begin_late)
-    with Poller(robot) as poller:
+    poller = Poller(robot)
+    with poller:
+        # A call from before that ends as the group is removed, with no value.
+        assert is_back.wait(LIMIT)
         assert robot.battery.refresh(timeout=LIMIT).value == 80.0
     assert robot.events == ["opening", "open", "close"]
     assert robot.faults == []
