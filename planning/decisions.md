@@ -4,6 +4,12 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2027-01-01 · In polling, a `Collector` keeps one reading for each value that its source gets, and none for a fetch that fails or a value that turns stale. The source puts it in the window itself, with or without a poller, which replaces the design's rule that a collector is built on `subscribe`. `max_age` is the age of the value, as in `get`, and holds each time the window is looked at. With neither `max_len` nor `max_age`, it raises `TypeError`.
+  Why: an outage of 1,000 polls filled a window of 1,000 with copies of the last value. Filled by a callback, the newest value was missing just after 1,500 of 1,500 pushes, and 458 on a free-threaded build, and each took five times the CPU. A window with no limit takes ever more memory.
+
+2027-01-01 · In polling, a snapshot's `skew` is the oldest age in it less the newest. All its ages are of one moment, and what its sources hold is looked at once. A `timeout` with no `max_age` raises `TypeError`, and `snapshot_async` requires a `max_age`.
+  Why: `at` is a time by the system's clock, which can be changed. Two parts of one message, each read with `latest()`, were from different messages in 14% of tries on a free-threaded build. With no `max_age` nothing is waited for, so a `timeout`, or an `await`, would only look as if something were.
+
 2027-01-01 · In polling, the value of a derived source is computed by the first read after the value of an input has changed, on the thread that reads, and for a callback on the poller. A function that raises gives an empty reading with the exception. This replaces the design's two rules that the function runs on the poller, and that the last value stays as it does for a failed fetch.
   Why: computed on the poller, a value was missing in over half of the reads just after `wait_until_ready`, and behind just after every push. Each part of a message also cost 16 to 28 µs of CPU at every poll, read or not. Which value was the last would depend on who had read it.
 

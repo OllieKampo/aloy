@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2027-01-01
 
 **Goal:** [ages and derived values](../../roadmaps/polling-derived-values.md), phase 3
 
@@ -47,4 +47,4 @@ Proposed, the first two against the design:
 
 ## Next step
 
-Agree this plan.
+Build `snapshot` in `_snapshot.py`.
