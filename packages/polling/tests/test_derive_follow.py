@@ -660,8 +660,8 @@ def test_an_input_turns_stale_in_real_time(caplog: pytest.LogCaptureFixture) -> 
     with Poller(a, b):
         both.subscribe(heard.append)
         b.push(1)
-        begun = time.monotonic()
+        begun = time.perf_counter()
         a.push(1)
         wait_until(lambda: bool(heard) and heard[-1].status == "stale")
-        assert time.monotonic() - begun >= 0.05
+        assert time.perf_counter() - begun >= 0.05
     assert caplog.text == ""
