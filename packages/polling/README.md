@@ -14,11 +14,11 @@ A fresh local copy of remote state, with its age and status.
   that is computed from several (`derive`). `snapshot` reads several together.
 - Some callers need a new value: `get(max_age=...)` and `refresh()` fetch now,
   once for all who ask, and `wait_for(...)` waits for one.
-- Values also arrive unasked, over MQTT or a stream: `push`. Or code must act on
-  each change, or needs past values: `subscribe`, `updates()` or a `Collector`.
+- Values also arrive unasked, as over MQTT: `push`. Or code acts on each change,
+  or needs past values: `subscribe`, `updates()` or a `Collector`.
 - You have several devices of a kind: a `SourceGroup` class declares the sources
-  of each. They come and go with `poller.add` and `remove`, or are polled only when
-  someone looks, with `idle_timeout`. In tests, a `ManualClock` moves by hand.
+  of each, and opens and closes its connection. They come and go (`poller.add`), or
+  are polled only when read (`idle_timeout`). A test moves a `ManualClock` by hand.
 - A service, on threads or asyncio, answers from data it polls. Its clients
   cannot flood the upstream, with `cooldown`, nor get data too old to trust, with
   `expires_after`. `poller.health()` answers probes, and `on_fetch` feeds metrics.

@@ -41,9 +41,8 @@ Agreed, where the design was silent or wrong:
 
 ## Commit points
 
-- [ ] `feat(polling): open a group before its first fetch`
-- [ ] `feat(polling): close a group after its last fetch`
+- [x] `feat(polling): open and close a group's connection`
 
 ## Next step
 
-Write a connection's states, and their tests.
+Check it on every Python, time it, and finish the branch.

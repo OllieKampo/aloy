@@ -48,6 +48,7 @@ from aloy.polling._waits import (
 )
 
 if TYPE_CHECKING:
+    from aloy.polling._connection import Connection
     from aloy.polling._health import _State
     from aloy.polling._lanes import Fetch
 
@@ -389,6 +390,10 @@ class Source(Generic[_T]):  # noqa: UP046
     copy.
     """
 
+    # What the log has as its fetches start to fail, and as one works again.
+    _FAILS = "source %r has started to fail: %r"
+    _RECOVERS = "source %r has recovered. Its failures in a row were %d"
+
     # A fetch of Fetched comes first, since one of any type would take it too.
     @overload
     def __init__(
@@ -533,8 +538,12 @@ class Source(Generic[_T]):  # noqa: UP046
         # Held to change what the source holds or who runs it, never to read.
         self._lock = threading.Lock()
         self._poller: object | None = None
-        # The name of the group that it is of, which a poller runs whole.
+        # The name of the group that it is of, which a poller runs whole, and what
+        # opens that, if it has to be.
         self._group: str | None = None
+        self._connection: Connection | None = None
+        # How soon after a fetch that failed the next is, if before the next poll.
+        self._retry: float | None = None
         # What fetches it, from when its poller starts until that is to stop.
         self._fetcher: Fetcher | None = None
         # How often a poller has stopped running it.
@@ -566,6 +575,9 @@ class Source(Generic[_T]):  # noqa: UP046
         self._unsaid: deque[tuple[int, str, object]] = deque()
         # A thread is logging that, and goes on until there is no more.
         self._reporting = False
+        # It fails since its group could not be opened, which is logged once for
+        # the group.
+        self._muted = False
 
     @property
     def name(self) -> str:
@@ -881,7 +893,19 @@ class Source(Generic[_T]):  # noqa: UP046
         if timeout is not None:
             check_timeout(timeout)
         here = fetch_here.get()
-        if here is not None and here.source in self._roots() and here.running:
+        if here is None or not here.running:
+            return
+        for root in self._roots():
+            connection = root._connection
+            if connection is None or root._fetch is None:
+                continue
+            if here.source is connection.door:
+                raise RuntimeError(
+                    f"the open of group {connection.name!r} called {call.__name__} on "
+                    f"source {self._name!r}, which is fetched once the group is open, "
+                    "and would wait for itself to end. Ask the client itself there"
+                )
+        if here.source in self._roots():
             which = (
                 "its own source,"
                 if here.source is self
@@ -1043,6 +1067,12 @@ class Source(Generic[_T]):  # noqa: UP046
                 f"no poller is running source {self._name!r}. "
                 "Run one with `with Poller(source):`"
             )
+        if self._connection is not None and not self._connection.is_open:
+            why = "has not opened yet" if held.error is None else "could not be opened"
+            return (
+                f"nothing has been fetched for source {self._name!r}, since its group "
+                f"{why}"
+            )
         if held.error is None:
             return f"the first fetch of source {self._name!r} has not finished"
         return f"no fetch of source {self._name!r} has succeeded yet"
@@ -1174,6 +1204,33 @@ class Source(Generic[_T]):  # noqa: UP046
             self._reporting = False
             raise
 
+    def _took_too_long(self, fetch: Fetch) -> TimeoutError:
+        """Return the error of a fetch whose time is up."""
+        return TimeoutError(
+            f"the fetch of source {self._name!r} took longer than its timeout of "
+            f"{self._timeout} s"
+        )
+
+    def _fail_to_open(self, error: BaseException, began: int, door: object) -> None:
+        """Hold the error for which its group could not be opened since then."""
+        with self._lock:
+            held = self._held
+            if held.order[0] > began:
+                # What was pushed meanwhile is newer.
+                return
+            order = max(held.order, (began, held.number))
+            held = held._replace(error=error, order=order, news=held.news + 1)
+            self._note(held, error=error, of_group=True)
+            self._change(held, door)
+
+    def _has_opened(self, door: object) -> None:
+        """Hold that error no longer, since nothing else would end it."""
+        with self._lock:
+            if self._held.error is not None:
+                held = self._held._replace(error=None, news=self._held.news + 1)
+                self._note(held)
+                self._change(held, door)
+
     def _part(self) -> None:
         """Release every call that waits, because the poller is to stop."""
         with self._lock:
@@ -1215,21 +1272,26 @@ class Source(Generic[_T]):  # noqa: UP046
         held: Held,
         stuck: int | None = None,
         error: BaseException | None = None,
+        of_group: bool = False,
     ) -> None:
         """Note how the source is doing, now that it holds this.
 
-        With an error, a fetch has failed. The caller holds the lock.
+        With an error, a fetch has failed, or an attempt to open its group. The
+        caller holds the lock.
         """
         was, state = self._vitals, self._state(held)
         # It holds an error for as long as its fetches fail. One that a push has
         # made old news is not held, and does not count.
         fails, failures = held.error is not None, self._failures(was)
-        if fails and failures == 0:
-            message = "source %r has started to fail: %r"
-            self._unsaid.append((logging.WARNING, message, error))
+        if of_group:
+            self._muted = self._muted or failures == 0
+        elif fails and (failures == 0 or (self._muted and error is not None)):
+            self._unsaid.append((logging.WARNING, self._FAILS, error))
+            self._muted = False
         elif failures > 0 and not fails:
-            message = "source %r has recovered. Its failures in a row were %d"
-            self._unsaid.append((logging.INFO, message, failures))
+            if not self._muted:
+                self._unsaid.append((logging.INFO, self._RECOVERS, failures))
+            self._muted = False
         self._vitals = Vitals(
             was.since if state == was.state else held.clock.wall(),
             state,
