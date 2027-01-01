@@ -5,20 +5,15 @@
 //! race that decides anything is the Python one. The atomics have none here:
 //! the counter is the standard library's, and the reference is Python's.
 
-use std::convert::Infallible;
 use std::hint::black_box;
 use std::sync;
 use std::thread;
 
 use aloy_concurrency_core::rwlock::{Access, Holder, RwLock};
-use aloy_concurrency_core::wait::Rest;
+use aloy_concurrency_core::wait::forever;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
 const TURNS: u32 = 2_000;
-
-fn forever(rest: Rest<'_>) -> Result<(), Infallible> {
-    rest.rest(None, || Ok(false)).map(drop)
-}
 
 fn alone(criterion: &mut Criterion) {
     for (name, access) in [("read", Access::Read), ("write", Access::Write)] {

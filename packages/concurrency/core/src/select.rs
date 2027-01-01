@@ -278,19 +278,12 @@ mod tests {
 
     use super::*;
     use crate::channel::Overflow;
+    use crate::wait::{TimedOut, within};
 
     const LONG: Duration = Duration::from_secs(20);
 
     fn channel() -> Channel<u32> {
         Channel::new(None, Overflow::Wait)
-    }
-
-    fn within(limit: Duration) -> impl FnMut(Rest<'_>) -> Result<(), &'static str> {
-        let until = Some(Instant::now() + limit);
-        move |rest| match rest.rest(until, || Ok(false))? {
-            true => Ok(()),
-            false => Err("too late"),
-        }
     }
 
     #[test]
@@ -307,7 +300,7 @@ mod tests {
         let soon = Duration::from_millis(5);
         assert_eq!(
             select_with(&sources, within(soon)),
-            Err(WaitError::GaveUp("too late"))
+            Err(WaitError::GaveUp(TimedOut))
         );
         thread::scope(|scope| {
             scope.spawn(|| {

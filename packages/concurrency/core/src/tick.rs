@@ -236,16 +236,9 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::wait::{TimedOut, within};
 
     const LONG: Duration = Duration::from_secs(20);
-
-    fn within(limit: Duration) -> impl FnMut(Rest<'_>) -> Result<(), &'static str> {
-        let until = Some(Instant::now() + limit);
-        move |rest| match rest.rest(until, || Ok(false))? {
-            true => Ok(()),
-            false => Err("too late"),
-        }
-    }
 
     #[test]
     fn each_tick_is_received_once_and_no_sooner_than_it_is_due() {
@@ -333,7 +326,7 @@ mod tests {
         let soon = Duration::from_millis(1);
         assert_eq!(
             ticks.receive_with(within(soon)),
-            Err(WaitError::GaveUp("too late"))
+            Err(WaitError::GaveUp(TimedOut))
         );
         assert_eq!(ticks.receivers().len(), 0);
         assert_eq!(ticks.taken.load(Ordering::Relaxed), 0);

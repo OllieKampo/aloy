@@ -145,16 +145,9 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::wait::{TimedOut, within};
 
     const LONG: Duration = Duration::from_secs(20);
-
-    fn within(limit: Duration) -> impl FnMut(Rest<'_>) -> Result<(), &'static str> {
-        let until = Some(Instant::now() + limit);
-        move |rest| match rest.rest(until, || Ok(false))? {
-            true => Ok(()),
-            false => Err("too late"),
-        }
-    }
 
     #[test]
     fn setting_it_wakes_every_waiter_and_it_stays_set() {
@@ -198,7 +191,7 @@ mod tests {
     fn a_waiter_that_gives_up_leaves_the_line() {
         let token = Token::new(Some(Instant::now() + LONG));
         let soon = Duration::from_millis(1);
-        assert_eq!(token.wait_with(within(soon)), Err("too late"));
+        assert_eq!(token.wait_with(within(soon)), Err(TimedOut));
         assert_eq!(token.waiters().len(), 0);
         assert!(!token.is_set());
     }

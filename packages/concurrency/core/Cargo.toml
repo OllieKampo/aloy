@@ -1,14 +1,17 @@
 [package]
 name = "aloy-concurrency-core"
 version = "0.1.0"
-description = "Channels with select, atomics and locks, for threads and asyncio. Pure Rust, no Python dependency."
+description = "Channels, ticks and stop signals with a fair select over them all, for threads and for any task you can wake. The pure-Rust core of the aloy-concurrency Python package."
+readme = "README.md"
+keywords = ["channel", "select", "concurrency", "cancellation", "rwlock"]
+categories = ["concurrency", "data-structures"]
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-# Kept off crates.io until it has an API. Remove this to publish it.
-publish = false
+# Both licences ship inside the published crate, as their terms ask.
+include = ["src/**", "tests/**", "benches/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [dependencies]
 

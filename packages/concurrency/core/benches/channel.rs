@@ -4,24 +4,19 @@
 //! once or drop their oldest value, so this only shows what the lock and the
 //! line of waiters cost. The race that decides anything is the Python one.
 
-use std::convert::Infallible;
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::sync::mpsc;
 use std::thread;
 
 use aloy_concurrency_core::channel::{Channel, Overflow};
-use aloy_concurrency_core::wait::Rest;
+use aloy_concurrency_core::wait::forever;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
 const VALUES: u32 = 10_000;
 
 fn channel(capacity: usize) -> Channel<u32> {
     Channel::new(NonZeroUsize::new(capacity), Overflow::Wait)
-}
-
-fn forever(rest: Rest<'_>) -> Result<(), Infallible> {
-    rest.rest(None, || Ok(false)).map(drop)
 }
 
 fn one_thread(criterion: &mut Criterion) {

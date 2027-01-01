@@ -5,6 +5,7 @@
 //! the readers that wait by then go before the next writer, so writers cannot
 //! starve them either.
 
+use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
@@ -67,6 +68,28 @@ pub enum EnterError<E> {
     /// The caller's `sleep` ended the wait.
     GaveUp(E),
 }
+
+impl fmt::Display for Held {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(
+            "whoever asks for the lock holds it already, and would wait for ever; enter it once, \
+             around everything that needs it",
+        )
+    }
+}
+
+impl Error for Held {}
+
+impl<E: fmt::Display> fmt::Display for EnterError<E> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Held => Held.fmt(formatter),
+            Self::GaveUp(reason) => reason.fmt(formatter),
+        }
+    }
+}
+
+impl<E: Error> Error for EnterError<E> {}
 
 /// Those who wait to read, or those who wait to write.
 #[derive(Default)]
@@ -403,24 +426,11 @@ impl fmt::Debug for RwLock {
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
     use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
-
-    fn forever(rest: Rest<'_>) -> Result<(), Infallible> {
-        rest.rest(None, || Ok(false)).map(drop)
-    }
-
-    /// Sleeps until woken, or gives up after `limit`.
-    fn within(limit: Duration) -> impl FnMut(Rest<'_>) -> Result<(), &'static str> {
-        let until = Some(Instant::now() + limit);
-        move |rest| match rest.rest(until, || Ok(false))? {
-            true => Ok(()),
-            false => Err("too late"),
-        }
-    }
+    use crate::wait::{forever, within};
 
     #[test]
     fn threads_share_it_to_read_and_have_it_alone_to_write() {
