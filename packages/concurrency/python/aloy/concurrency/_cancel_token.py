@@ -52,6 +52,10 @@ class CancelToken(_core.CancelToken):
       other tasks run. ``wait`` raises ``RuntimeError`` there, since it would
       block them too, unless it is given ``timeout=0``. O(1).
 
+    To await the end of a thread in a task, have the thread set a token as the
+    last thing it does. Await that, and then call ``thread.join()``, which waits
+    only for the thread to leave.
+
     A token is set once and stays set. It cannot be cleared, so nobody can miss
     it. A ``timeout`` that is negative, or longer than 1e9 seconds, raises
     ``ValueError``. 0 makes a token that is set from the start.

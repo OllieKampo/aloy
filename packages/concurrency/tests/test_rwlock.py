@@ -314,6 +314,22 @@ class TestMistakes:
                 pytest.fail("the block ran")
             assert free(lock.write)
 
+    def test_the_error_says_what_to_do_instead(self) -> None:
+        once = r"take it once, around everything that needs it$"
+        for held, asked, instead in (
+            ("read", "write", r"let go, take it to write, and look again"),
+            ("read", "read", once),
+            ("write", "read", once),
+            ("write", "write", once),
+        ):
+            lock = RWLock()
+            with (
+                getattr(lock, held)(),
+                pytest.raises(RuntimeError, match=instead),
+                getattr(lock, asked)(),
+            ):
+                pytest.fail("the block ran")
+
     def test_two_locks_have_nothing_to_do_with_each_other(self) -> None:
         with RWLock().write(), RWLock().write(), RWLock().read():
             pass
