@@ -168,6 +168,7 @@ class Fetch:
             held.number,
             held.news + 1,
             held.floor,
+            held.came_stale,
         )
 
     def _settle(

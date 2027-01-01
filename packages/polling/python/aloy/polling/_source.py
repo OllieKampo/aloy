@@ -684,7 +684,7 @@ class Source(Generic[_T]):  # noqa: UP046
             else:
                 arrived -= (wall - at) // _MICROSECOND * 1000
                 order = (arrived, -1)
-                floor = arrived
+                floor = max(held.floor, arrived)
                 # Unless that is far from true by the other clock, which means
                 # that the system's was set back.
                 late = held.arrived + SECOND
@@ -832,7 +832,7 @@ class Source(Generic[_T]):  # noqa: UP046
         why = (
             self._why_empty(held)
             if reading.status == "empty"
-            else f"the last value came {reading.age:.1f} s ago"
+            else f"the last value was {reading.age:.1f} s old"
         )
         if reading.status == "stale" and held.came_stale:
             why = (

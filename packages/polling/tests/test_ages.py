@@ -355,6 +355,15 @@ async def test_a_wait_says_that_stale_values_do_not_count(world: World) -> None:
         await world.advance(2.5)
         with pytest.raises(TimeoutError, match=r"the last was 3\.5 s old\. Give the"):
             await world.result(wait)
+    # So it does if a fetch has failed since.
+    fails = Replies(old(1, 3.0), ConnectionError("no route"))
+    source = Source(world.fetch(fails), name="fleet", interval=1.0)
+    async with world.polling(source):
+        wait = world.begin(source, "wait_for", bool, timeout=2.5)
+        await world.heard(source, 1)
+        await world.advance(2.5)
+        with pytest.raises(TimeoutError, match=r"the last was 5\.5 s old\. Give the"):
+            await world.result(wait)
     # One that was fresh as it came did count, and would not do.
     pushed: Source[int] = Source(fresh_for=1.0)
     async with world.polling(pushed):
@@ -362,7 +371,7 @@ async def test_a_wait_says_that_stale_values_do_not_count(world: World) -> None:
         await world.heard(pushed, 1)
         pushed.push(0)
         await world.advance(2.5)
-        with pytest.raises(TimeoutError, match=r"the last value came 2\.5 s ago"):
+        with pytest.raises(TimeoutError, match=r"the last value was 2\.5 s old"):
             await world.result(wait)
 
 
@@ -474,6 +483,43 @@ def test_a_push_with_an_age_is_ordered_after_one_with_a_time(
         assert source.latest().value == 1
         source.push(3, age=8.0)
         assert (source.latest().value, source.latest().age) == (3, 8.0)
+
+
+def test_a_push_with_a_time_lets_nothing_older_in(clock: ManualClock) -> None:
+    source = Source(Replies(old(1, 0.0), old(2, 11.75)), interval=10.0)
+    with Poller(source, clock=clock):
+        clock.advance(1.0)
+        source.push(-1, age=1.875)
+        source.push(-2, at=clock._hand.wall() - timedelta(seconds=1.875))
+        assert source.latest().value == -2
+        # From 1.75 s before the first, and 0.875 s before the last.
+        clock.advance(9.0)
+        assert source.latest().value == -2
+
+
+def test_a_value_from_just_one_second_before_is_stored(clock: ManualClock) -> None:
+    source = Source(Replies(old(1, 0.0), old(2, 11.0)), interval=10.0)
+    with Poller(source, clock=clock):
+        clock.advance(10.0)
+        assert source.latest().value == 2
+    pushed: Source[int] = Source()
+    with Poller(pushed, clock=clock):
+        pushed.push(1)
+        pushed.push(2, age=1.0)
+        assert pushed.latest().value == 2
+
+
+@four_ways
+async def test_a_push_with_no_age_to_speak_of_is_newer_than_a_fetch(
+    world: World,
+) -> None:
+    source: Source[int] = Source(world.upstream(takes=2.0), interval=10.0)
+    async with world.polling(source):
+        await world.advance(0.0)
+        # At the very moment that the fetch began, and yet after it.
+        source.push(-1, age=0.0)
+        await world.advance(5.0)
+        assert (source.latest().value, source.latest().age) == (-1, 5.0)
 
 
 def test_a_push_with_an_age_lets_nothing_older_in(clock: ManualClock) -> None:
