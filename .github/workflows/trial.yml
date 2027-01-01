@@ -1,4 +1,4 @@
-# Temporary: tests and races the release wheels. It goes
+# Temporary: tests and races the release wheels. It goes away
 # before this branch's pull request opens.
 name: Trial
 
@@ -50,3 +50,4 @@ jobs:
         run: |
           docker run --rm -e TERM=dumb -v "$PWD:/aloy:ro" -w /tmp ghcr.io/astral-sh/uv:alpine sh -c \
             'cp -r /aloy /tmp/aloy && cd /tmp/aloy && uv python install 3.12 3.13 3.14 3.14t 3.15 3.15t && uv run --no-project --python 3.12 python .github/trial/each.py forwards test'
+# Second run: with naps, and a copy by dict().
