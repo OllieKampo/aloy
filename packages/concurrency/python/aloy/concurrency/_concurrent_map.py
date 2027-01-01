@@ -27,7 +27,8 @@ _AWAKE = 0.001
 _LOOKS = 20
 
 # One that sleeps looks by itself so often. A sleep on a lock hides Ctrl-C until it
-# ends on Windows, and now and then without the GIL.
+# ends on Windows, and now and then without the GIL. It is also how long the first in
+# line may leave a free key.
 _NAP = 0.05
 
 
@@ -162,9 +163,10 @@ class ConcurrentMap(MutableMapping[_K, _V]):
     steps, so ``map[key] += 1`` loses changes here as well.
 
     For short functions, a plain dict and a ``threading.Lock`` around each
-    change take about a third of the time. Use the map where a function can be
-    slow, since it holds up one key and a lock holds up them all, or where the
-    two calls say best what you mean. For one number use an ``AtomicInt``, and
+    change take about a third of the time, and far less on a free-threaded build
+    if many threads do nothing but change one key. Use the map where a function
+    can be slow, since it holds up one key and a lock holds up them all, or where
+    the two calls say best what you mean. For one number use an ``AtomicInt``, and
     for settings that are replaced as a whole an ``AtomicRef``.
 
     An asyncio task may use the map as it would a dict. It holds up its event

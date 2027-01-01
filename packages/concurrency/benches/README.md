@@ -297,38 +297,43 @@ three machines and Windows of two, and Linux on ARM is one:
 
 | Race | Linux 3.14 | Linux 3.14t | Linux 3.15 | Linux 3.15t | Windows 3.14 | Windows 3.14t | Linux ARM 3.14 | Linux ARM 3.14t |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Read | 47 / 2.3 / 1.2 | 56 / 2.5 / 1.3 | 40 / 2.5 / 1.3 | 56 / 1.9 / 1.1 | 35 / 2.8 / 1.1 | 42 / 2.7 / 1.0 | 39 / 3.1 / 1.2 | 50 / 3.3 / 1.3 |
-| Read, 4 threads | 48 / 2.2 / 1.1 | 144 / 2.2 / 0.3 | 40 / 2.4 / 1.3 | 139 / 1.6 / 0.3 | 39 / 2.5 / 1.0 | 157 / 4.7 / 0.3 | 43 / 2.9 / 1.2 | 304 / 1.8 / 0.2 |
-| Set | 377 / 0.3 / 0.2 | 413 / 0.3 / 0.2 | 354 / 0.2 / 0.2 | 436 / 0.2 / 0.2 | 290 / 0.3 / 0.2 | 401 / 0.3 / 0.2 | 356 / 0.3 / 0.2 | 464 / 0.4 / 0.2 |
-| Count | 442 / 0.3 / 0.6 | 519 / 0.3 / 0.6 | 427 / 0.3 / 0.6 | 524 / 0.2 / 0.5 | 348 / 0.4 / 0.5 | 446 / 0.3 / 0.5 | 423 / 0.4 / 0.6 | 493 / 0.4 / 0.6 |
-| Count, 4 threads, one key | 457 / 0.3 / 0.6 | 913 / 0.4 / 0.7 | 435 / 0.3 / 0.6 | 957 / 0.3 / 0.6 | 361 / 0.4 / 0.5 | 4,008 / 0.2 / 0.2 | 433 / 0.4 / 0.6 | 850 / 0.4 / 0.8 |
-| Count, 4 threads, a key each | 488 / 0.3 / 0.5 | 1,340 / 0.2 / 0.1 | 490 / 0.3 / 0.6 | 1,339 / 0.2 / 0.1 | 344 / 0.4 / 0.5 | 2,512 / 0.3 / 0.05 | 436 / 0.4 / 0.6 | 1,566 / 0.2 / 0.05 |
-| Find | 87 / 1.3 / 4.5 | 91 / 1.6 / 5.0 | 94 / 1.1 / 4.2 | 97 / 1.1 / 4.6 | 76 / 1.5 / 4.2 | 81 / 1.5 / 4.8 | 99 / 1.4 / 3.9 | 104 / 1.6 / 4.4 |
-| Work of 1 ms, in µs | 274 / 3.9 | 276 / 3.9 | 273 / 3.9 | 279 / 3.9 | 396 / 3.9 | 395 / 3.9 | 275 / 3.9 | 280 / 3.8 |
+| Read | 48 / 2.2 / 1.2 | 56 / 2.5 / 1.2 | 40 / 2.4 / 1.4 | 55 / 1.8 / 1.1 | 54 / 2.6 / 0.9 | 66 / 2.7 / 0.9 | 32 / 3.0 / 1.1 | 42 / 3.4 / 1.3 |
+| Read, 4 threads | 49 / 2.2 / 1.1 | 147 / 2.1 / 0.3 | 40 / 2.4 / 1.5 | 136 / 1.6 / 0.3 | 59 / 2.5 / 0.9 | 190 / 4.8 / 0.3 | 37 / 2.6 / 1.1 | 298 / 1.8 / 0.2 |
+| Set | 375 / 0.3 / 0.2 | 424 / 0.3 / 0.2 | 354 / 0.2 / 0.2 | 431 / 0.2 / 0.2 | 435 / 0.3 / 0.2 | 576 / 0.3 / 0.2 | 233 / 0.4 / 0.3 | 361 / 0.5 / 0.3 |
+| Count | 456 / 0.3 / 0.6 | 530 / 0.3 / 0.6 | 428 / 0.3 / 0.6 | 512 / 0.2 / 0.6 | 518 / 0.4 / 0.5 | 648 / 0.3 / 0.5 | 273 / 0.4 / 0.6 | 335 / 0.5 / 0.7 |
+| Count, 4 threads, one key | 451 / 0.3 / 0.6 | 975 / 0.4 / 0.7 | 438 / 0.3 / 0.6 | 916 / 0.3 / 0.7 | 534 / 0.4 / 0.5 | 5,300 / 0.2 / 0.1 | 279 / 0.4 / 0.6 | 612 / 0.6 / 1.0 |
+| Count, 4 threads, a key each | 495 / 0.3 / 0.5 | 1,376 / 0.3 / 0.1 | 483 / 0.2 / 0.6 | 1,353 / 0.2 / 0.1 | 546 / 0.4 / 0.5 | 3,373 / 0.3 / 0.05 | 285 / 0.4 / 0.6 | 1,355 / 0.2 / 0.05 |
+| Find | 92 / 1.3 / 4.6 | 95 / 1.6 / 4.8 | 94 / 1.0 / 4.2 | 97 / 1.2 / 4.6 | 109 / 1.4 / 4.3 | 126 / 1.5 / 4.3 | 68 / 1.6 / 3.7 | 68 / 2.0 / 5.2 |
+| Work of 1 ms, in µs | 274 / 3.9 | 277 / 3.9 | 273 / 4.0 | 278 / 3.9 | 406 / 3.9 | 411 / 3.8 | 268 / 4.0 | 273 / 3.9 |
 
 - **It pays where a function takes a while.** One lock holds up every key. With
-  1 ms of work at four keys, it took 3.8 to 3.9 times as long as the map, which
+  1 ms of work at four keys, it took 3.8 to 4.0 times as long as the map, which
   runs the functions side by side.
 - **For a short change, a lock is faster.** To add 1 or to set a value under a
   lock takes about a third of the time. The map calls two functions, marks the
   key as busy and takes the mark away. Without the GIL, four threads that do
-  nothing else get in each other's way, and the lock took 0.2 to 0.4 times as
+  nothing else get in each other's way, and the lock took 0.2 to 0.6 times as
   long.
-- **Reads cost little more than a dict's.** One under a lock took 1.9 to 3.3
-  times as long, and 1.6 to 4.7 times with four threads. A plain dict takes half
+- **Many threads that only count at one key need a lock without the GIL.** Once
+  there are far more of them than processors, each change waits until a thread
+  has woken. On Linux, 16 threads took 2 to 6 µs a change and 32 took 9 to 76,
+  and a lock 0.4 to 0.7 µs. On Windows and Macs, 32 took 80 to 280 µs. With the
+  GIL they get on better: 16 took about 0.5 µs on Linux and a lock half of that.
+- **Reads cost little more than a dict's.** One under a lock took 1.8 to 3.4
+  times as long, and 1.6 to 4.8 times with four threads. A plain dict takes half
   as long with the GIL, and is as safe to read.
 - **cereggii counts faster and finds more slowly.** With one thread it took 0.5
-  to 0.6 times as long to count. Without the GIL, at a key each, it took a tenth
+  to 0.7 times as long to count. Without the GIL, at a key each, it took a tenth
   or less, since its dictionary is written in C and made for that. It has no
   `in`, `pop`, `setdefault`, `items` or `copy`.
 - **Threads at one key share it.** Four changed it for 1 ms at a time, over and
   over for 1.5 s, on each Python and system. The one with the most turns had at
-  most 3.0 times as many as the one with the fewest. On Python 3.12, a `Lock`
-  left one of the four with a single turn in 11 of 18 such races.
-- **Macs show the same.** On two ARM Macs and one Intel Mac, one lock took 3.4 to
-  4.8 times as long for the work, and 0.2 to 0.4 times as long to count with one
-  thread. Only four threads at one key do worse there without the GIL: the lock
-  took 0.04 to 0.11 times as long.
+  most 2.3 times as many as the one with the fewest. On Python 3.12, a `Lock`
+  left one of the four with a single turn in 12 of 18 such races.
+- **Macs show the same.** On two ARM Macs and one Intel Mac, one lock took about
+  3.2 to 3.9 times as long for the work, and 0.3 to 0.4 times as long to count
+  with one thread. Only four threads at one key do worse there without the GIL:
+  the lock took 0.05 to 0.11 times as long.
 
 ## tick
 
