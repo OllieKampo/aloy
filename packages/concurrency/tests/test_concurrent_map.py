@@ -140,12 +140,16 @@ class TestUpdateValue:
         ]
         assert map == {}
 
-    # Threads that never look again before they sleep wait in line all the time.
-    @pytest.mark.parametrize("looks", [_concurrent_map._LOOKS, 0])
+    # Threads that do not look again before they sleep wait in line all the time. A
+    # long nap shows a lost wake-up, and with short ones they often lose their turn.
+    @pytest.mark.parametrize("nap", [None, 2 * LONG, 1e-4])
     def test_threads_lose_no_change(
-        self, looks: float, quick_switches: None, monkeypatch: pytest.MonkeyPatch
+        self, nap: float | None, quick_switches: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(_concurrent_map, "_LOOKS", looks)
+        if nap:
+            monkeypatch.setattr(_concurrent_map, "_AWAKE", 0)
+            monkeypatch.setattr(_concurrent_map, "_LOOKS", 0)
+            monkeypatch.setattr(_concurrent_map, "_NAP", nap)
         map: ConcurrentMap[int, int] = ConcurrentMap()
         added: list[int] = []
 
@@ -558,7 +562,7 @@ def test_finalisers_on_two_threads_do_not_wait_for_each_other(name: str) -> None
     }
 
     def change(key: str, partner: str) -> None:
-        # Without the GIL, the thread that made an object runs its __del__.
+        # Without the GIL, the thread that made an object may run its __del__.
         map[key] = Session(partner)
         ready.wait(LONG)
         changes[name](key)
@@ -599,6 +603,88 @@ def test_a_handler_in_a_wait_may_change_the_same_key() -> None:
     finally:
         signal.signal(signal.SIGINT, before)
     assert got == [101] and map == {"a": 5}
+
+
+def test_a_handler_in_a_wait_may_wait_for_another_change() -> None:
+    map: Map = ConcurrentMap(a=0)
+    seen = []
+
+    def handle(*_: object) -> None:
+        leave.set()
+        finish(start(partial(map.__setitem__, "a", 7)))
+        seen.append(map["a"])
+
+    before = signal.signal(signal.SIGINT, handle)
+    try:
+        with at_work(map, "a") as leave:
+            threading.Timer(0.1, send_ctrl_c).start()
+            map["a"] = 5
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert seen == [7] and map == {"a": 5}
+
+
+def test_a_change_within_a_wait_does_not_wait_behind_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_concurrent_map, "_NAP", 2 * LONG)
+    map: Map = ConcurrentMap(a=0)
+    free, got = threading.Event(), []
+
+    class Again:
+        """The key "a", which changes its own value once the key is free."""
+
+        def __hash__(self) -> int:
+            if free.is_set():
+                free.clear()
+                got.append(map.update_value("a", lambda value: value + 1))
+            return hash("a")
+
+        def __eq__(self, other: object) -> bool:
+            return other == "a"
+
+    with at_work(map, "a"):
+        threads = start(lambda: map.__setitem__(Again(), 5))
+        assert still_waits(threads[0])
+        free.set()
+    finish(threads)
+    assert got == [101] and map == {"a": 5}
+
+
+@pytest.mark.parametrize("ends", [False, True])
+def test_a_thread_that_does_not_take_its_turn_loses_it(ends: bool) -> None:
+    map: Map = ConcurrentMap(a=0)
+    away, back = threading.Event(), threading.Event()
+
+    class Away:
+        """The key "a", which from a moment on keeps its thread, or raises."""
+
+        def __hash__(self) -> int:
+            if away.is_set():
+                if ends:
+                    raise RuntimeError
+                back.wait(2 * LONG)
+            return hash("a")
+
+        def __eq__(self, other: object) -> bool:
+            return other == "a"
+
+    def change() -> None:
+        with contextlib.suppress(RuntimeError):
+            map[Away()] = 5
+        back.wait(2 * LONG)  # or another thread could get its number
+
+    with at_work(map, "a"):
+        threads = start(change)
+        assert still_waits(threads[0])
+        away.set()
+    try:
+        finish(start(partial(map.__setitem__, "a", 7)))
+        assert map == {"a": 7} and not map._lines
+    finally:
+        back.set()
+        finish(threads)
+    assert map == {"a": 7 if ends else 5}
 
 
 def test_ctrl_c_ends_a_wait_or_a_function_and_frees_the_key() -> None:

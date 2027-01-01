@@ -18,9 +18,13 @@ _V = TypeVar("_V")
 
 # A thread that waits for a key looks again and again for so many seconds before it
 # sleeps. Most functions end sooner than a thread can go to sleep and be woken.
-# Those that sleep go first, and if threads gave up looking before the sleepers had
-# woken, each would sleep in turn, and every short change take as long as to wake.
-_LOOKS = 0.001
+_AWAKE = 0.001
+
+# While others sleep in line for the key, it also looks so many times at least. They
+# go first, and if it slept before they had woken, every thread would come to sleep
+# in turn, and each short change take as long as to wake. With the GIL one look can
+# take many ms, since the thread waits for its turn to run.
+_LOOKS = 20
 
 # One that sleeps looks by itself so often. A sleep on a lock hides Ctrl-C until it
 # ends on Windows, and now and then without the GIL.
@@ -128,11 +132,13 @@ class ConcurrentMap(MutableMapping[_K, _V]):
     value or none. If the function raises, the map is unchanged, and a thread
     that waited for ``make`` calls its own.
 
-    A function may read the map. If it changes the map,
-    at any key, that raises ``RuntimeError``, since two such functions could wait
-    for each other. So does a signal's handler or a ``__del__`` that runs on its
-    thread meanwhile. A function must not wait for a thread that changes its key,
-    either, as can happen if functions of two maps change each other's map.
+    A function may read the map. If it changes the map, at any key, that raises
+    ``RuntimeError``, since two such functions could wait for each other. So does
+    a signal's handler or a ``__del__`` that runs on its thread meanwhile. One
+    that runs in the midst of a change such as ``map[key] = value`` may make
+    another, and gets a ``RuntimeError`` only if it would have to wait for it. A
+    function must not wait for a thread that changes its key, either, as can
+    happen if functions of two maps change each other's map.
 
     An ``async def`` function raises ``TypeError``, since a coroutine can be
     awaited only once. Store a task, with ``lambda: asyncio.create_task(...)``,
@@ -329,8 +335,9 @@ class ConcurrentMap(MutableMapping[_K, _V]):
         # A signal's handler or a __del__ can run in the midst of a plain change.
         # Another thread may wait for the key of that one, so this must not wait.
         inside = (thread, False) in marks
-        awake = perf_counter() + _LOOKS
+        awake, looks = perf_counter() + _AWAKE, 0
         sleeper: tuple[int, Lock] | None = None
+        late: list[tuple[int, Lock]] = []
         try:
             while True:
                 # Who sleeps has waited for longest, and goes first.
@@ -346,7 +353,8 @@ class ConcurrentMap(MutableMapping[_K, _V]):
                         "could wait for ever; have it pass the change to another "
                         "thread, for instance through a queue.SimpleQueue"
                     )
-                if perf_counter() < awake:
+                looks += 1
+                if perf_counter() < awake or (first and looks < _LOOKS):
                     sleep(0)
                 elif not sleeper or sleeper not in self._lines.get(key, [])[:]:
                     sleeper = (thread, Lock())
@@ -354,7 +362,14 @@ class ConcurrentMap(MutableMapping[_K, _V]):
                     # It looks once more before it sleeps.
                     self._lines.setdefault(key, []).append(sleeper)
                 else:
-                    sleeper[1].acquire(timeout=_NAP)
+                    # The thread of the first may run a signal's handler or a __del__,
+                    # which may even wait for another change to this key. So if it
+                    # does not take the free key for a whole nap, it loses its place.
+                    free = [] if key in busy else first
+                    if free and free == late:
+                        self._leave(key, free[0])
+                        self._wake(key)
+                    late = [] if sleeper[1].acquire(timeout=_NAP) else free
         finally:
             if sleeper:
                 try:
