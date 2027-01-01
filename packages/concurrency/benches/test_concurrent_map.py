@@ -3,11 +3,14 @@
     just bench concurrency
 
 - read, set: a loop over 64 keys that are all there.
-- count: a loop adds 1 to the value of a key. Four threads do it to one key
-  between them, or each to a key of its own.
+- count: a loop adds 1 to the value of a key. Threads do it to one key between
+  them, or each to a key of its own.
 - find: a loop asks for a value that is there, or is made if it is not.
-- work: four threads each change a key of their own, where each change waits for
-  1 ms without the GIL, as if it read a file.
+- work: threads each change a key of their own, where each change waits for 1 ms
+  without the GIL, as if it read a file.
+
+One thread runs each loop, or several at once: up to 16 without the GIL. They
+share out the same number of turns.
 
 The map is plain Python and there is no gate. This says what it costs, and from
 when on it pays. cereggii has a dictionary whose ``compare_and_set`` a program
@@ -16,6 +19,7 @@ can build such a change on, and a cache that makes a missing value once.
 
 from __future__ import annotations
 
+import sysconfig
 import threading
 import time
 from collections.abc import Callable
@@ -27,6 +31,9 @@ import pytest
 from aloy.concurrency import ConcurrentMap
 
 ROUNDS = {"rounds": 9, "warmup_rounds": 1}
+# With the GIL, more threads than a few take turns and show nothing new.
+WITHOUT_THE_GIL = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+THREADS = [1, 2, 4, 8, 16] if WITHOUT_THE_GIL else [1, 4]
 KEYS = [f"key {number}" for number in range(64)]
 
 
@@ -142,8 +149,9 @@ RIVALS: dict[str, Callable[[dict[str, Any]], Any]] = {
 }
 
 
-def race(loop: Loop, shared: Any, keys: list[str], times: int) -> None:
+def race(loop: Loop, shared: Any, keys: list[str], turns: int) -> None:
     """Run a loop on each of the keys, side by side."""
+    times = turns // len(keys)
     if len(keys) == 1:
         loop(shared, keys[0], times)
         return
@@ -155,21 +163,21 @@ def race(loop: Loop, shared: Any, keys: list[str], times: int) -> None:
 
 
 @pytest.mark.parametrize("rival", [*RIVALS, "no lock"])
-@pytest.mark.parametrize("threads", [1, 4])
+@pytest.mark.parametrize("threads", THREADS)
 def test_read(benchmark: Any, threads: int, rival: str) -> None:
-    times = 51_200
+    turns = 204_800
     # Not a constant, which free-threaded Python hands out for nothing.
     shared = RIVALS.get(rival, dict)({key: [key] for key in KEYS})
     loop: Loop = locked_read if rival == "Lock" else read
-    benchmark.group = f"read, {threads} threads, {times:,} times each"
-    benchmark.pedantic(race, args=(loop, shared, KEYS[:threads], times), **ROUNDS)
+    benchmark.group = f"read, {threads} threads, {turns:,} times"
+    benchmark.pedantic(race, args=(loop, shared, KEYS[:threads], turns), **ROUNDS)
 
 
 @pytest.mark.parametrize("rival", [*RIVALS, "no lock"])
 def test_set(benchmark: Any, rival: str) -> None:
     shared = RIVALS.get(rival, dict)(dict.fromkeys(KEYS, 0))
     loop: Loop = locked_write if rival == "Lock" else write
-    benchmark.group = "set, 51,200 times each"
+    benchmark.group = "set, 51,200 times"
     benchmark.pedantic(loop, args=(shared, "", 51_200), **ROUNDS)
 
 
@@ -181,21 +189,15 @@ COUNTS: dict[str, Loop] = {
 
 
 @pytest.mark.parametrize("rival", COUNTS)
-@pytest.mark.parametrize(
-    ("name", "keys"),
-    [
-        ("1 thread", ["a"]),
-        ("4 threads, one key", ["a"] * 4),
-        ("4 threads, a key each", ["a", "b", "c", "d"]),
-    ],
-)
-def test_count(benchmark: Any, name: str, keys: list[str], rival: str) -> None:
-    times = 20_000
+@pytest.mark.parametrize("threads", THREADS)
+@pytest.mark.parametrize("name", ["one key", "a key each"])
+def test_count(benchmark: Any, name: str, threads: int, rival: str) -> None:
+    turns = 40_000
+    keys = KEYS[:1] * threads if name == "one key" else KEYS[:threads]
     shared = RIVALS[rival](dict.fromkeys(keys, 0))
-    benchmark.group = f"count, {name}, {times:,} times each"
-    benchmark.pedantic(race, args=(COUNTS[rival], shared, keys, times), **ROUNDS)
-    counted = sum(shared[key] for key in set(keys))
-    assert counted == (ROUNDS["rounds"] + 1) * len(keys) * times
+    benchmark.group = f"count, {threads} threads, {name}, {turns:,} times"
+    benchmark.pedantic(race, args=(COUNTS[rival], shared, keys, turns), **ROUNDS)
+    assert sum(shared[key] for key in set(keys)) == (ROUNDS["rounds"] + 1) * turns
 
 
 @pytest.mark.parametrize("rival", RIVALS)
@@ -207,14 +209,16 @@ def test_find(benchmark: Any, rival: str) -> None:
     }
     make = cache if rival == "cereggii" else RIVALS[rival]
     shared = make({key: [key] for key in KEYS})
-    benchmark.group = "find, 50,000 times each"
+    benchmark.group = "find, 50,000 times"
     benchmark.pedantic(loops[rival], args=(shared, KEYS[0], 50_000), **ROUNDS)
 
 
 @pytest.mark.parametrize("rival", ["aloy", "Lock"])
-def test_work(benchmark: Any, rival: str) -> None:
+@pytest.mark.parametrize("threads", THREADS)
+def test_work(benchmark: Any, threads: int, rival: str) -> None:
     loop: Loop = aloy_work if rival == "aloy" else locked_work
-    benchmark.group = "work of 1 ms, 4 threads, a key each, 10 times each"
+    benchmark.group = f"work of 1 ms, {threads} threads, a key each, 48 times"
+    shared = RIVALS[rival]({})
     benchmark.pedantic(
-        race, args=(loop, RIVALS[rival]({}), KEYS[:4], 10), rounds=5, warmup_rounds=1
+        race, args=(loop, shared, KEYS[:threads], 48), rounds=5, warmup_rounds=1
     )

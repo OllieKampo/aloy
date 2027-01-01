@@ -335,6 +335,66 @@ three machines and Windows of two, and Linux on ARM is one:
   with one thread. Only four threads at one key do worse there without the GIL:
   the lock took 0.05 to 0.11 times as long.
 
+## As threads are added
+
+How each type does on free-threaded Python with 1 to 16 threads. They share out
+the same number of calls, so a time that stays the same means that more threads
+get no more done, and one that halves that they get twice as much done. The
+criteria are that a channel stays ahead of `queue.Queue`, and that a counter and
+reads of both atomics stay ahead of a `threading.Lock`. They are met on every
+machine, system and version.
+
+aloy's time in ns for one call, then the times of the lock, or of `queue.Queue`,
+and of cereggii as multiples of it. A channel has as many receivers as senders,
+so eight threads there are eight of each. Medians of nine rounds of the release
+wheel for 3.14t, and of five Linux machines with four processors each, 1 January
+2027:
+
+| Race | 1 thread | 2 | 4 | 8 | 16 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Channel, no limit | 301 / 5.7 | 350 / 9.1 | 334 / 8.5 | 364 / 8.4 | |
+| Channel, limit of 100 | 362 / 5.5 | 377 / 10 | 371 / 10 | 422 / 10 | |
+| Add | 31 / 3.7 / 1.4 | 51 / 3.2 / 1.5 | 48 / 5.5 / 1.9 | 53 / 4.5 / 1.3 | 56 / 4.0 / 1.2 |
+| Add to an attribute | 35 / 3.4 / 1.4 | 54 / 3.6 / 2.4 | 59 / 6.4 / 2.3 | 57 / 5.4 / 3.0 | 52 / 4.9 / 2.8 |
+| Read a counter | 25 / 3.5 / 0.7 | 13 / 7.4 / 0.7 | 13 / 16 / 0.7 | 17 / 13 / 0.7 | 15 / 12 / 0.8 |
+| Read a reference | 13 / 6.7 / 1.3 | 44 / 2.7 / 1.3 | 64 / 3.4 / 1.3 | 75 / 3.1 / 1.1 | 76 / 3.2 / 1.0 |
+| Update a reference | 198 / 0.5 / 0.5 | 516 / 0.3 / 0.6 | 935 / 0.4 / 0.7 | 936 / 0.3 / 0.6 | 985 / 0.3 / 0.6 |
+| Read a map | 37 / 2.6 / 1.3 | 120 / 1.8 / 0.5 | 145 / 2.1 / 0.3 | 131 / 2.1 / 0.4 | 130 / 2.0 / 0.4 |
+| Count, one key | 373 / 0.3 / 0.6 | 479 / 0.4 / 1.2 | 683 / 0.6 / 1.4 | 1,085 / 0.3 / 0.9 | 2,065 / 0.2 / 0.5 |
+| Count, a key each | 372 / 0.3 / 0.6 | 651 / 0.3 / 0.2 | 1,408 / 0.3 / 0.1 | 1,685 / 0.2 / 0.09 | 2,038 / 0.2 / 0.08 |
+| Work of 1 ms, in µs | 1,062 / 1.0 | 537 / 2.0 | 275 / 3.9 | 147 / 7.4 | 92 / 12 |
+
+- **More threads do not add faster.** They all need the one number. The best that
+  a program can do is to count in a variable of each thread's own, and add that
+  to the counter now and then.
+- ***Add to an attribute* is `self.count.add(1)`.** Python counts a reference to
+  the counter for each, and threads fight over that count more than over the
+  number. `add` has Python leave it alone once another thread gets in the midst
+  of a sum. With 2 to 16 threads on Linux, Windows and an ARM Mac, that took 0.5
+  to 0.75 times as long as a build without it, and 0.7 to 0.9 on an Intel Mac. A
+  thread that keeps `add = count.add` in a variable gains nothing from it. From
+  four threads on that form took 1.1 to 1.3 times as long with it on Linux on
+  ARM, and at most 1.2 times elsewhere.
+- **Reads of a counter go side by side, and reads of a reference do not.** Each
+  read of a reference counts one to the object that it gives. A plain attribute
+  with no lock took 0.5 to 2.1 times as long.
+- **Many threads that replace a reference are better off with a lock.** An
+  `update` that finds another was first starts over.
+- **The map gains where functions take a while.** With work of 1 ms and 16
+  threads, one lock took ten times as long or more. Short changes and reads gain
+  nothing from more threads. With cereggii's dictionary, a change at a key of
+  each thread's own took about a tenth as long from four threads on. On Windows
+  and ARM Macs, 16 threads that only count at one key took 43 to 67 µs a change,
+  and under a lock 0.2 to 1.4.
+- **Other systems show the same.** These are the lowest figures of ten machines,
+  which are two with Windows, two ARM Macs and one with Linux on ARM besides the
+  five, on 3.14t and 3.15t. `queue.Queue` took at least 3.1 times as long as a
+  channel. A lock took at least 1.5 times as long as `add`, 1.4 times as long as
+  `self.count.add(1)`, and 1.8 times as long to read a counter. To read a
+  reference it took at least 1.9 times as long with up to four threads. On one
+  machine with 16 it took as long as `AtomicRef` did, and a plain attribute took
+  longer still.
+
 ## tick
 
 [`tick_lateness.py`](tick_lateness.py) times how long after a tick is due its

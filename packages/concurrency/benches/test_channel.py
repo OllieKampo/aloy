@@ -8,6 +8,7 @@ before the race, and the values are checked as they arrive.
 
 - stream: threads send as fast as they can to threads that receive as fast as
   they can, with no limit on what is waiting, and with a limit of 100 and of 1.
+  Without the GIL, up to 8 threads send and as many receive.
   At a limit of 1 almost every value makes one thread wait for the other.
   Each value is an ``int`` that the sender has just made, and that the receiver
   is the last to hold.
@@ -58,7 +59,7 @@ def simple(limit: int | None) -> Calls:
 
 
 def aiologic(limit: int | None) -> Calls:
-    if sys.version_info >= (3, 15) and sysconfig.get_config_var("Py_GIL_DISABLED"):
+    if sys.version_info >= (3, 15) and WITHOUT_THE_GIL:
         pytest.skip("aiologic 0.17.1 loses values here, and the race never ends")
     library = pytest.importorskip("aiologic", reason="install the bench group")
     if limit is None:
@@ -123,12 +124,13 @@ def answers(make: Callable[[], Calls], count: int) -> None:
     run(asker, answerer)
 
 
+# With the GIL, more threads than a few take turns and show nothing new.
+WITHOUT_THE_GIL = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+PAIRS = [1, 2, 4, 8] if WITHOUT_THE_GIL else [1, 4]
 STREAMS = [
     # The limit, how many threads send and as many receive, and the values.
-    (None, 1, 50_000),
-    (None, 4, 50_000),
-    (100, 1, 20_000),
-    (100, 4, 20_000),
+    *[(None, pairs, 50_000) for pairs in PAIRS],
+    *[(100, pairs, 20_000) for pairs in PAIRS],
     (1, 1, 4_000),
 ]
 

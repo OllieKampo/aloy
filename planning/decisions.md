@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2027-01-01 · In concurrency, free-threaded Python no longer counts the references to an `AtomicInt` once `add` finds that another thread changed it at the same moment. This is the third use of `unsafe` in the repository, one call to Python, and it stays denied everywhere else, for channels and references too. Such a counter is freed at a garbage collection, and no longer as soon as nothing refers to it.
+  Why: with several threads, most of the time of `self.count.add(1)` went on the count of references, and on some processors it took as long as a lock around an `int`. It now takes 0.5 to 0.9 times as long as it did. A counter that one thread uses, or that threads use in turn, is freed as before.
+
 2027-01-01 · In polling, a `Collector` keeps one reading for each value that its source gets, and none for a fetch that fails or a value that turns stale. The source puts it in the window itself, with or without a poller, which replaces the design's rule that a collector is built on `subscribe`. `max_age` is the age of the value, as in `get`, and holds each time the window is looked at. With neither `max_len` nor `max_age`, it raises `TypeError`.
   Why: an outage of 1,000 polls filled a window of 1,000 with copies of the last value. Filled by a callback, the newest value was missing just after 1,500 of 1,500 pushes, and 458 on a free-threaded build, and each took five times the CPU. A window with no limit takes ever more memory.
 

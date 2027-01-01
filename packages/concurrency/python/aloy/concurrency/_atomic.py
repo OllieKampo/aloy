@@ -83,7 +83,9 @@ class AtomicInt(_core.AtomicInt):
     An ``AtomicInt`` holds a number and is not one. It equals only itself, and
     ``count == 5``, ``count > 5`` and ``count += 1`` raise ``TypeError``. It is
     always true, also at 0. It stays in its process: it cannot be copied or
-    pickled.
+    pickled. On free-threaded 3.14 and 3.15, one that several threads have added
+    to at the very same moment is freed by the garbage collector, and no longer
+    as soon as nothing refers to it. So after ``gc.disable()`` it stays.
     """
 
 
@@ -93,8 +95,10 @@ class AtomicRef(_core.AtomicRef[_T]):
     Use it for something that is read often and replaced now and then, such as
     a program's settings, a routing table or a loaded model. A reader gets the
     whole of the old object or the whole of the new one, never waits while a
-    new one is made, and pays no more than for any attribute. For an object too
-    large to copy, use an ``RWLock``.
+    new one is made, and pays about as much as for any attribute. For an object
+    too large to copy, use an ``RWLock``. Threads that do little but replace it
+    are faster with a ``threading.Lock`` around an attribute, since ``update``
+    starts over whenever another thread got in first.
 
     >>> config = AtomicRef({"debug": False, "limit": 10})
     >>> config.value["limit"]

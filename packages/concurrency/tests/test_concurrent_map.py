@@ -22,7 +22,7 @@ from hypothesis import strategies as st
 from aloy.concurrency import ConcurrentMap, _concurrent_map
 
 from .tasks import send_ctrl_c
-from .threads import LONG, finish, start, still_waits
+from .threads import LONG, finish, rounds, start, still_waits
 
 type Map = ConcurrentMap[Any, Any]
 type Change = Callable[[Map], object]
@@ -87,15 +87,6 @@ def at_work(map: Map, key: object) -> Iterator[threading.Event]:
     finally:
         leave.set()
         finish(threads)
-
-
-def rounds(most: int) -> Iterator[int]:
-    """Count to a number, or for a second, since some machines switch slowly."""
-    end = time.perf_counter() + 1
-    for number in range(most):
-        yield number
-        if time.perf_counter() > end:
-            return
 
 
 @pytest.fixture
