@@ -1,6 +1,6 @@
 # Plan: `claude/project-thread-hg3bxd`
 
-**Status:** Draft
+**Status:** Agreed 2027-01-01
 
 **Goal:** [groups of sources](../../roadmaps/polling-groups.md), phase 2
 
@@ -14,7 +14,7 @@ stops. A device that is down harms only its own readings.
 - **In:** `open` and `close` on a `SourceGroup`, and their time limits.
 - **Out:** `max_concurrent` (phase 3); opening again after a fetch fails.
 
-Proposed, where the design is silent or wrong:
+Agreed, where the design was silent or wrong:
 
 1. An `async def` runs on the event loop, and a `def` on a thread, as fetches
    do. The design had both on the loop.

@@ -4,6 +4,9 @@ Choices that constrain later work, newest first. Each is a date, the
 choice and the reason. To change one, add a new entry that says what it
 replaces and why; do not edit or argue an old one.
 
+2027-01-01 · In polling, a group's `open` and `close` run as its fetches do: an `async def` on the event loop, and a `def` on a thread. This replaces the design's rule that in asyncio both run on the loop. Starting a poller does not wait for `open`. One that fails raises nothing: the group's sources read as failed with its error, and it is tried again after 1, 2, 4, up to 30 s, or once a call asks for a fetch. `close` runs once for each `open` that worked, before the block ends, and never beside a fetch. `SourceGroup(open_timeout=10.0, close_timeout=5.0)` limits both.
+  Why: a `def` that connects would hold up every request of a service. One device that is down must not keep a fleet from starting. Closing a `sqlite3` connection during a query crashed the program in 10 of 10 tries, and a call that was blocked on a socket stayed so after its close. A `close` left to a thread was lost in 20 of 20 programs that ended just after the block, and a robot would keep its lease.
+
 2027-01-01 · In polling, a poller runs all the sources of a `SourceGroup` or none, and one given a single source of a group raises `TypeError`. A subclass can declare another source under the same name, and what is derived from it follows. Assigning to such an attribute raises `AttributeError`. A group with no `name` has that of its class. A `polled` method with parameters raises `TypeError` until keyed sources are built.
   Why: a source alone would be fetched with its group's connection closed and its limit on traffic ignored. A test needs a fake device that differs in one source. `robot.battery = 80.0` is easily written for a push, and would leave a number where every reader expects a source.
 
