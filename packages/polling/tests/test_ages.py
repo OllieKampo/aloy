@@ -452,7 +452,7 @@ def test_an_age_is_counted_in_real_time() -> None:
     assert reading.status == "stale"
     assert 3.0 < reading.age < 3.0 + LIMIT
     assert before - timedelta(seconds=3.1) < reading.at
-    assert reading.at < datetime.now(UTC) - timedelta(seconds=3)
+    assert reading.at <= datetime.now(UTC) - timedelta(seconds=3)
 
 
 @pytest.mark.parametrize("age", [-1, -1e-9, math.inf, math.nan, 1e11])

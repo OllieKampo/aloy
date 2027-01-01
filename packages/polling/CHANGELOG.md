@@ -11,6 +11,8 @@ One line per entry, under Added, Changed, Deprecated, Removed or Fixed.
 - `Source.get` and `Source.refresh`, which fetch now for a caller that needs a new value, and their async twins. Any number of callers share one fetch, and each says how long it will wait.
 - `Source.wait_for`, which waits for the first value that satisfies a predicate, and its async twin.
 - `Source.push`, which stores a value that arrives unasked, such as a sensor's message or a value saved by the last run. A source with no fetch function holds only such values. A pushed value never loses to an older one, whichever comes last.
+- `Fetched`, which a fetch returns with a value that was already some seconds old, such as one from another service. The reading then says how old the value really is, also at the end of a chain of services, and an older value from a copy that is behind does not replace a newer one.
+- `Source.push(age=...)`, for a stream from another machine, which sends how old its value is and not a time by its own clock.
 - `Source.updates`, an async iterator over a source's readings as they come, failures and values that turn stale included. A slow consumer gets the newest, and `changed=True` leaves out what says nothing new.
 - `Source.subscribe`, which calls back with every reading in order, on the poller's own thread or event loop.
 - `Poller.add` and `Poller.remove`, which change what a poller runs, also while it runs. One poller can so serve devices that connect and disconnect.

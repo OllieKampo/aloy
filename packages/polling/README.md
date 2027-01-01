@@ -12,7 +12,7 @@ A fresh local copy of remote state, with its age and status.
   device or another service, and want the latest value on hand: a `Poller`
   keeps each `Source` fetched.
 - Every value must say how old it is and whether the last fetch worked: a
-  `Reading` does.
+  `Reading` does, even if other services passed the value on, with `Fetched`.
 - Some callers need a new value: `get(max_age=...)` and `refresh()` fetch now,
   once for all who ask, and `wait_for(...)` waits for one.
 - Values also arrive unasked, over MQTT or a stream, or code must act on each
