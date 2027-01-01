@@ -54,8 +54,8 @@ async def select_async(
 
     timeout is in seconds, and applies to this one call. It raises TimeoutError
     once that has passed. It raises ChannelClosed, a RuntimeError, once every
-    channel is closed and empty. A call that times out, or whose task is
-    cancelled, has taken nothing, so no value is lost.
+    channel is closed and empty, unless a token is set by then. A call that times
+    out, or whose task is cancelled, has taken nothing, so no value is lost.
 
     Calling it with no source, or with anything else, raises TypeError. Unpack
     a list of channels, as in ``await select_async(*channels)``. Without a

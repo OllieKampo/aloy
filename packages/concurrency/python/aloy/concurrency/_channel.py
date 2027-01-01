@@ -71,6 +71,23 @@ class Channel(_core.Channel[_T]):
     0.5
     0.7
 
+    To ask a thread or a task for something, send it a channel for the answer
+    along with the request. An error can be an answer too: send it, and raise
+    it where it arrives.
+
+    >>> requests: Channel[tuple[str, Channel[int]]] = Channel()
+    >>> def serve() -> None:  # on the one thread that may use a library
+    ...     for word, answer in requests:
+    ...         answer.send(len(word))
+    >>> async def ask(word: str) -> int:
+    ...     answer: Channel[int] = Channel()
+    ...     requests.send((word, answer))
+    ...     return await answer.receive_async()
+    >>> threading.Thread(target=serve).start()
+    >>> asyncio.run(ask("hello"))
+    5
+    >>> requests.close()
+
     Calls and their cost:
 
     - ``send(value, *, timeout=None)``: add a value, waiting while the channel
@@ -79,7 +96,8 @@ class Channel(_core.Channel[_T]):
       channel is empty. O(1).
     - ``receive_many(limit, *, timeout=None)``: wait for one value, then take
       whatever else is there, up to ``limit`` values, as a list. It never
-      waits for a full batch. O(1) per value.
+      waits for a full batch, and makes room at once for as many more. O(1) per
+      value.
     - ``for value in channel``: receive until the channel is closed and
       empty. Several threads can loop over one channel, and share its values.
     - ``send_async``, ``receive_async``, ``receive_many_async`` and ``async

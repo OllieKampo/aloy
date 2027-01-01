@@ -44,9 +44,10 @@ use crate::waiting::{Caller, Stop, describe, sleep, timeout_from};
 ///   longest without choosing. So a quiet channel is never starved by a busy
 ///   one, and is served within as many calls as there are channels.
 /// - A channel that is closed and empty is skipped. Once every channel is,
-///   select raises ChannelClosed, a RuntimeError, whatever ticks and tokens
-///   there are. With no channel but ticks it goes on, so
-///   ``select(heartbeat, stop)`` is a loop on a timer that stops at once.
+///   select raises ChannelClosed, a RuntimeError, and waits for no tick and no
+///   token. Only a token that is set by then still comes first. With no channel
+///   but ticks it goes on, so ``select(heartbeat, stop)`` is a loop on a timer
+///   that stops at once.
 ///
 /// timeout is in seconds, and applies to this one call. It raises TimeoutError
 /// once that has passed. To limit many calls together, pass a

@@ -123,10 +123,13 @@ class ConcurrentMap(MutableMapping[_K, _V]):
     - ``update_value(key, fn, *, default=...)``: replace the value with
       ``fn(value)``, and return the new one. A missing key starts from
       ``default``, and raises ``KeyError`` without one. O(1) and the cost of
-      ``fn``, which runs once.
+      ``fn``, which runs once. It may ignore the old value, as in
+      ``update_value("home", lambda old: load(), default="")``, so that threads
+      which make a value anew take turns.
     - ``get_or_insert(key, make)``: return the value, which a missing key gets
-      from ``make()``. However many threads ask, ``make`` runs once. O(1) and
-      the cost of ``make``.
+      from ``make()``. However many threads ask, ``make`` runs once. A key that
+      has a value never waits, not even while that value is being replaced. O(1)
+      and the cost of ``make``.
 
     While a function runs, other threads that want to change that key wait, and
     get it in turn. Changes to other keys and all reads go on, and find the old
@@ -290,10 +293,11 @@ class ConcurrentMap(MutableMapping[_K, _V]):
         >>> sessions.get_or_insert("ada", list)
         ['signed in']
 
-        make runs once, however many threads ask, and the others wait for it. If
-        it raises, the key stays missing, and a thread that waited calls its own
-        make. It raises RuntimeError if make changes the map, and TypeError if
-        make is an async def function.
+        make runs once, however many threads ask, and the others wait for it. A
+        key that has a value never waits, not even while another thread replaces
+        that value. If make raises, the key stays missing, and a thread that
+        waited calls its own. It raises RuntimeError if make changes the map, and
+        TypeError if make is an async def function.
 
         Cost: O(1), and that of make.
         """

@@ -37,9 +37,9 @@ what was left out, and answers the guesses.
 ## Commit points
 
 - [x] `fix(concurrency): say how to put two mistakes right`
-- [ ] `docs(concurrency): answer what a first user had to guess`
+- [x] `docs(concurrency): answer what a first user had to guess`
 - [ ] `test(concurrency): add a first-use task for select_async`
 
 ## Next step
 
-Answer the guesses in the docstrings.
+Write task 6, and try wrong answers against its check.
