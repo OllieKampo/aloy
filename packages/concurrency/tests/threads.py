@@ -29,6 +29,15 @@ def finish(threads: list[threading.Thread]) -> None:
         assert not thread.is_alive()
 
 
+def rounds(most: int) -> Iterator[int]:
+    """Count to a number, or for a second, since some machines switch slowly."""
+    end = time.perf_counter() + 1
+    for number in range(most):
+        yield number
+        if time.perf_counter() > end:
+            return
+
+
 def still_waits(thread: threading.Thread) -> bool:
     """Say whether a call blocks. It can never fail a call that does."""
     thread.join(0.05)

@@ -513,6 +513,20 @@ class TestBoth:
         assert seen == [1, 5000]
         assert atomic.value == 5001
 
+    def test_threads_that_compare_and_set_lose_no_change(
+        self, make: Callable[[], AtomicInt | AtomicRef[int]]
+    ) -> None:
+        atomic = make()
+
+        def add() -> None:
+            for _ in range(2_000):
+                value = atomic.value
+                while not atomic.compare_and_set(value, value + 1):
+                    value = atomic.value
+
+        together(*[add] * 8)
+        assert atomic.value == 16_001
+
     def test_an_error_from_fn_changes_nothing(
         self, make: Callable[[], AtomicInt | AtomicRef[int]]
     ) -> None:

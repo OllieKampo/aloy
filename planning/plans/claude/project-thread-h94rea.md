@@ -38,10 +38,10 @@ added.
 ## Commit points
 
 - [x] `perf(concurrency): make counters that threads share faster`
-- [ ] `test(concurrency): stress every type with eight threads`
+- [x] `test(concurrency): stress every type with eight threads`
 - [ ] `test(concurrency): race with up to sixteen threads`
 - [ ] `docs(concurrency): say how each type does as threads are added`
 
 ## Next step
 
-A stress test for `tick`.
+Races with up to 16 threads, in `benches/`.

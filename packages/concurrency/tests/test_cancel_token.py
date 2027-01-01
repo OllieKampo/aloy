@@ -194,5 +194,5 @@ def test_threads_that_cancel_and_wait_at_once_all_get_through(
         for token in tokens:
             token.cancel()
 
-    finish(start(wait, wait, wait, cancel, cancel))
-    assert answers == [True] * 3 * len(tokens)
+    finish(start(*[wait] * 5, *[cancel] * 3))
+    assert answers == [True] * 5 * len(tokens)
